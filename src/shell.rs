@@ -1762,7 +1762,6 @@ impl Render for Shell {
                 .inset_0()
                 .child(scroll_edge_effect("band").scrolled(scrolled.max(px(0.))))
         });
-        let on_page = matches!(self.tabs.here().place, Place::Page(_));
         let bar = self.library.is_some().then(|| {
             div()
                 .absolute()
@@ -1770,7 +1769,7 @@ impl Render for Shell {
                 .left_0()
                 .right_0()
                 .h(top)
-                .child(top_bar(on_page && scrolled > px(0.)))
+                .child(top_bar())
         });
         native_root(
             root.child(
