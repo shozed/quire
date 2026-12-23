@@ -11,6 +11,11 @@ scripts/bundle.sh          # makes dist/Quire.app
 open dist/Quire.app
 ```
 
+## Install
+```sh
+rm -rf /Applications/Quire.app && cp -R dist/Quire.app /Applications/
+```
+
 Needs macOS, Rust and the Xcode Command Line Tools. Start it as an app bundle: a bare
 `cargo run` binary does not get keyboard focus from macOS.
 
