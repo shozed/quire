@@ -47,6 +47,13 @@ caret is in it, with a preview below. Return ends it and ⇧Return breaks a line
 Packages such as `mhchem`, `siunitx`, `physics`, `cancel` and `tikz-cd` are loaded for equations that
 use them. If one is not installed, Quire shows the `tlmgr install` command to run.
 
+## Dates
+
+A date can be typed as `2026-01-31`, `20260131`, `31012026` or `31/01/2026`, with the day before the
+month, or as `tomorrow`. A time may follow, as in `31/01/2026 09:30`, and `→` or `to` makes a range.
+Add Time and Add End Date, below the calendar, do the same.
+Files always have it as `2026-01-31`.
+
 ## Tabs
 
 ⌘T opens a tab and ⌘W closes it; ⇧⌘W closes the window. ⌘-click a link or a page in the sidebar to

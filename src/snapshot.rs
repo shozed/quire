@@ -226,11 +226,17 @@ fn step(line: &str, window: &mut Window, cx: &mut App) {
         }
         ("drag", [x, y]) => hover(place(x, y), true, window, cx),
         ("release", [x, y]) => release(place(x, y), 1, window, cx),
-        ("scroll", [x, y, by]) => {
+        ("scroll" | "swipe", [x, y, by]) => {
+            let by = place(by, by);
             window.dispatch_event(
                 PlatformInput::ScrollWheel(ScrollWheelEvent {
                     position: place(x, y),
-                    delta: ScrollDelta::Pixels(point(px(0.), place(by, by).y)),
+                    // A swipe goes sideways.
+                    delta: ScrollDelta::Pixels(if word == "swipe" {
+                        point(by.x, px(0.))
+                    } else {
+                        point(px(0.), by.y)
+                    }),
                     ..ScrollWheelEvent::default()
                 }),
                 cx,

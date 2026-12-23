@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{Datelike, Days, Months, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate, NaiveTime};
 use gpui::{
     AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, MouseButton, MouseMoveEvent, ObjectFit, Pixels, Render, ScrollHandle, SharedString,
@@ -219,18 +219,21 @@ fn typed(kind: &PropertyKind, text: &str) -> Option<Value> {
 fn date(text: &str) -> Option<DateRange> {
     let today = Stamp::today().date;
     let stamp = |text: &str| {
-        Stamp::parse_relative(&text.trim().to_lowercase(), today).or_else(|| Stamp::parse(text))
+        Stamp::parse_relative(&text.trim().to_lowercase(), today)
+            .or_else(|| Stamp::parse_typed(text))
     };
-    for between in ["→", "/", " to "] {
-        if let Some((start, end)) = text.split_once(between) {
-            let (start, end) = (stamp(start)?, stamp(end)?);
-            return (end >= start).then_some(DateRange {
-                start,
-                end: Some(end),
-            });
-        }
+    if let Some(day) = stamp(text) {
+        return Some(DateRange::on(day));
     }
-    stamp(text).map(DateRange::on)
+    // A slash may also be within a day, so each is tried as what is between two.
+    let (start, end) = ["→", " to ", "/"].into_iter().find_map(|between| {
+        text.match_indices(between)
+            .find_map(|(at, _)| Some((stamp(&text[..at])?, stamp(&text[at + between.len()..])?)))
+    })?;
+    (end >= start).then_some(DateRange {
+        start,
+        end: Some(end),
+    })
 }
 
 fn as_typed(kind: &PropertyKind, value: &Value) -> String {
@@ -242,10 +245,30 @@ fn as_typed(kind: &PropertyKind, value: &Value) -> String {
             Value::Number(number),
         ) => plain_number(number * 100.),
         (_, Value::Date(range)) => match range.end {
-            Some(end) => format!("{} → {end}", range.start),
-            None => range.start.to_string(),
+            Some(end) => format!("{} → {}", stamp_as_typed(range.start), stamp_as_typed(end)),
+            None => stamp_as_typed(range.start),
         },
         (_, value) => value.plain(),
+    }
+}
+
+/// As files have it, but with a space before the time.
+fn stamp_as_typed(stamp: Stamp) -> String {
+    stamp.to_string().replace('T', " ")
+}
+
+/// Gives both ends of a range a time, or takes it away from them if the first has one.
+fn time_toggled(range: DateRange) -> DateRange {
+    let time = match range.start.time {
+        Some(_) => None,
+        None => NaiveTime::from_hms_opt(9, 0, 0),
+    };
+    DateRange {
+        start: Stamp {
+            time,
+            ..range.start
+        },
+        end: range.end.map(|end| Stamp { time, ..end }),
     }
 }
 
@@ -542,7 +565,21 @@ impl Records {
         }
     }
 
-    fn set_operand(&mut self, index: usize, text: String, cx: &mut Context<Self>) {
+    fn set_operand(&mut self, index: usize, mut text: String, cx: &mut Context<Self>) {
+        let property = self.current(cx).and_then(|view| match rules(&view.filter).get(index) {
+            Some(Filter::Rule { property, .. }) => self.property(property, cx),
+            _ => None,
+        });
+        let dated = property.is_some_and(|property| {
+            matches!(
+                property.kind,
+                PropertyKind::Date | PropertyKind::Created | PropertyKind::Edited
+            )
+        });
+        // However a day was typed, it is kept the way files have it.
+        if dated && let Some(day) = Stamp::parse_typed(&text) {
+            text = day.to_string();
+        }
         self.change_view(cx, |view| {
             if let Some(Filter::Rule { operand, .. }) = rules_mut(&mut view.filter).get_mut(index) {
                 *operand = text;
@@ -1900,9 +1937,11 @@ impl Records {
             .rounded_md()
             .bg(theme::inset())
             .child(editing.field.clone());
+        // Dates have three buttons side by side.
+        let dated = matches!(editing.task, Task::Date(_));
         let content = panel()
             .p_2()
-            .w(px(272.))
+            .w(px(if dated { 296. } else { 272. }))
             .cursor(CursorStyle::Arrow)
             // The menu of the row below is not that of what is in here.
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -2161,6 +2200,7 @@ impl Records {
             }))
         });
         let ranged = range.is_some_and(|range| range.end.is_some());
+        let timed = range.is_some_and(|range| range.start.time.is_some());
         div()
             .pt_2()
             .child(
@@ -2206,6 +2246,13 @@ impl Records {
                             cx.stop_propagation();
                             records.toggle_end(cx);
                         })),
+                    )
+                    .child(
+                        Self::button("time", if timed { "Remove Time" } else { "Add Time" })
+                            .on_click(cx.listener(|records, _, window, cx| {
+                                cx.stop_propagation();
+                                records.toggle_time(window, cx);
+                            })),
                     )
                     .child(Self::button("clear", "Clear").on_click(cx.listener(
                         |records, _, window, cx| {
@@ -2277,6 +2324,26 @@ impl Records {
         };
         let text = as_typed(&PropertyKind::Date, &Value::Date(range));
         field.update(cx, |field, cx| field.set_text(&text, cx));
+        cx.notify();
+    }
+
+    fn toggle_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = &self.editing else {
+            return;
+        };
+        let field = editing.field.clone();
+        let old = date(field.read(cx).text()).unwrap_or(DateRange::on(Stamp::today()));
+        let range = time_toggled(old);
+        let text = as_typed(&PropertyKind::Date, &Value::Date(range));
+        let start = stamp_as_typed(range.start).len();
+        field.update(cx, |field, cx| {
+            field.set_text(&text, cx);
+            // The time is only a first guess, so it is selected for another to be typed over it.
+            if range.start.time.is_some() {
+                field.select(stamp_as_typed(Stamp::day(range.start.date)).len() + 1..start, cx);
+            }
+        });
+        window.focus(&field.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -2377,6 +2444,7 @@ impl Records {
                     .items_center()
                     .gap_1()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .children(tabs.map(|tab| tab.flex_none().whitespace_nowrap()))
                     .child(div().flex_none().child(more)),
             )
@@ -2814,6 +2882,8 @@ impl Records {
             .id(SharedString::from(format!("table-{place}")))
             .w_full()
             .overflow_x_scroll()
+            // Scrolling down is for the page around it, and is not to move this sideways.
+            .restrict_scroll_to_axis()
             .when(place == 0, |table| table.track_scroll(&self.across))
             .child(
                 div()
@@ -3122,6 +3192,7 @@ impl Records {
             .id("board")
             .w_full()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.across)
             .child(
                 div()
@@ -3651,6 +3722,7 @@ impl Records {
                     .id("timeline")
                     .w_full()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .track_scroll(&self.across)
                     .border_t_1()
                     .border_color(line)
@@ -3872,6 +3944,32 @@ mod tests {
         let range = date("2026-03-01 → 2026-03-04").unwrap();
         assert_eq!(as_typed(&PropertyKind::Date, &Value::Date(range)), "2026-03-01 → 2026-03-04");
         assert!(date("2026-03-04 → 2026-03-01").is_none());
+        for text in [
+            "2026-03-01/2026-03-04",
+            "20260301/20260304",
+            "01/03/2026/04/03/2026",
+            "1/3/2026 to 4/3/2026",
+            "01032026 → 2026-03-04",
+        ] {
+            assert_eq!(date(text), Some(range), "{text}");
+        }
+        let day = date("01/03/2026").unwrap();
+        assert_eq!(as_typed(&PropertyKind::Date, &Value::Date(day)), "2026-03-01");
+    }
+
+    #[test]
+    fn a_time_is_added_to_both_ends_and_taken_from_both() {
+        let shown = |range| as_typed(&PropertyKind::Date, &Value::Date(range));
+        for (plain, timed) in [
+            ("2026-03-01", "2026-03-01 09:00"),
+            ("2026-03-01 → 2026-03-04", "2026-03-01 09:00 → 2026-03-04 09:00"),
+        ] {
+            let with = time_toggled(date(plain).unwrap());
+            assert_eq!(shown(with), timed);
+            // What the field shows is read back as the same.
+            assert_eq!(date(timed), Some(with));
+            assert_eq!(shown(time_toggled(with)), plain);
+        }
     }
 
     #[test]

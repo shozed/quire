@@ -742,6 +742,8 @@ impl Render for PageView {
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
+                    // Otherwise a swipe across a table would move the page as well.
+                    .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll)
                     .when(!has_cover, |page| page.pt(self.top))
                     .children(cover)

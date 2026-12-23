@@ -56,6 +56,8 @@ fn open_window(cx: &mut App) {
         if !fleeting {
             remember_frame(window, "Quire");
         }
+        // The colours of a page are looked up as it is drawn, so light and dark need a new drawing.
+        window.observe_window_appearance(|window, _| window.refresh()).detach();
         let shell = cx.new(|cx| Shell::new(settings, window, cx));
         let closing = shell.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
