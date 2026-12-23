@@ -5,21 +5,23 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityElement, NSAccessibilityRadioButtonRole,
-    NSAccessibilityTabGroupRole, NSAnimatablePropertyContainer, NSAnimationContext,
-    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSFont,
-    NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName, NSGlassEffectView, NSGraphicsContext,
-    NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSShadow, NSStringDrawing, NSTitlePosition,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSAccessibilityTabGroupRole, NSAppearanceCustomization, NSAppearanceNameAqua,
+    NSAppearanceNameDarkAqua, NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSFont,
+    NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName, NSGlassEffectView,
+    NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSShadow, NSStringDrawing,
+    NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
+    NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize,
+    NSString, NSUserDefaults,
 };
 
 /// As tall as the buttons beside it.
@@ -37,6 +39,8 @@ const ROOMY: f64 = 72.;
 const AMPLE: f64 = 150.;
 /// Narrower tabs have room only for their icon.
 const NARROW: f64 = 44.;
+/// How long the tabs take to their new places.
+const GLIDE: Duration = Duration::from_millis(280);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabEvent {
@@ -57,6 +61,8 @@ pub enum Icon {
 
 #[derive(Clone, PartialEq)]
 pub struct Face {
+    /// Which tab it is, wherever that goes.
+    pub key: u64,
     pub icon: Icon,
     pub title: String,
 }
@@ -77,6 +83,35 @@ enum Press {
     Close(usize),
 }
 
+/// Where everything is drawn, which is not yet where it belongs while the tabs move.
+#[derive(Clone)]
+struct Scene {
+    capsule: NSRect,
+    slots: Vec<NSRect>,
+    pill: NSRect,
+    /// How much of the way there it is, for each tab: what is new fades in.
+    fade: Vec<f64>,
+}
+
+/// The tabs on the way from where they were.
+struct Motion {
+    began: Instant,
+    capsule: NSRect,
+    slots: HashMap<u64, NSRect>,
+    /// Where the pill came from, if it goes to another tab. Else it stays with its own.
+    pill: Option<NSRect>,
+    /// Tells of every frame until it is over.
+    link: Option<Retained<AnyObject>>,
+}
+
+impl Drop for Motion {
+    fn drop(&mut self) {
+        if let Some(link) = &self.link {
+            let _: () = unsafe { msg_send![link, invalidate] };
+        }
+    }
+}
+
 /// What the bar is made of, from the back to the front.
 struct Layers {
     track: Retained<NSGlassEffectView>,
@@ -88,6 +123,7 @@ struct Layers {
 pub struct Ivars {
     layers: OnceCell<Layers>,
     shown: RefCell<Shown>,
+    motion: RefCell<Option<Motion>>,
     /// The tab under the pointer, and whether that is on the button that closes it.
     hover: Cell<Option<(usize, bool)>>,
     press: Cell<Option<Press>>,
@@ -127,7 +163,17 @@ define_class!(
         #[unsafe(method(layout))]
         fn layout(&self) {
             let _: () = unsafe { msg_send![super(self), layout] };
-            self.arrange(false);
+            self.arrange();
+        }
+
+        #[unsafe(method(quireFrame:))]
+        fn frame_passed(&self, _: &AnyObject) {
+            let over = |motion: &Motion| motion.began.elapsed() >= GLIDE;
+            if self.ivars().motion.borrow().as_ref().is_some_and(over) {
+                self.ivars().motion.take();
+            }
+            self.arrange();
+            self.redraw();
         }
 
         #[unsafe(method(mouseEntered:))]
@@ -316,11 +362,27 @@ fn breadth(tabs: usize, room: f64) -> f64 {
     (tabs as f64 * TAB).max(LEAST).min(room)
 }
 
+/// Quick at first and slow at the end.
+fn eased(part: f64) -> f64 {
+    1. - (1. - part.clamp(0., 1.)).powi(3)
+}
+
+fn between(from: NSRect, to: NSRect, part: f64) -> NSRect {
+    let mix = |from: f64, to: f64| from + (to - from) * part;
+    rect(
+        mix(from.origin.x, to.origin.x),
+        mix(from.origin.y, to.origin.y),
+        mix(from.size.width, to.size.width),
+        mix(from.size.height, to.size.height),
+    )
+}
+
 impl TabBar {
     pub fn new(mtm: MainThreadMarker, tell: impl Fn(TabEvent) + 'static) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             layers: OnceCell::new(),
             shown: RefCell::default(),
+            motion: RefCell::default(),
             hover: Cell::default(),
             press: Cell::default(),
             pictures: RefCell::default(),
@@ -379,14 +441,12 @@ impl TabBar {
     pub fn show(&self, shown: Shown) {
         if *self.ivars().shown.borrow() == shown {
             // The toolbar may have moved the bar without a word.
-            return self.arrange(false);
+            return self.arrange();
         }
+        let scene = self.scene();
         let before = self.ivars().shown.replace(shown);
-        let slides = {
-            let shown = self.ivars().shown.borrow();
-            before.faces.len() == shown.faces.len() && before.open != shown.open
-        };
-        self.arrange(slides);
+        self.glide(&before, scene);
+        self.arrange();
         self.redraw();
         // What is under the pointer may be another tab now.
         if self.ivars().hover.get().is_some()
@@ -407,13 +467,84 @@ impl TabBar {
         }
     }
 
-    /// Puts the glass where the tabs are. The pill can slide there.
-    fn arrange(&self, slides: bool) {
+    /// Has the tabs move from where they were in `scene` to where they belong now.
+    fn glide(&self, before: &Shown, scene: Scene) {
+        let (moves, switches) = {
+            let shown = self.ivars().shown.borrow();
+            let keys = |shown: &Shown| shown.faces.iter().map(|face| face.key).collect::<Vec<_>>();
+            let (old, new) = (keys(before), keys(&shown));
+            // Other tabs altogether, as when a folder is opened, have nowhere to come from.
+            let same = new.iter().any(|key| old.contains(key));
+            let switches = old == new && before.open != shown.open;
+            (same && (old != new || switches), switches)
+        };
+        if !moves {
+            return;
+        }
+        self.ivars().motion.take();
+        if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+            return;
+        }
+        let link: Option<Retained<AnyObject>> =
+            unsafe { msg_send![self, displayLinkWithTarget: self, selector: sel!(quireFrame:)] };
+        if let Some(link) = &link {
+            let (turns, modes) = (NSRunLoop::currentRunLoop(), unsafe { NSRunLoopCommonModes });
+            let _: () = unsafe { msg_send![link, addToRunLoop: &*turns, forMode: modes] };
+        }
+        let keys = before.faces.iter().map(|face| face.key);
+        self.ivars().motion.replace(Some(Motion {
+            began: Instant::now(),
+            capsule: scene.capsule,
+            slots: keys.zip(scene.slots).collect(),
+            pill: switches.then_some(scene.pill),
+            link,
+        }));
+    }
+
+    fn scene(&self) -> Scene {
+        let shown = self.ivars().shown.borrow();
+        let capsule = self.capsule();
+        let slots: Vec<NSRect> = (0..shown.faces.len()).map(|index| self.slot(index)).collect();
+        let still = Scene {
+            capsule,
+            pill: self.slot(shown.open),
+            fade: vec![1.; slots.len()],
+            slots,
+        };
+        let motion = self.ivars().motion.borrow();
+        let Some(motion) = motion.as_ref() else {
+            return still;
+        };
+        let part = eased(motion.began.elapsed().as_secs_f64() / GLIDE.as_secs_f64());
+        // New tabs come out of the end of the capsule.
+        let end = motion.capsule.origin.x + motion.capsule.size.width - INSET;
+        let places = shown.faces.iter().zip(&still.slots).map(|(face, slot)| {
+            let new = rect(end, INSET, 0., slot.size.height);
+            match motion.slots.get(&face.key) {
+                Some(from) => (between(*from, *slot, part), 1.),
+                None => (between(new, *slot, part), part),
+            }
+        });
+        let (slots, fade): (Vec<NSRect>, _) = places.unzip();
+        let pill = match motion.pill {
+            Some(from) => between(from, still.pill, part),
+            None => slots.get(shown.open).copied().unwrap_or(still.pill),
+        };
+        Scene {
+            capsule: between(motion.capsule, still.capsule, part),
+            pill,
+            slots,
+            fade,
+        }
+    }
+
+    /// Puts the glass where the tabs are drawn.
+    fn arrange(&self) {
         let Some(Layers { track, pill, canvas }) = self.ivars().layers.get() else {
             return;
         };
         track.setHidden(self.count() == 0);
-        let capsule = self.capsule();
+        let Scene { capsule, pill: mut slot, .. } = self.scene();
         if track.frame() != capsule {
             track.setFrame(capsule);
         }
@@ -429,17 +560,8 @@ impl TabBar {
         pill.setBorderColor(&NSColor::colorWithWhite_alpha(edge.0, edge.1));
         let shade = NSColor::labelColor().colorWithAlphaComponent(0.08);
         track.setTintColor(Some(&shade));
-        let mut slot = self.slot(self.ivars().shown.borrow().open);
         slot.origin.x -= capsule.origin.x;
-        if pill.frame() == slot {
-            return;
-        }
-        if slides && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
-            NSAnimationContext::beginGrouping();
-            NSAnimationContext::currentContext().setDuration(0.22);
-            pill.animator().setFrame(slot);
-            NSAnimationContext::endGrouping();
-        } else {
+        if pill.frame() != slot {
             pill.setFrame(slot);
         }
     }
@@ -496,15 +618,14 @@ impl TabBar {
         Some(((part * count as f64).max(0.) as usize).min(count - 1))
     }
 
-    fn close_button(&self, index: usize) -> Option<NSRect> {
-        let slot = self.slot(index);
+    fn close_button(&self, slot: NSRect) -> Option<NSRect> {
         let middle = slot.origin.y + slot.size.height / 2.;
         (self.count() > 1 && slot.size.width >= ROOMY)
             .then(|| rect(slot.origin.x + 7., middle - CLOSE / 2., CLOSE, CLOSE))
     }
 
     fn on_close(&self, index: usize, place: NSPoint) -> bool {
-        self.close_button(index).is_some_and(|button| {
+        self.close_button(self.slot(index)).is_some_and(|button| {
             // A little more than what is drawn.
             let NSRect { origin, size } = button;
             contains(rect(origin.x - 3., origin.y - 3., size.width + 6., size.height + 6.), place)
@@ -574,8 +695,9 @@ impl TabBar {
             NSColor::labelColor().colorWithAlphaComponent(strength)
         };
         let hover = self.ivars().hover.get();
+        let scene = self.scene();
         for (index, face) in shown.faces.iter().enumerate() {
-            let slot = self.slot(index);
+            let (slot, fade) = (scene.slots[index], scene.fade[index]);
             let open = index == shown.open;
             let over = hover.filter(|(over, _)| *over == index);
             if !open && over.is_some() {
@@ -587,8 +709,16 @@ impl TabBar {
                 NSColor::separatorColor().setFill();
                 NSBezierPath::fillRect(rect(slot.origin.x - 0.5, HEIGHT / 2. - 8., 1., 16.));
             }
-            self.draw_face(face, slot, over.is_some(), &label(if open { 0.9 } else { 0.7 }));
-            if let (Some((_, on)), Some(button)) = (over, self.close_button(index)) {
+            // Laid out as it will be, so that a title is not cut short on the way.
+            let wide = self.slot(index).size.width;
+            let middle = slot.origin.x + slot.size.width / 2.;
+            let room = rect(middle - wide / 2., slot.origin.y, wide, slot.size.height);
+            NSGraphicsContext::saveGraphicsState_class();
+            NSBezierPath::clipRect(slot);
+            let strength = if open { 0.9 } else { 0.7 };
+            self.draw_face(face, room, over.is_some(), &label(strength * fade));
+            NSGraphicsContext::restoreGraphicsState_class();
+            if let (Some((_, on)), Some(button)) = (over, self.close_button(slot)) {
                 draw_close(button, &label(if on { 0.9 } else { 0.55 }), dark);
             }
         }
@@ -711,6 +841,15 @@ fn draw_close(button: NSRect, color: &NSColor, dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_starts_where_it_was_and_ends_where_it_belongs() {
+        let (from, to) = (rect(10., 0., 20., 36.), rect(50., 0., 80., 36.));
+        assert_eq!(between(from, to, eased(0.)), from);
+        assert_eq!(between(from, to, eased(1.)), to);
+        assert_eq!(between(from, to, eased(7.)), to);
+        assert!(eased(0.5) > 0.5);
+    }
 
     #[test]
     fn the_capsule_grows_with_the_tabs_up_to_the_room() {

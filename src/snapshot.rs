@@ -8,13 +8,15 @@ use gpui::{
     MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, Window, point, px,
 };
 use objc2::AllocAnyThread;
+use objc2::msg_send;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags,
-    NSEventType, NSSplitViewController,
+    NSEventType, NSSegmentedControl, NSSplitViewController,
 };
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -252,6 +254,27 @@ fn step(line: &str, window: &mut Window, cx: &mut App) {
             let split = split.and_then(|split| split.downcast::<NSSplitViewController>().ok());
             if let Some(split) = split {
                 unsafe { split.toggleSidebar(None) };
+            }
+        }
+        // Such a control follows the real mouse, so a click cannot be made up for it.
+        ("segment", [id, index]) => {
+            let view = native_gpui::toolbar_item_view(window, id);
+            let control = view.and_then(|view| view.downcast::<NSSegmentedControl>().ok());
+            // Pressed as VoiceOver does it.
+            let segments = control.as_ref().and_then(|control| control.cell()).and_then(|cell| {
+                let segments: Option<Retained<NSArray<AnyObject>>> =
+                    unsafe { msg_send![&cell, accessibilityChildren] };
+                segments
+            });
+            let index = index.parse().unwrap_or_default();
+            let segment = segments.filter(|all| index < all.count()).map(|all| all.objectAtIndex(index));
+            match segment {
+                Some(segment) => {
+                    let done: bool = unsafe { msg_send![&segment, accessibilityPerformPress] };
+                    let selected = control.map(|control| control.selectedSegment());
+                    eprintln!("pressed {index}: {done}, selected after {selected:?}");
+                }
+                None => eprintln!("there is no segment {index}"),
             }
         }
         ("toolbar", _) => eprintln!("{}", native_gpui::toolbar_description(window)),

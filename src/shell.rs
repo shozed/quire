@@ -17,10 +17,14 @@ use native_gpui::tokens::SystemColor;
 use native_gpui::{
     MenuEntry, ToolbarItem, ToolbarSegment, ToolbarSelection, ToolbarStyle,
     chrome_host, native_button, native_root, scroll_edge_effect, set_toolbar,
+    toolbar_item_view,
 };
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSMenuToolbarItem, NSView};
+use objc2_app_kit::{
+    NSEvent, NSEventModifierFlags, NSImage, NSMenuToolbarItem, NSSegmentedControl, NSView,
+};
+use objc2_foundation::NSString;
 use quire_core::date::Stamp;
 use quire_core::store::{Node, Typeface, Workspace};
 
@@ -33,13 +37,15 @@ use crate::menu::Menu;
 use crate::page::{PageEvent, PageView, small_icon};
 use crate::settings::Settings;
 use crate::tab_bar::{Face, Icon, Shown, TabBar, TabEvent};
-use crate::tabs::{Place, Tabs};
+use crate::tabs::{Place, Tab, Tabs};
 use crate::theme;
 use crate::trade;
 
 const FAVORITE: &str = "favorite:";
 const PAGES: &str = "group:pages";
 const TRASH: &str = "place:trash";
+/// The toolbar item to go back and forward.
+const STEPS: &str = "steps";
 /// The toolbar item with the tabs.
 const TABS: &str = "tabs";
 
@@ -570,7 +576,8 @@ impl Shell {
             })
         });
         let workspace = self.library.as_ref().map(|library| &library.read(cx).workspace);
-        let face = |place: &Place| {
+        let face = |tab: &Tab| {
+            let place = &tab.place;
             let node = match place {
                 Place::Page(id) => workspace.and_then(|workspace| workspace.node(id)),
                 _ => None,
@@ -591,11 +598,11 @@ impl Shell {
                 Place::Trash => "Trash".to_owned(),
                 _ => node.map_or("New Tab", Node::title).to_owned(),
             };
-            Face { icon, title }
+            Face { key: tab.key, icon, title }
         };
         let width = window.viewport_size().width;
         bar.show(Shown {
-            faces: self.tabs.iter().map(|tab| face(&tab.place)).collect(),
+            faces: self.tabs.iter().map(face).collect(),
             open: self.tabs.shown(),
             middle: f64::from(left + width) / 2.,
             active: window.is_window_active(),
@@ -1251,7 +1258,7 @@ impl Shell {
                 shell.update(cx, |shell, cx| act(shell, window, cx));
             }
         };
-        let steps = shell.clone();
+        let stepper = shell.clone();
         let menus = shell.clone();
         let picks = shell.clone();
         let build = move |cx: &App| {
@@ -1266,33 +1273,32 @@ impl Shell {
         let has_page = self.current().is_some();
         let tab = self.tabs.here();
         let bar = self.tab_bar.clone();
+        let back = ToolbarSegment::new("chevron.left", "Back").enabled(tab.at > 0);
+        let onward = tab.at + 1 < tab.history.len();
+        let mut steps = vec![back];
+        // Made with both, and only then made to fit, so that its overflow menu has both too.
+        let made = fit_steps(window, onward);
+        if onward || !made {
+            steps.push(ToolbarSegment::new("chevron.right", "Forward").enabled(onward));
+        }
         let items = [
-            ToolbarItem::group(
-                "steps",
-                "Back and Forward",
-                [
-                    ToolbarSegment::new("chevron.left", "Back").enabled(tab.at > 0),
-                    ToolbarSegment::new("chevron.right", "Forward")
-                        .enabled(tab.at + 1 < tab.history.len()),
-                ],
-                0,
-            )
+            ToolbarItem::group(STEPS, "Back and Forward", steps, 0)
             .selection(ToolbarSelection::Momentary)
             .on_select(move |index, window, cx| {
                 let by = if index == 0 { -1 } else { 1 };
-                steps.update(cx, |shell, cx| shell.step(by, window, cx));
+                stepper.update(cx, |shell, cx| shell.step(by, window, cx));
             }),
             ToolbarItem::view(TABS, "Tabs", Default::default(), move |main| {
                 bar.clone().map_or_else(|| NSView::new(main), Retained::into_super)
             }),
+            ToolbarItem::symbol("tab", "plus", "New Tab")
+                .tool_tip("New tab (⌘T)")
+                .on_click(run(|shell, window, cx| shell.new_tab(window, cx))),
             ToolbarItem::symbol("search", "magnifyingglass", "Search")
                 .tool_tip("Search all pages (⌘P)")
                 .on_click(run(|shell, window, cx| {
                     shell.open_palette(None, window, cx);
                 })),
-            ToolbarItem::symbol("tab", "plus", "New Tab")
-                .tool_tip("New tab (⌘T)")
-                .on_click(run(|shell, window, cx| shell.new_tab(window, cx))),
             ToolbarItem::symbol("new", "square.and.pencil", "New Page")
                 .tool_tip("New page (⌘N)")
                 .on_click(run(|shell, window, cx| {
@@ -1309,6 +1315,7 @@ impl Shell {
                 }),
         ];
         set_toolbar(window, cx, Some(ToolbarStyle::Unified), &items);
+        fit_steps(window, onward);
         adjust_toolbar(window);
     }
 
@@ -1570,6 +1577,30 @@ macro_rules! page_actions {
             shell.act_here($act, window, cx);
         })))*
     };
+}
+
+/// Has the button to go forward only while there is somewhere to go, as in Safari. The item stays the
+/// same one, as AppKit makes a show of putting in another. False if the toolbar is not there yet.
+fn fit_steps(window: &Window, onward: bool) -> bool {
+    let view = toolbar_item_view(window, STEPS);
+    let Some(control) = view.and_then(|view| view.downcast::<NSSegmentedControl>().ok()) else {
+        return false;
+    };
+    let count = if onward { 2 } else { 1 };
+    if control.segmentCount() == count {
+        return true;
+    }
+    control.setSegmentCount(count);
+    if onward {
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str("chevron.right"),
+            Some(&NSString::from_str("Forward")),
+        );
+        control.setImage_forSegment(image.as_deref(), 1);
+    }
+    control.invalidateIntrinsicContentSize();
+    control.sizeToFit();
+    true
 }
 
 /// NativeGPUI puts an arrow beside every menu in the toolbar, which three dots do without, and AppKit

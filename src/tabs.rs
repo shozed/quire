@@ -1,5 +1,7 @@
 //! The tabs of the window: what each shows, and where it has been.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use gpui::{Pixels, Point};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -10,8 +12,9 @@ pub enum Place {
     Trash,
 }
 
-#[derive(Default)]
 pub struct Tab {
+    /// Tells it from all others, also from those with the same page.
+    pub key: u64,
     pub place: Place,
     pub history: Vec<Place>,
     pub at: usize,
@@ -25,10 +28,13 @@ impl Tab {
             Place::Nothing => Vec::new(),
             place => vec![place.clone()],
         };
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            key: NEXT.fetch_add(1, Ordering::Relaxed),
             place,
             history,
-            ..Self::default()
+            at: 0,
+            scroll: Point::default(),
         }
     }
 }
@@ -43,7 +49,7 @@ impl Tabs {
     pub fn new(places: impl IntoIterator<Item = Place>, shown: usize) -> Self {
         let mut list: Vec<Tab> = places.into_iter().map(Tab::new).collect();
         if list.is_empty() {
-            list.push(Tab::default());
+            list.push(Tab::new(Place::Nothing));
         }
         let shown = shown.min(list.len() - 1);
         Self { list, shown }
