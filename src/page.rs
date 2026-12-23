@@ -644,13 +644,22 @@ impl Render for PageView {
             .as_ref()
             .map(|(field, _)| field.clone())
             .map(|field| self.draw_icons(&field, cx));
+        let path = self.crumbs(cx);
+        // An icon reaches up into the cover, over where the path would be. The path goes below it
+        // then, in place of the buttons, as there is nothing left to add.
+        let (above, extras) = if has_cover && shown.is_some() && path.is_some() {
+            let row = div().flex().items_center().h(px(24.)).ml(px(-4.));
+            (None, row.children(path))
+        } else {
+            (path, extras)
+        };
         let head = div()
             .group("head")
             .flex()
             .flex_col()
             .gap_1()
             .pt(px(if has_cover { 14. } else { 8. }))
-            .children(self.crumbs(cx))
+            .children(above)
             .child(
                 div()
                     .relative()

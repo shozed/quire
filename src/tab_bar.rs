@@ -9,15 +9,16 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{available, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityElement, NSAccessibilityRadioButtonRole,
     NSAccessibilityTabGroupRole, NSAppearanceCustomization, NSAppearanceNameAqua,
     NSAppearanceNameDarkAqua, NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSFont,
     NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName, NSGlassEffectView,
     NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSShadow, NSStringDrawing,
-    NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringDrawing,
+    NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize,
@@ -114,10 +115,17 @@ impl Drop for Motion {
 
 /// What the bar is made of, from the back to the front.
 struct Layers {
-    track: Retained<NSGlassEffectView>,
-    /// Under the tab that is shown. Not glass itself, which would blur what is in front of it.
-    pill: Retained<NSBox>,
+    /// Blurs the page under the tabs. Not glass, which would have an edge that catches the light.
+    track: Retained<NSVisualEffectView>,
+    /// What sets the track apart from the toolbar.
+    shade: Retained<NSBox>,
+    /// The tabs that are not shown.
     canvas: Retained<Canvas>,
+    /// The tab that is shown.
+    pill: Retained<NSGlassEffectView>,
+    /// The tabs again, of which only what is on the pill can be seen. Glass keeps nothing sharp
+    /// but its own content.
+    front: Retained<Canvas>,
 }
 
 pub struct Ivars {
@@ -285,12 +293,17 @@ define_class!(
     }
 );
 
+struct CanvasIvars {
+    bar: Weak<TabBar>,
+    on_pill: bool,
+}
+
 define_class!(
-    /// The titles, icons and buttons, in front of the glass.
+    /// The titles, icons and buttons, either beside the pill or on it.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "QuireTabCanvas"]
-    #[ivars = Weak<TabBar>]
+    #[ivars = CanvasIvars]
     struct Canvas;
 
     impl Canvas {
@@ -301,12 +314,32 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _: NSRect) {
-            if let Some(bar) = self.ivars().load() {
-                bar.draw();
+            let CanvasIvars { bar, on_pill } = self.ivars();
+            if let Some(bar) = bar.load() {
+                bar.draw(*on_pill);
             }
         }
     }
 );
+
+impl Canvas {
+    fn new(bar: &Retained<TabBar>, on_pill: bool) -> Retained<Self> {
+        let this = Self::alloc(bar.mtm()).set_ivars(CanvasIvars {
+            bar: Weak::from_retained(bar),
+            on_pill,
+        });
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// Lies at `frame` and draws what the bar has in `part`, though it is only as large as that.
+    fn show(&self, frame: NSRect, part: NSRect) {
+        if self.frame() != frame || self.bounds() != part {
+            self.setFrame(frame);
+            self.setBoundsOrigin(part.origin);
+            self.setNeedsDisplay(true);
+        }
+    }
+}
 
 struct ElementIvars {
     bar: Weak<TabBar>,
@@ -403,28 +436,33 @@ impl TabBar {
             )
         };
         this.addTrackingArea(&area);
-        let pill = NSBox::new(mtm);
-        pill.setBoxType(NSBoxType::Custom);
-        pill.setTitlePosition(NSTitlePosition::NoTitle);
-        pill.setCornerRadius(HEIGHT / 2. - INSET);
-        pill.setBorderWidth(0.5);
-        let shadow = NSShadow::new();
-        shadow.setShadowOffset(NSSize::new(0., -0.5));
-        shadow.setShadowBlurRadius(3.);
-        shadow.setShadowColor(Some(&NSColor::colorWithWhite_alpha(0., 0.18)));
-        pill.setWantsLayer(true);
-        pill.setShadow(Some(&shadow));
-        let canvas = Canvas::alloc(mtm).set_ivars(Weak::from_retained(&this));
-        let canvas: Retained<Canvas> = unsafe { msg_send![super(canvas), initWithFrame: NSRect::ZERO] };
-        // Glass keeps only its own content sharp, not what is laid over it.
+        let track = NSVisualEffectView::new(mtm);
+        // Takes the page's own color, and lets little enough through that titles can be read.
+        track.setMaterial(NSVisualEffectMaterial::HeaderView);
+        track.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+        // Or it would be opaque while another app is active.
+        track.setState(NSVisualEffectState::Active);
+        track.setWantsLayer(true);
+        if let Some(layer) = track.layer() {
+            layer.setCornerRadius(HEIGHT / 2.);
+            layer.setMasksToBounds(true);
+        }
+        let shade = NSBox::new(mtm);
+        shade.setBoxType(NSBoxType::Custom);
+        shade.setTitlePosition(NSTitlePosition::NoTitle);
+        shade.setBorderWidth(0.);
+        track.addSubview(&shade);
+        let canvas = Canvas::new(&this, false);
+        let front = Canvas::new(&this, true);
         let content = NSView::new(mtm);
-        content.addSubview(&pill);
-        content.addSubview(&canvas);
-        let track = NSGlassEffectView::new(mtm);
-        track.setCornerRadius(HEIGHT / 2.);
-        track.setContentView(Some(&content));
+        content.addSubview(&front);
+        let pill = NSGlassEffectView::new(mtm);
+        pill.setCornerRadius(HEIGHT / 2. - INSET);
+        pill.setContentView(Some(&content));
         this.addSubview(&track);
-        this.ivars().layers.set(Layers { track, pill, canvas }).ok();
+        this.addSubview(&canvas);
+        this.addSubview(&pill);
+        this.ivars().layers.set(Layers { track, shade, canvas, pill, front }).ok();
         this.setAccessibilityElement(true);
         this.setAccessibilityRole(Some(unsafe { NSAccessibilityTabGroupRole }));
         this.setAccessibilityLabel(Some(&NSString::from_str("Tabs")));
@@ -464,6 +502,7 @@ impl TabBar {
     fn redraw(&self) {
         if let Some(layers) = self.ivars().layers.get() {
             layers.canvas.setNeedsDisplay(true);
+            layers.front.setNeedsDisplay(true);
         }
     }
 
@@ -540,30 +579,27 @@ impl TabBar {
 
     /// Puts the glass where the tabs are drawn.
     fn arrange(&self) {
-        let Some(Layers { track, pill, canvas }) = self.ivars().layers.get() else {
+        let Some(Layers { track, shade, canvas, pill, front }) = self.ivars().layers.get() else {
             return;
         };
         track.setHidden(self.count() == 0);
-        let Scene { capsule, pill: mut slot, .. } = self.scene();
+        pill.setHidden(self.count() == 0);
+        let Scene { capsule, pill: slot, .. } = self.scene();
         if track.frame() != capsule {
             track.setFrame(capsule);
+            shade.setFrame(rect(0., 0., capsule.size.width, capsule.size.height));
         }
-        // Draws where the bar has things, though it is only as large as the capsule.
-        let whole = rect(0., 0., capsule.size.width, capsule.size.height);
-        if canvas.frame() != whole || canvas.bounds() != capsule {
-            canvas.setFrame(whole);
-            canvas.setBoundsOrigin(capsule.origin);
-            canvas.setNeedsDisplay(true);
-        }
-        let (fill, edge) = if self.is_dark() { ((1., 0.24), (1., 0.1)) } else { ((1., 0.95), (0., 0.08)) };
-        pill.setFillColor(&NSColor::colorWithWhite_alpha(fill.0, fill.1));
-        pill.setBorderColor(&NSColor::colorWithWhite_alpha(edge.0, edge.1));
-        let shade = NSColor::labelColor().colorWithAlphaComponent(0.08);
-        track.setTintColor(Some(&shade));
-        slot.origin.x -= capsule.origin.x;
+        canvas.show(capsule, capsule);
         if pill.frame() != slot {
             pill.setFrame(slot);
         }
+        front.show(rect(0., 0., slot.size.width, slot.size.height), slot);
+        let dark = self.is_dark();
+        let (white, strength) = if dark { (1., 0.1) } else { (0., 0.07) };
+        shade.setFillColor(&NSColor::colorWithWhite_alpha(white, strength));
+        // Dark glass was darker than the track before macOS 27, where Safari lightens it too.
+        let lighter = NSColor::colorWithWhite_alpha(1., 0.25);
+        pill.setTintColor((dark && !available!(macos = 27.0)).then_some(&*lighter));
     }
 
     /// What a click on an empty part of the title bar does.
@@ -684,7 +720,8 @@ impl TabBar {
             .is_some_and(|name| &*name == dark)
     }
 
-    fn draw(&self) {
+    /// Draws the tabs, or what there is of them on the pill.
+    fn draw(&self, on_pill: bool) {
         let shown = self.ivars().shown.borrow().clone();
         if shown.faces.is_empty() {
             return;
@@ -696,6 +733,12 @@ impl TabBar {
         };
         let hover = self.ivars().hover.get();
         let scene = self.scene();
+        if !on_pill {
+            let beside = NSBezierPath::bezierPathWithRect(scene.capsule);
+            beside.appendBezierPath(&round(scene.pill));
+            beside.setWindingRule(NSWindingRule::EvenOdd);
+            beside.addClip();
+        }
         for (index, face) in shown.faces.iter().enumerate() {
             let (slot, fade) = (scene.slots[index], scene.fade[index]);
             let open = index == shown.open;
@@ -715,8 +758,7 @@ impl TabBar {
             let room = rect(middle - wide / 2., slot.origin.y, wide, slot.size.height);
             NSGraphicsContext::saveGraphicsState_class();
             NSBezierPath::clipRect(slot);
-            let strength = if open { 0.9 } else { 0.7 };
-            self.draw_face(face, room, over.is_some(), &label(strength * fade));
+            self.draw_face(face, room, over.is_some(), &label(0.9 * fade));
             NSGraphicsContext::restoreGraphicsState_class();
             if let (Some((_, on)), Some(button)) = (over, self.close_button(slot)) {
                 draw_close(button, &label(if on { 0.9 } else { 0.55 }), dark);

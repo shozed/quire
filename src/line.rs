@@ -12,6 +12,7 @@ use gpui::{
 };
 use quire_core::{RichText, Style};
 
+use crate::tex::Drawn;
 use crate::theme;
 
 const MONO: &str = "Menlo";
@@ -69,20 +70,75 @@ struct Line {
     top: Pixels,
 }
 
+/// An equation in a text: what to draw in place of its source, or nothing if that is faulty.
+pub struct Math {
+    pub range: Range<usize>,
+    pub drawn: Option<Drawn>,
+}
+
+/// An equation that is drawn. In its place the text that is laid out has blanks of the same width.
+struct Swap {
+    /// Where its source is in the text.
+    own: Range<usize>,
+    /// Where the blanks are in what is laid out.
+    blank: Range<usize>,
+    width: Pixels,
+    drawn: Drawn,
+}
+
+/// Lines of text as they were laid out, and the equations among them.
+#[derive(Default)]
+struct Lines {
+    lines: Vec<Line>,
+    swaps: Vec<Swap>,
+}
+
+impl Lines {
+    /// From an offset in the text to one in what is laid out.
+    fn to_blank(&self, at: usize) -> usize {
+        let before = self.swaps.iter().rev().find(|swap| swap.own.start < at);
+        match before {
+            Some(swap) if at < swap.own.end => swap.blank.start,
+            Some(swap) => swap.blank.end + (at - swap.own.end),
+            None => at,
+        }
+    }
+
+    /// And back, to the nearer end of an equation.
+    fn to_own(&self, at: usize) -> usize {
+        let before = self.swaps.iter().rev().find(|swap| swap.blank.start < at);
+        match before {
+            Some(swap) if at < swap.blank.end => {
+                if at - swap.blank.start < swap.blank.end - at {
+                    swap.own.start
+                } else {
+                    swap.own.end
+                }
+            }
+            Some(swap) => swap.own.end + (at - swap.blank.end),
+            None => at,
+        }
+    }
+}
+
 /// Text as it was last painted, for turning points into offsets and back.
 pub struct Laid {
     pub bounds: Bounds<Pixels>,
     pub line_height: Pixels,
-    lines: Rc<Vec<Line>>,
+    lines: Rc<Lines>,
 }
 
 impl Laid {
     fn line_of(&self, at: usize) -> Option<&Line> {
-        self.lines.iter().rev().find(|line| line.start <= at)
+        self.lines.lines.iter().rev().find(|line| line.start <= at)
     }
 
     /// The top left of the caret before the byte at `at`.
     pub fn point_of(&self, at: usize) -> Point<Pixels> {
+        self.blank_point(self.lines.to_blank(at))
+    }
+
+    fn blank_point(&self, at: usize) -> Point<Pixels> {
         let inner = self.line_of(at).and_then(|line| {
             let place = line
                 .shaped
@@ -94,13 +150,29 @@ impl Laid {
 
     /// The offset whose caret is nearest to a point, which may be anywhere.
     pub fn offset_at(&self, place: Point<Pixels>) -> usize {
+        self.lines.to_own(self.blank_at(place))
+    }
+
+    /// Whether an equation is drawn there, the source of which is not to be seen.
+    pub fn over_equation(&self, place: Point<Pixels>) -> bool {
+        self.bounds.contains(&place) && {
+            let at = self.blank_at(place);
+            self.lines.swaps.iter().any(|swap| {
+                let (left, right) = (self.blank_point(swap.blank.start), self.blank_point(swap.blank.end));
+                (swap.blank.start..=swap.blank.end).contains(&at)
+                    && (left.y != right.y || (left.x..right.x).contains(&place.x))
+            })
+        }
+    }
+
+    fn blank_at(&self, place: Point<Pixels>) -> usize {
         let inner = place - self.bounds.origin;
-        let line = self
-            .lines
+        let lines = &self.lines.lines;
+        let line = lines
             .iter()
             .rev()
             .find(|line| line.top <= inner.y)
-            .or(self.lines.first());
+            .or(lines.first());
         let Some(line) = line else {
             return 0;
         };
@@ -119,15 +191,16 @@ impl Laid {
     /// One box for each row of text the range covers.
     pub fn boxes(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         let mut out = Vec::new();
-        for line in self.lines.iter() {
+        let range = self.lines.to_blank(range.start)..self.lines.to_blank(range.end);
+        for line in &self.lines.lines {
             let end = line.start + line.shaped.len();
             // An empty line in the middle of a selection still shows as selected.
             let empty = line.shaped.len() == 0 && range.start <= end && range.end > end;
             if (range.start >= end || range.end <= line.start) && !empty {
                 continue;
             }
-            let start = self.point_of(range.start.max(line.start));
-            let stop = self.point_of(range.end.min(end));
+            let start = self.blank_point(range.start.max(line.start));
+            let stop = self.blank_point(range.end.min(end));
             let mut top = start.y;
             while top <= stop.y {
                 let left = if top == start.y {
@@ -159,6 +232,7 @@ pub struct TextLine {
     selected: Option<Range<usize>>,
     caret: Option<usize>,
     marked: Option<Range<usize>>,
+    math: Vec<Math>,
     single: bool,
     report: Option<Report>,
 }
@@ -171,6 +245,7 @@ pub fn text_line(text: RichText, look: Look) -> TextLine {
         selected: None,
         caret: None,
         marked: None,
+        math: Vec::new(),
         single: false,
         report: None,
     }
@@ -194,6 +269,12 @@ impl TextLine {
 
     pub fn marked(mut self, range: Option<Range<usize>>) -> Self {
         self.marked = range;
+        self
+    }
+
+    /// The equations in it, in order. Any that is left out shows its source.
+    pub fn math(mut self, math: Vec<Math>) -> Self {
+        self.math = math;
         self
     }
 
@@ -266,10 +347,26 @@ impl TextLine {
         }
     }
 
-    fn runs(&self) -> Vec<TextRun> {
+    fn runs(&self) -> Vec<Part> {
         let marked = self.marked.clone().unwrap_or(0..0);
         let mut out = Vec::new();
         for (range, style) in self.text.ranges() {
+            let math = self.math.iter().find(|math| math.range == range);
+            if let Some(math) = math {
+                let mut run = self.run(range.len(), style, false);
+                if math.drawn.is_none() {
+                    run.underline = Some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(theme::ink(quire_core::Color::Red)),
+                        wavy: true,
+                    });
+                }
+                out.push(Part {
+                    run,
+                    drawn: math.drawn.clone(),
+                });
+                continue;
+            }
             // Text an input method is still composing is underlined, so runs split at its edges.
             let start = marked.start.clamp(range.start, range.end);
             let end = marked.end.clamp(start, range.end);
@@ -279,7 +376,10 @@ impl TextLine {
                 (end..range.end, false),
             ] {
                 if !part.is_empty() {
-                    out.push(self.run(part.len(), style, marked));
+                    out.push(Part {
+                        run: self.run(part.len(), style, marked),
+                        drawn: None,
+                    });
                 }
             }
         }
@@ -287,16 +387,66 @@ impl TextLine {
     }
 }
 
+/// A run of text, or an equation in place of one.
+struct Part {
+    run: TextRun,
+    drawn: Option<Drawn>,
+}
+
+/// Blanks at least as wide as `width` but hardly wider, which no line is broken within.
+fn blanks(width: Pixels, look: &Look, window: &Window) -> (String, Pixels) {
+    let system = window.text_system();
+    let font = system.resolve_font(&gpui::font(native_gpui::tokens::system_font_family()));
+    let [space, digit] = ['\u{a0}', '0'].map(|c| system.layout_width(font, look.size, c).max(px(1.)));
+    let ways = (0..4).map(|digits| {
+        let taken = digit * digits as f32;
+        let spaces = ((width - taken) / space).ceil().max(0.) as usize;
+        (spaces, digits, taken + space * spaces as f32)
+    });
+    let best = ways.filter(|(spaces, digits, _)| spaces + digits > 0);
+    let best = best.min_by(|a, b| f32::from(a.2).total_cmp(&f32::from(b.2)));
+    let (spaces, digits, wide) = best.unwrap_or((1, 0, space));
+    ("\u{a0}".repeat(spaces) + &"0".repeat(digits), wide)
+}
+
 fn shape(
-    text: &SharedString,
-    runs: &[TextRun],
+    text: &str,
+    parts: &[Part],
     look: &Look,
     width: Option<Pixels>,
     window: &mut Window,
-) -> (Rc<Vec<Line>>, gpui::Size<Pixels>) {
+) -> (Rc<Lines>, gpui::Size<Pixels>) {
+    let mut laid = String::with_capacity(text.len());
+    let mut runs = Vec::with_capacity(parts.len());
+    let mut swaps = Vec::new();
+    let mut at = 0;
+    for part in parts {
+        let own = at..at + part.run.len;
+        at = own.end;
+        let mut run = part.run.clone();
+        if let Some(drawn) = &part.drawn {
+            // One that is wider than the page is drawn smaller.
+            let most = width.unwrap_or(Pixels::MAX) - px(8.);
+            let drawn = drawn.scaled((most / drawn.advance()).clamp(0.1, 1.));
+            let (blank, width) = blanks(drawn.advance() + px(1.), look, window);
+            swaps.push(Swap {
+                own,
+                blank: laid.len()..laid.len() + blank.len(),
+                width,
+                drawn,
+            });
+            run.len = blank.len();
+            run.font = gpui::font(native_gpui::tokens::system_font_family());
+            run.color = gpui::transparent_black();
+            laid.push_str(&blank);
+        } else {
+            laid.push_str(&text[own]);
+        }
+        runs.push(run);
+    }
     let shaped = window
         .text_system()
-        .shape_text(text.clone(), look.size, runs, width, None)
+        .shape_text(laid.into(), look.size, &runs, width, None)
         .unwrap_or_default();
     let mut lines = Vec::new();
     let mut start = 0;
@@ -315,11 +465,11 @@ fn shape(
         whole.height += own.height;
     }
     whole.height = whole.height.max(look.line_height);
-    (Rc::new(lines), size(whole.width.ceil(), whole.height))
+    (Rc::new(Lines { lines, swaps }), size(whole.width.ceil(), whole.height))
 }
 
 pub struct Shaping {
-    lines: Rc<RefCell<Rc<Vec<Line>>>>,
+    lines: Rc<RefCell<Rc<Lines>>>,
     is_placeholder: bool,
 }
 
@@ -353,7 +503,7 @@ impl Element for TextLine {
         } else {
             (SharedString::from(self.text.as_str().to_owned()), self.runs())
         };
-        let lines: Rc<RefCell<Rc<Vec<Line>>>> = Rc::default();
+        let lines: Rc<RefCell<Rc<Lines>>> = Rc::default();
         let kept = lines.clone();
         let look = self.look.clone();
         let single = self.single;
@@ -407,7 +557,7 @@ impl Element for TextLine {
             line_height,
             lines: lines.clone(),
         };
-        for line in lines.iter() {
+        for line in &lines.lines {
             let origin = point(bounds.left(), bounds.top() + line.top);
             line.shaped
                 .paint_background(origin, line_height, TextAlign::Left, None, window, cx)
@@ -422,11 +572,22 @@ impl Element for TextLine {
             let sliver = Bounds::new(bounds.origin, size(px(5.), line_height));
             window.paint_quad(fill(sliver, theme::selection()));
         }
-        for line in lines.iter() {
+        for line in &lines.lines {
             let origin = point(bounds.left(), bounds.top() + line.top);
             line.shaped
                 .paint(origin, line_height, TextAlign::Left, None, window, cx)
                 .ok();
+        }
+        for swap in &lines.swaps {
+            let Some(line) = laid.line_of(swap.blank.start) else {
+                continue;
+            };
+            // By its end, as its start may also be the end of the row above.
+            let end = laid.blank_point(swap.blank.end);
+            let (ascent, descent) = (line.shaped.ascent(), line.shaped.descent());
+            let baseline = end.y + (line_height - ascent - descent) / 2. + ascent;
+            let spare = (swap.width - swap.drawn.advance()) / 2.;
+            swap.drawn.paint_at(point(end.x - swap.width + spare, baseline), window);
         }
         if shaping.is_placeholder {
             // Offsets are into the text, which is empty, and not into the placeholder.

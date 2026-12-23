@@ -39,6 +39,7 @@ use crate::settings::Settings;
 use crate::tab_bar::{Face, Icon, Shown, TabBar, TabEvent};
 use crate::tabs::{Place, Tab, Tabs};
 use crate::theme;
+use crate::top_bar::top_bar;
 use crate::trade;
 
 const FAVORITE: &str = "favorite:";
@@ -1469,7 +1470,7 @@ impl Shell {
             .bg(theme::paper())
             .text_color(theme::label())
             .child(theme::symbol(
-                "square.stack.3d.up.fill",
+                "book.fill",
                 px(64.),
                 SystemColor::ControlAccent,
             ))
@@ -1761,6 +1762,16 @@ impl Render for Shell {
                 .inset_0()
                 .child(scroll_edge_effect("band").scrolled(scrolled.max(px(0.))))
         });
+        let on_page = matches!(self.tabs.here().place, Place::Page(_));
+        let bar = self.library.is_some().then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(top)
+                .child(top_bar(on_page && scrolled > px(0.)))
+        });
         native_root(
             root.child(
                 div()
@@ -1772,6 +1783,7 @@ impl Render for Shell {
                     .overflow_hidden()
                     .child(content)
                     .children(band)
+                    .children(bar)
                     .children(palette)
                     .children(hint)
                     .children(trouble),

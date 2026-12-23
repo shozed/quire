@@ -1,8 +1,13 @@
 //! Native menus whose rows carry what they do, so that nothing has to count rows.
 
+use std::cell::RefCell;
+use std::panic::Location;
 use std::rc::Rc;
 
-use gpui::{App, ElementId, IntoElement, Window};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Window,
+};
 use native_gpui::{MenuEntry, NativeContextMenu, native_context_menu};
 use quire_core::Color;
 
@@ -112,11 +117,94 @@ pub fn menu_on<T: 'static>(
 ) -> NativeContextMenu {
     let build = Rc::new(build);
     let again = build.clone();
-    native_context_menu(id, child)
-        .entries_at(move |_, _, cx| build(cx).entries)
-        .on_select(move |index, window, cx| {
-            if let Some(Some(pick)) = again(cx).picks.get(*index) {
-                act(pick, window, cx);
-            }
-        })
+    plain_menu_on(id, child, move |cx| build(cx).entries).on_select(move |index, window, cx| {
+        if let Some(Some(pick)) = again(cx).picks.get(*index) {
+            act(pick, window, cx);
+        }
+    })
+}
+
+/// The same for rows that are told apart by where they are.
+///
+/// NativeGPUI's own opens for any click within its bounds, also for one on what lies over it.
+pub fn plain_menu_on(
+    id: impl Into<ElementId>,
+    child: impl IntoElement,
+    entries: impl Fn(&App) -> Vec<MenuEntry> + 'static,
+) -> NativeContextMenu {
+    let place = Rc::new(RefCell::new(None::<Hitbox>));
+    let child = Placed {
+        child: child.into_any_element(),
+        place: place.clone(),
+    };
+    native_context_menu(id, child).entries_at(move |_, window, cx| {
+        let at = window.mouse_position();
+        let reached = place.borrow().as_ref().is_some_and(|place| place.is_hovered_at(at, window));
+        // Without entries it does not open.
+        if reached { entries(cx) } else { Vec::new() }
+    })
+}
+
+/// Lays out and draws `child` as it is, and keeps where that is among all that takes clicks.
+struct Placed {
+    child: AnyElement,
+    place: Rc<RefCell<Option<Hitbox>>>,
+}
+
+impl Element for Placed {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let place = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.place.replace(Some(place));
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+impl IntoElement for Placed {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
 }

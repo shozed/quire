@@ -15,7 +15,7 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 use native_gpui::tokens::SystemColor;
-use native_gpui::{MenuEntry, native_context_menu};
+use native_gpui::MenuEntry;
 use quire_core::block::{Table, ordinal, parent, subtree, visible};
 use quire_core::date::Stamp;
 use quire_core::edit::{Document, Pos, Unit};
@@ -25,9 +25,10 @@ use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, markdown};
 use crate::field::{Field, FieldEvent, from_utf16, to_utf16};
 use crate::keys::*;
 use crate::library::Library;
-use crate::line::{Face, Laid, Look, text_line};
-use crate::menu::{Menu, colors, menu_on, title_case};
+use crate::line::{Face, Laid, Look, Math, text_line};
+use crate::menu::{Menu, colors, menu_on, plain_menu_on, title_case};
 use crate::records::{Records, RecordsEvent};
+use crate::tex::{self, Problem, Shown, Tones};
 use crate::theme;
 
 /// How far a block's handle hangs out into the margin.
@@ -157,6 +158,8 @@ pub struct Editor {
     reveal: bool,
     caret_on: bool,
     blink: Option<Task<()>>,
+    /// Pixels to a point of the screen the page was last drawn on.
+    scale: f32,
     saved: u64,
     save: Option<Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
@@ -264,6 +267,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        let equations = tex::shared(cx);
         let subscriptions = vec![
             cx.on_focus(&focus, window, |editor, _, cx| editor.wake(cx)),
             cx.on_blur(&focus, window, |editor, _, cx| {
@@ -273,6 +277,13 @@ impl Editor {
                 cx.notify();
             }),
             cx.observe(&library, |_, _, cx| cx.notify()),
+            cx.observe(&equations, |_, _, cx| cx.notify()),
+            // Back from Terminal, what was missing may be there.
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    tex::retry(cx);
+                }
+            }),
         ];
         let blocks = library.read(cx).workspace.blocks(page);
         Self {
@@ -295,6 +306,7 @@ impl Editor {
             reveal: false,
             caret_on: true,
             blink: None,
+            scale: window.scale_factor(),
             saved: 0,
             save: None,
             _subscriptions: subscriptions,
@@ -429,7 +441,23 @@ impl Editor {
         self.link = None;
         self.cell = None;
         self.goal = None;
-        let pos = self.pos_at(event.position);
+        let mut pos = self.pos_at(event.position);
+        let (hit, end_of_hit) = {
+            let block = &self.document.blocks()[pos.block];
+            (block.id, block.text.len())
+        };
+        // The source of an equation takes its place as the caret goes there, so that moving the
+        // pointer on does not select what happens to appear under it.
+        let turns = match self.laid.borrow().get(&hit) {
+            Some(laid) => laid.over_equation(event.position),
+            None => {
+                let equation = self.document.blocks()[pos.block].kind == BlockKind::Equation;
+                if equation {
+                    pos.at = end_of_hit;
+                }
+                equation
+            }
+        };
         // Below the last block, a click starts a new line there.
         let end = self.document.blocks().len() - 1;
         let past = self
@@ -464,7 +492,7 @@ impl Editor {
             3.. => self.document.select_block(pos.block),
             _ => {
                 self.document.place(pos, event.modifiers.shift);
-                self.selecting = true;
+                self.selecting = !turns;
             }
         }
         self.wake(cx);
@@ -872,7 +900,7 @@ impl Editor {
         let text = &block.text.as_str()[..head.at];
         let link = trigger == '[';
         let mark = if link { "[[" } else { &typed[..trigger.len_utf8()] };
-        if block.kind.is_verbatim() || !text.ends_with(mark) {
+        if block.kind.is_verbatim() || !text.ends_with(mark) || is_source(block, head.at) {
             return;
         }
         let from = Pos::new(head.block, head.at - mark.len());
@@ -892,7 +920,11 @@ impl Editor {
         let head = self.document.selection.head;
         let block = &self.document.blocks()[head.block];
         let text = &block.text.as_str()[..head.at];
-        if !typed.ends_with(']') || !text.ends_with("]]") || block.kind.is_verbatim() {
+        if !typed.ends_with(']')
+            || !text.ends_with("]]")
+            || block.kind.is_verbatim()
+            || is_source(block, head.at)
+        {
             return;
         }
         let Some(start) = text.rfind("[[").filter(|start| text.len() - start > 4) else {
@@ -1448,7 +1480,7 @@ impl Editor {
                 look
             }
             BlockKind::Code { .. } => sized(13.).face(Face::Mono),
-            BlockKind::Equation => sized(17.).face(Face::Serif),
+            BlockKind::Equation => sized(14.).face(Face::Mono),
             BlockKind::Image { .. } => sized(13.).color(theme::secondary()),
             _ => sized(f32::from(theme::BODY)),
         };
@@ -1462,7 +1494,164 @@ impl Editor {
             look.color = theme::tertiary();
             look.struck = true;
         }
+        look.line_height = tex::line_height(&block.text, &look, cx);
         look
+    }
+
+    // ------------------------------------------------------------ equations
+
+    /// The equation in a line of text that the caret is in, or at an end of.
+    fn math_at_caret(&self, index: usize, focused: bool) -> Option<Range<usize>> {
+        let selection = self.document.selection;
+        let (start, end) = (selection.start(), selection.end());
+        if !focused || self.cell.is_some() || start.block != index || end.block != index {
+            return None;
+        }
+        let block = &self.document.blocks()[index];
+        tex::within(&block.text)
+            .map(|(range, _)| range)
+            .find(|range| range.start <= start.at && end.at <= range.end)
+    }
+
+    /// What to draw in place of the equations in a text, but for the one being written.
+    fn math(
+        &self,
+        text: &RichText,
+        look: &Look,
+        writing: Option<Range<usize>>,
+        cx: &mut App,
+    ) -> Vec<Math> {
+        let found: Vec<_> = tex::within(text)
+            .filter(|(range, _)| Some(range) != writing.as_ref())
+            .collect();
+        let math = found.into_iter().filter_map(|(range, style)| {
+            let tones = Tones {
+                size: look.size,
+                color: style.color.map_or(look.color, theme::ink),
+                scale: self.scale,
+            };
+            let drawn = match tex::show(&text.as_str()[range.clone()], false, tones, None, cx) {
+                Shown::Waiting => return None,
+                Shown::Drawn(drawn) => Some(drawn),
+                Shown::Faulty(_) => None,
+            };
+            Some(Math { range, drawn })
+        });
+        math.collect()
+    }
+
+    fn draw_equation(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let block = &self.document.blocks()[index];
+        let id = block.id;
+        let source = block.text.as_str();
+        let selection = self.document.selection;
+        let covered = focused
+            && self.cell.is_none()
+            && (selection.start().block..=selection.end().block).contains(&index);
+        let writing = covered && selection.start().block == selection.end().block;
+        let (_, small) = self.face(cx);
+        let tones = Tones {
+            size: if small { theme::BODY * 0.87 } else { theme::BODY },
+            color: block.color.map_or(theme::label(), theme::ink),
+            scale: self.scale,
+        };
+        let shown = if source.trim().is_empty() {
+            Shown::Waiting
+        } else {
+            tex::show(source, true, tones, writing.then_some(id.0), cx)
+        };
+        let frame = div().flex().flex_col().items_center().p_3().rounded_lg();
+        if !writing {
+            return match shown {
+                Shown::Drawn(drawn) => {
+                    // The caret goes to the block as a whole.
+                    self.laid.borrow_mut().remove(&id);
+                    frame
+                        .when(covered, |frame| frame.bg(theme::selection()))
+                        .child(drawn.element())
+                        .into_any_element()
+                }
+                Shown::Waiting => frame.child(self.text(index, focused, cx)).into_any_element(),
+                Shown::Faulty(problem) => {
+                    // Once is enough to say what to install, however many equations want it.
+                    let said = problem.wants_install()
+                        && self.document.blocks()[..index].iter().any(|block| {
+                            block.kind == BlockKind::Equation
+                                && tex::problem(block.text.as_str(), true, cx).as_ref()
+                                    == Some(&problem)
+                        });
+                    frame
+                        .gap_2()
+                        .bg(theme::inset())
+                        .child(self.text(index, focused, cx))
+                        .when(!said, |frame| frame.child(notice(id, &problem)))
+                        .into_any_element()
+                }
+            };
+        }
+        let empty = source.trim().is_empty();
+        let (picture, problem) = match shown {
+            Shown::Drawn(drawn) => (Some(drawn), None),
+            Shown::Waiting => (tex::last(id.0, tones, cx).filter(|_| !empty), None),
+            Shown::Faulty(problem) => (None, Some(problem)),
+        };
+        // What worked last stays in sight, faintly, while what is typed does not work yet.
+        let old = problem.as_ref().and_then(|_| tex::last(id.0, tones, cx));
+        frame
+            .items_stretch()
+            .gap_3()
+            .border_1()
+            .border_color(theme::separator())
+            .child(
+                div()
+                    .rounded_md()
+                    .bg(theme::inset())
+                    .px_3()
+                    .py_2()
+                    .child(self.text(index, focused, cx)),
+            )
+            .children(picture.map(|drawn| div().flex().justify_center().child(drawn.element())))
+            .children(
+                old.map(|drawn| div().flex().justify_center().opacity(0.35).child(drawn.element())),
+            )
+            .children(problem.map(|problem| notice(id, &problem)))
+            .into_any_element()
+    }
+
+    /// Below an equation being written within a line, what it comes to.
+    fn draw_math(&self, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let selection = self.document.selection;
+        if !selection.is_caret() || self.popup.is_some() || self.link.is_some() {
+            return None;
+        }
+        let index = selection.head.block;
+        let block = self.block();
+        let range = self.math_at_caret(index, focused)?;
+        let look = self.look(block, cx);
+        let tones = Tones {
+            size: look.size,
+            color: theme::label(),
+            scale: self.scale,
+        };
+        let source = &block.text.as_str()[range.clone()];
+        let content = match tex::show(source, false, tones, Some(block.id.0), cx) {
+            Shown::Drawn(drawn) => drawn.element().into_any_element(),
+            Shown::Waiting => tex::last(block.id.0, tones, cx)?.element().into_any_element(),
+            Shown::Faulty(problem) => {
+                div().max_w(px(420.)).child(notice(block.id, &problem)).into_any_element()
+            }
+        };
+        let place = {
+            let laid = self.laid.borrow();
+            let line = laid.get(&block.id)?;
+            line.point_of(range.start) + point(px(0.), line.line_height + px(4.))
+        };
+        let content = panel()
+            .px_3()
+            .py_2()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(content);
+        Some(floating(place, content.into_any_element()))
     }
 
     fn placeholder(&self, index: usize, focused: bool) -> SharedString {
@@ -1480,13 +1669,14 @@ impl Editor {
             BlockKind::Quote => "Quote".into(),
             BlockKind::Callout { .. } => "Callout".into(),
             BlockKind::Code { .. } => "Code".into(),
+            BlockKind::Equation if here => r"LaTeX, such as \int_0^1 x^2 \, dx".into(),
             BlockKind::Equation => "Equation".into(),
             BlockKind::Image { .. } if here => "Caption".into(),
             _ => SharedString::default(),
         }
     }
 
-    fn text(&self, index: usize, focused: bool, cx: &App) -> AnyElement {
+    fn text(&self, index: usize, focused: bool, cx: &mut App) -> AnyElement {
         let block = &self.document.blocks()[index];
         let selection = self.document.selection;
         let covered = (selection.start().block..=selection.end().block).contains(&index);
@@ -1515,7 +1705,10 @@ impl Editor {
             .filter(|_| selection.head.block == index);
         let laid = self.laid.clone();
         let id = block.id;
-        text_line(block.text.clone(), self.look(block, cx))
+        let look = self.look(block, cx);
+        let math = self.math(&block.text, &look, self.math_at_caret(index, focused), cx);
+        text_line(block.text.clone(), look)
+            .math(math)
             .placeholder(self.placeholder(index, focused))
             .selected(selected)
             .caret(has_caret.then_some(selection.head.at))
@@ -1659,16 +1852,17 @@ impl Editor {
                     .rounded_lg()
                     .bg(block.background.map_or(theme::inset(), theme::wash))
                     .child(
-                        native_context_menu(("callout", id.0), {
+                        plain_menu_on(
+                            ("callout", id.0),
                             div()
                                 .flex_none()
                                 .text_size(px(18.))
                                 .line_height(px(23.))
                                 .cursor(CursorStyle::PointingHand)
-                                .child(shown)
-                        })
+                                .child(shown),
+                            |_| CALLOUTS.into_iter().map(MenuEntry::item).collect(),
+                        )
                         .opens_on_click()
-                        .items(CALLOUTS)
                         .on_select(cx.listener(move |editor, index: &usize, _, cx| {
                             let icon = CALLOUTS[*index].to_owned();
                             editor.document.change_block(id, |block| {
@@ -1700,14 +1894,14 @@ impl Editor {
                             .text_size(px(11.))
                             .text_color(theme::secondary())
                             .child(
-                                native_context_menu(
+                                plain_menu_on(
                                     ("language", id.0),
                                     div()
                                         .cursor(CursorStyle::PointingHand)
                                         .child(shown.to_owned()),
+                                    |_| LANGUAGES.into_iter().map(MenuEntry::item).collect(),
                                 )
                                 .opens_on_click()
-                                .items(LANGUAGES)
                                 .on_select(cx.listener(move |editor, index: &usize, _, cx| {
                                     let language = match *index {
                                         0 => String::new(),
@@ -1737,15 +1931,7 @@ impl Editor {
                     .child(self.text(index, focused, cx))
                     .into_any_element()
             }
-            BlockKind::Equation => div()
-                .flex()
-                .justify_center()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(if chosen { theme::separator() } else { ring(false) })
-                .child(self.text(index, focused, cx))
-                .into_any_element(),
+            BlockKind::Equation => self.draw_equation(index, focused, cx),
             BlockKind::Image { source, width } => {
                 let source = source.clone();
                 let web = source.starts_with("https://") || source.starts_with("http://");
@@ -1983,7 +2169,11 @@ impl Editor {
                         });
                         let content = match editing {
                             Some(cell) => cell.field.clone().into_any_element(),
-                            None => text_line(text.clone(), look).into_any_element(),
+                            None => {
+                                look.line_height = tex::line_height(text, &look, cx);
+                                let math = self.math(text, &look, None, cx);
+                                text_line(text.clone(), look).math(math).into_any_element()
+                            }
                         };
                         let key = SharedString::from(format!("cell-{}-{row}-{column}", id.0));
                         let cell = div()
@@ -2002,11 +2192,12 @@ impl Editor {
                                     editor.edit_cell(id, row, column, window, cx);
                                 }),
                             );
-                        let menu = native_context_menu(
+                        let rows = entries(row, column);
+                        let menu = plain_menu_on(
                             SharedString::from(format!("{key}-menu")),
                             cell,
+                            move |_| rows.to_vec(),
                         )
-                        .entries(entries(row, column))
                         .on_select(cx.listener(move |editor, picked: &usize, _, cx| {
                             editor.cell = None;
                             let picked = *picked;
@@ -2036,6 +2227,7 @@ impl Editor {
             BlockKind::Heading { .. } => 10.,
             BlockKind::Callout { .. }
             | BlockKind::Code { .. }
+            | BlockKind::Equation
             | BlockKind::Image { .. }
             | BlockKind::Table(_)
             | BlockKind::Bookmark { .. } => 6.,
@@ -2463,6 +2655,78 @@ impl Editor {
     }
 }
 
+/// Whether what is before `at` is code or an equation, where nothing typed stands for other things.
+fn is_source(block: &Block, at: usize) -> bool {
+    at.checked_sub(1)
+        .and_then(|before| block.text.style_of(before))
+        .is_some_and(|(_, style)| style.code || style.math)
+}
+
+/// Says why an equation is not shown, and what to run if something is to be installed.
+fn notice(id: BlockId, problem: &Problem) -> AnyElement {
+    let install = problem.wants_install();
+    let button = |name: &'static str, title: &'static str| {
+        div()
+            .id((name, id.0))
+            .flex_none()
+            .cursor(CursorStyle::PointingHand)
+            .text_color(theme::accent())
+            .child(title)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    };
+    let command = problem.command().map(|command| {
+        let copied = command.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme::inset())
+            .child(div().flex_1().min_w_0().font_family("Menlo").child(command))
+            .child(button("copy-command", "Copy").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            }))
+    });
+    let hint = command.is_some().then_some("Run this in Terminal, then come back to Quire:");
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap_2()
+        .text_size(px(12.))
+        .text_color(theme::secondary())
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(theme::symbol(
+                    if install { "shippingbox" } else { "exclamationmark.triangle" },
+                    px(13.),
+                    SystemColor::SecondaryLabel,
+                ))
+                .child(div().flex_1().min_w_0().child(problem.text())),
+        )
+        .children(hint)
+        .children(command)
+        .when(install, |notice| {
+            notice.child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .child(button("try-again", "Try Again").on_click(|_, _, cx| tex::retry(cx)))
+                    .when(*problem == Problem::NoLatex, |row| {
+                        row.child(
+                            button("get-latex", "Get BasicTeX")
+                                .on_click(|_, _, cx| cx.open_url(tex::BASICTEX)),
+                        )
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
 const CALLOUTS: [&str; 12] = [
     "💡", "ℹ️", "✅", "⚠️", "❗️", "❓", "📌", "🔥", "🎯", "⭐️", "📝", "🚧",
 ];
@@ -2831,6 +3095,7 @@ macro_rules! actions_on {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.scale = window.scale_factor();
         self.embed(window, cx);
         self.bring_caret_into_view();
         let focused = self.focus.is_focused(window);
@@ -2849,6 +3114,7 @@ impl Render for Editor {
         let rows = self.draw(0..count, 0, &shown, focused, cx);
         let popup = self.draw_popup(cx);
         let bar = self.draw_bar(focused, cx);
+        let math = self.draw_math(focused, cx);
         let entity = cx.entity();
         let focus = self.focus.clone();
         let heading = |level| BlockKind::Heading {
@@ -2975,6 +3241,7 @@ impl Render for Editor {
             .children(rows)
             .children(popup)
             .children(bar)
+            .children(math)
             .children(find)
             .child(
                 canvas(

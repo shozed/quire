@@ -17,7 +17,9 @@ mod shell;
 mod snapshot;
 mod tab_bar;
 mod tabs;
+mod tex;
 mod theme;
+mod top_bar;
 mod trade;
 mod welcome;
 

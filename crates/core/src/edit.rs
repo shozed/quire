@@ -466,7 +466,20 @@ impl Document {
         }
         let Pos { block, at } = self.selection.head;
         let kind = self.blocks[block].kind.clone();
-        if kind.is_verbatim() {
+        if kind == BlockKind::Paragraph && self.blocks[block].text.as_str() == "$$" {
+            self.blocks[block].kind = BlockKind::Equation;
+            self.blocks[block].text = RichText::new();
+            self.selection = Selection::caret(Pos::new(block, 0));
+            return self.settle();
+        }
+        // An equation is done with then; what breaks a line within it is Shift-Return.
+        if kind == BlockKind::Equation && !self.blocks[block].text.is_empty() {
+            let below = Block::default().indented(self.blocks[block].indent);
+            self.blocks.insert(block + 1, below);
+            self.selection = Selection::caret(Pos::new(block + 1, 0));
+            return self.settle();
+        }
+        if kind.is_verbatim() && kind != BlockKind::Equation {
             self.blocks[block].text.replace(at..at, "\n");
             self.selection = Selection::caret(Pos::new(block, at + 1));
             return self.settle();
@@ -1033,6 +1046,9 @@ impl Document {
     pub fn paste(&mut self, source: &str) {
         let source = source.replace("\r\n", "\n");
         let here = self.selection.start().block;
+        if self.blocks[here].kind == BlockKind::Equation {
+            return self.insert_plain(unmarked(&source));
+        }
         if self.blocks[here].kind.is_verbatim() {
             return self.insert_plain(&source);
         }
@@ -1091,6 +1107,20 @@ impl Document {
     }
 }
 
+/// An equation without the marks around it, which often come along when one is pasted.
+pub fn unmarked(source: &str) -> &str {
+    let inner = source.trim();
+    for (open, close) in [("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)"), ("$", "$")] {
+        if let Some(inner) = inner.strip_prefix(open).and_then(|rest| rest.strip_suffix(close))
+            && !inner.contains(open)
+            && !inner.ends_with('\\')
+        {
+            return inner.trim();
+        }
+    }
+    source
+}
+
 /// The kind of block that `mark`, typed at its start and followed by a space, asks for.
 fn shortcut(mark: &str, kind: &BlockKind) -> Option<BlockKind> {
     // Within a list only a checkbox still means something.
@@ -1108,6 +1138,7 @@ fn shortcut(mark: &str, kind: &BlockKind) -> Option<BlockKind> {
         ("1." | "1)", _) => Some(BlockKind::Numbered),
         (">", _) => Some(BlockKind::Toggle { open: true }),
         ("\"" | "“" | "|", _) => Some(BlockKind::Quote),
+        ("$$", _) => Some(BlockKind::Equation),
         _ => None,
     }
 }
@@ -1115,13 +1146,14 @@ fn shortcut(mark: &str, kind: &BlockKind) -> Option<BlockKind> {
 /// The mark that ends at `at`, if one does, and the styled text that should stand in its place.
 fn finished_mark(text: &RichText, at: usize) -> Option<(Range<usize>, RichText)> {
     type Flag = fn(&mut Style) -> &mut bool;
-    const MARKS: [(&str, Flag); 6] = [
+    const MARKS: [(&str, Flag); 7] = [
         ("**", |style| &mut style.bold),
         ("__", |style| &mut style.bold),
         ("$$", |style| &mut style.math),
         ("~~", |style| &mut style.strike),
         ("*", |style| &mut style.italic),
         ("`", |style| &mut style.code),
+        ("$", |style| &mut style.math),
     ];
     let before = &text.as_str()[..at];
     // In a code span still being typed, everything but its end is only text.
@@ -1131,6 +1163,17 @@ fn finished_mark(text: &RichText, at: usize) -> Option<(Range<usize>, RichText)>
         opens && before[tick + 1..].starts_with(|c: char| !c.is_whitespace())
     });
     if in_code && last != '`' {
+        return None;
+    }
+    // So it is in an equation. After a single `$` only up to a space, as that may be a price.
+    let in_math = before[..at - last.len_utf8()].match_indices('$').any(|(mark, _)| {
+        let opens = before[..mark].chars().next_back().is_none_or(char::is_whitespace);
+        let rest = &before[mark + 1..];
+        let double = rest.strip_prefix('$').is_some_and(|rest| !rest.contains("$$") || last == '$');
+        let single = !rest.contains(char::is_whitespace) && !rest[..rest.len() - last.len_utf8()].contains('$');
+        opens && (double || single)
+    });
+    if in_math && last != '$' {
         return None;
     }
     if let Some(rest) = before.strip_suffix(')')
@@ -1152,7 +1195,10 @@ fn finished_mark(text: &RichText, at: usize) -> Option<(Range<usize>, RichText)>
     let single = &mark[..1];
     // `**a*` is a bold mark half done, and `2 * 3 *` is arithmetic.
     let part_of_longer = mark.len() == 1 && before[..start].ends_with(single);
+    // Nor is `US$5 or A$` an equation.
+    let money = *mark == "$" && before[..start].ends_with(char::is_alphanumeric);
     if body.is_empty()
+        || money
         || body.starts_with(char::is_whitespace)
         || body.ends_with(char::is_whitespace)
         || body.starts_with(single)
@@ -1161,7 +1207,7 @@ fn finished_mark(text: &RichText, at: usize) -> Option<(Range<usize>, RichText)>
         return None;
     }
     let mut styled = text.slice(inner);
-    if matches!(*mark, "`" | "$$") {
+    if matches!(*mark, "`" | "$$" | "$") {
         styled = RichText::from(styled.as_str());
     }
     styled.update(0..styled.len(), |style| *flag(style) = true);
@@ -1249,6 +1295,20 @@ mod tests {
     }
 
     #[test]
+    fn return_begins_and_ends_an_equation() {
+        check("$$‸", Document::enter, "$$\n‸\n$$");
+        check("$$\nx‸\n$$", Document::enter, "$$\nx\n$$\n\n‸");
+        check("$$\n‸\n$$", Document::enter, "‸");
+        check("$$\nx‸\n$$", |page| page.insert_plain("\n"), "$$\nx\n‸\n$$");
+    }
+
+    #[test]
+    fn a_pasted_equation_loses_its_marks() {
+        check("$$\n‸\n$$", |page| page.paste("$$\nx\n$$\n"), "$$\nx‸\n$$");
+        check("$$\na‸\n$$", |page| page.paste("\\[x\\]"), "$$\nax‸\n$$");
+    }
+
+    #[test]
     fn backspace_undoes_kind_then_nesting_then_the_break() {
         let mut document = page("- one\n    - ‸two");
         let mut steps = Vec::new();
@@ -1305,6 +1365,7 @@ mod tests {
             check("‸", |page| typed(page, source), after);
         }
         check("‸", |page| typed(page, "```x"), "```\nx‸\n```");
+        check("‸", |page| typed(page, "$$ x"), "$$\nx‸\n$$");
     }
 
     #[test]
@@ -1314,12 +1375,21 @@ mod tests {
             ("*i* c", "*i* c‸"),
             ("`x*y*` c", "`x*y*` c‸"),
             ("~~s~~ c", "~~s~~ c‸"),
+            ("$x_1*y*$ c", "$x_1*y*$ c‸"),
+            ("$$x$$ c", "$x$ c‸"),
+            ("$$a *b* c$$ d", "$a *b* c$ d‸"),
+            ("$5 *b* c", "\\$5 *b* c‸"),
             ("[t](http://a.b) c", "[t](http://a.b) c‸"),
             ("**a *b* c** d", "**a *b* c** d‸"),
         ] {
             check("‸", |page| typed(page, source), after);
         }
         check("‸", |page| typed(page, "2 * 3 * 4"), "2 \\* 3 \\* 4‸");
+        for money in ["$5 and $6", "US$5 or A$6"] {
+            let mut document = page("‸");
+            typed(&mut document, money);
+            assert!(document.blocks[0].text.runs().iter().all(|run| !run.style.math), "{money}");
+        }
     }
 
     #[test]

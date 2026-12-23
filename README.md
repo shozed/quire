@@ -37,6 +37,16 @@ You choose the folder on first launch, and can change it with File > Choose Fold
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
 
+## Equations
+
+Equations are set with the LaTeX on your Mac, of which
+[BasicTeX](https://www.tug.org/mactex/morepackages.html) is enough. Type `$x^2$` for one within a
+line, and `$$` and a space, or `/equation`, for one on a line of its own. Its source shows while the
+caret is in it, with a preview below. Return ends it and ⇧Return breaks a line within it.
+
+Packages such as `mhchem`, `siunitx`, `physics`, `cancel` and `tikz-cd` are loaded for equations that
+use them. If one is not installed, Quire shows the `tlmgr install` command to run.
+
 ## Tabs
 
 ⌘T opens a tab and ⌘W closes it; ⇧⌘W closes the window. ⌘-click a link or a page in the sidebar to
