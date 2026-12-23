@@ -12,12 +12,16 @@ use objc2_app_kit::{
     NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
-use objc2_foundation::{NSPoint, NSRect};
+use objc2_foundation::{
+    NSArray, NSNumber, NSObject, NSObjectNSKeyValueCoding, NSPoint, NSRect, NSString, ns_string,
+};
 
 /// Tells it apart from the other native views of the window.
 const KEY: u64 = u64::from_be_bytes(*b"quiretop");
 /// How long it takes to come and go, in seconds.
 const FADE: f64 = 0.18;
+/// How far it blurs, in points: little enough to tell what goes under it, as in Music.
+const RADIUS: f64 = 4.;
 
 /// Lies over what it is to blur, as large as the toolbar.
 pub fn top_bar() -> impl IntoElement {
@@ -33,7 +37,7 @@ pub fn top_bar() -> impl IntoElement {
 }
 
 struct Ivars {
-    blur: Retained<NSVisualEffectView>,
+    blur: Retained<Blur>,
 }
 
 define_class!(
@@ -67,9 +71,52 @@ define_class!(
     }
 );
 
+define_class!(
+    #[unsafe(super(NSVisualEffectView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "QuireTopBarBlur"]
+    struct Blur;
+
+    impl Blur {
+        /// AppKit sets its layers up anew here, also when changing between light and dark.
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let _: () = unsafe { msg_send![super(self), updateLayer] };
+            let layer: Option<Retained<NSObject>> = unsafe { msg_send![self, layer] };
+            if let Some(layer) = layer {
+                soften(&layer);
+            }
+        }
+    }
+);
+
+/// Has the layer that blurs, wherever it is below this one, do so by `RADIUS`. AppKit has no setting
+/// for it, and all its materials make a haze of what is under them. Should it build them in another
+/// way one day, the blur stays as strong as AppKit has it.
+fn soften(layer: &NSObject) {
+    let filters: Option<Retained<NSArray<NSObject>>> = unsafe { msg_send![layer, filters] };
+    let blurs = filters.is_some_and(|filters| {
+        filters.iter().any(|filter| {
+            let name = filter.valueForKey(ns_string!("name"));
+            let name = name.and_then(|name| name.downcast::<NSString>().ok());
+            name.is_some_and(|name| name.to_string() == "gaussianBlur")
+        })
+    });
+    if blurs {
+        let radius = NSNumber::new_f64(RADIUS);
+        let path = ns_string!("filters.gaussianBlur.inputRadius");
+        unsafe { layer.setValue_forKeyPath(Some(&radius), path) };
+    }
+    let below: Option<Retained<NSArray<NSObject>>> = unsafe { msg_send![layer, sublayers] };
+    for layer in below.iter().flat_map(|below| below.iter()) {
+        soften(&layer);
+    }
+}
+
 impl TopBar {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let blur = NSVisualEffectView::new(mtm);
+        let blur = Blur::alloc(mtm).set_ivars(());
+        let blur: Retained<Blur> = unsafe { msg_send![super(blur), initWithFrame: NSRect::ZERO] };
         // What is under it shines through, as in Music. Those meant for headers hide nearly all of it.
         blur.setMaterial(NSVisualEffectMaterial::Popover);
         blur.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
