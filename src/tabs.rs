@@ -1,0 +1,202 @@
+//! The tabs of the window: what each shows, and where it has been.
+
+use gpui::{Pixels, Point};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Place {
+    #[default]
+    Nothing,
+    Page(String),
+    Trash,
+}
+
+#[derive(Default)]
+pub struct Tab {
+    pub place: Place,
+    pub history: Vec<Place>,
+    pub at: usize,
+    /// How far its page was scrolled when another tab was shown.
+    pub scroll: Point<Pixels>,
+}
+
+impl Tab {
+    pub fn new(place: Place) -> Self {
+        let history = match &place {
+            Place::Nothing => Vec::new(),
+            place => vec![place.clone()],
+        };
+        Self {
+            place,
+            history,
+            ..Self::default()
+        }
+    }
+}
+
+/// Never without a tab, though that may be an empty one.
+pub struct Tabs {
+    list: Vec<Tab>,
+    shown: usize,
+}
+
+impl Tabs {
+    pub fn new(places: impl IntoIterator<Item = Place>, shown: usize) -> Self {
+        let mut list: Vec<Tab> = places.into_iter().map(Tab::new).collect();
+        if list.is_empty() {
+            list.push(Tab::default());
+        }
+        let shown = shown.min(list.len() - 1);
+        Self { list, shown }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Tab> {
+        self.list.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn shown(&self) -> usize {
+        self.shown
+    }
+
+    pub fn here(&self) -> &Tab {
+        &self.list[self.shown]
+    }
+
+    pub fn here_mut(&mut self) -> &mut Tab {
+        &mut self.list[self.shown]
+    }
+
+    /// Adds a tab at the end, without showing it, and says which it is.
+    pub fn add(&mut self, place: Place) -> usize {
+        self.list.push(Tab::new(place));
+        self.list.len() - 1
+    }
+
+    pub fn show(&mut self, index: usize) {
+        if index < self.list.len() {
+            self.shown = index;
+        }
+    }
+
+    /// The tab that is `by` further on, going round at the ends.
+    pub fn beside(&self, by: isize) -> usize {
+        (self.shown as isize + by).rem_euclid(self.list.len() as isize) as usize
+    }
+
+    /// Closes a tab, unless it is the only one. If it was shown, the one after it is now.
+    pub fn close(&mut self, index: usize) {
+        if self.list.len() < 2 || index >= self.list.len() {
+            return;
+        }
+        self.list.remove(index);
+        if index < self.shown {
+            self.shown -= 1;
+        }
+        self.shown = self.shown.min(self.list.len() - 1);
+    }
+
+    pub fn shift(&mut self, from: usize, to: usize) {
+        if from >= self.list.len() || to >= self.list.len() {
+            return;
+        }
+        let tab = self.list.remove(from);
+        self.list.insert(to, tab);
+        if self.shown == from {
+            self.shown = to;
+        } else if from < self.shown && self.shown <= to {
+            self.shown -= 1;
+        } else if to <= self.shown && self.shown < from {
+            self.shown += 1;
+        }
+    }
+
+    /// Closes the tabs in the background that show a page for which `exists` is false.
+    pub fn prune(&mut self, exists: impl Fn(&str) -> bool) {
+        for index in (0..self.list.len()).rev() {
+            if index != self.shown
+                && let Place::Page(id) = &self.list[index].place
+                && !exists(id)
+            {
+                self.close(index);
+            }
+        }
+    }
+
+    /// The pages in the tabs, and which of those is shown, to open them again another time.
+    pub fn pages(&self) -> (Vec<String>, usize) {
+        let page = |tab: &Tab| match &tab.place {
+            Place::Page(id) => Some(id.clone()),
+            _ => None,
+        };
+        let before = self.list[..self.shown].iter().filter_map(page).count();
+        (self.list.iter().filter_map(page).collect(), before)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tabs(names: &str, shown: usize) -> Tabs {
+        Tabs::new(names.chars().map(|name| Place::Page(name.into())), shown)
+    }
+
+    fn look(tabs: &Tabs) -> (String, usize) {
+        (tabs.pages().0.concat(), tabs.shown())
+    }
+
+    #[test]
+    fn closing_shows_a_neighbour() {
+        let mut some = tabs("abcd", 1);
+        some.close(1);
+        assert_eq!(look(&some), ("acd".into(), 1));
+        some.close(0);
+        assert_eq!(look(&some), ("cd".into(), 0));
+        some.show(1);
+        some.close(1);
+        assert_eq!(look(&some), ("c".into(), 0));
+        some.close(0);
+        assert_eq!(look(&some), ("c".into(), 0));
+    }
+
+    #[test]
+    fn moving_keeps_the_same_tab_shown() {
+        for shown in 0..4 {
+            for from in 0..4 {
+                for to in 0..4 {
+                    let mut some = tabs("abcd", shown);
+                    let before = some.here().place.clone();
+                    let moved = some.list[from].place.clone();
+                    some.shift(from, to);
+                    assert_eq!(some.here().place, before);
+                    assert_eq!(some.list[to].place, moved);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pages_that_are_gone_lose_their_tabs() {
+        let mut some = tabs("abcd", 2);
+        some.prune(|id| id == "d");
+        assert_eq!(look(&some), ("cd".into(), 0));
+    }
+
+    #[test]
+    fn stepping_goes_round() {
+        let some = tabs("abc", 2);
+        assert_eq!((some.beside(1), some.beside(-1)), (0, 1));
+    }
+
+    #[test]
+    fn only_pages_are_remembered() {
+        let mut some = Tabs::new([Place::Trash, Place::Page("a".into()), Place::Page("b".into())], 2);
+        assert_eq!(some.pages(), (vec!["a".into(), "b".into()], 1));
+        some.show(0);
+        assert_eq!(some.pages().1, 0);
+        assert_eq!(Tabs::new([], 5).len(), 1);
+    }
+}

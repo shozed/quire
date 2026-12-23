@@ -1,0 +1,31 @@
+//! Quire's document model and on-disk format. Nothing in here knows about the UI.
+
+mod base;
+pub mod block;
+pub mod csv;
+pub mod database;
+pub mod date;
+pub mod edit;
+pub mod formula;
+pub mod front;
+pub mod html;
+pub mod links;
+pub mod markdown;
+pub mod store;
+pub mod text;
+
+pub use block::{Block, BlockId, BlockKind};
+pub use text::{Color, RichText, Run, Style};
+
+/// A new id for something that is kept on disk: short, and safe in a file name or a link.
+pub fn fresh_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Every `RandomState` is seeded differently, from the system's own randomness.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let half = || RandomState::new().hash_one(now);
+    format!("{:016x}{:08x}", half(), half() as u32)
+}

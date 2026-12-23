@@ -1,0 +1,79 @@
+# Quire
+
+Pages and databases in the manner of Notion, as a native Mac app. Written in Rust with
+[GPUI](https://github.com/zed-industries/zed) and
+[NativeGPUI](https://github.com/Cafekery/NativeGPUI).
+
+## Build
+
+```sh
+scripts/bundle.sh          # makes dist/Quire.app
+open dist/Quire.app
+```
+
+Needs macOS, Rust and the Xcode Command Line Tools. Start it as an app bundle: a bare
+`cargo run` binary does not get keyboard focus from macOS.
+
+`cargo test --workspace` runs the tests.
+
+## Where things are
+
+You choose the folder on first launch, and can change it with File > Choose Folder… (⌘O).
+
+| In the folder | What it is |
+| --- | --- |
+| `Page.md` | A page, as Markdown with its properties at the top |
+| `Page/` | What is inside that page |
+| `Name.base` | A database: its properties and views |
+| `Name/*.md` | The rows of that database, each a page |
+| `Attachments/` | Pictures and files |
+| `.quire/` | The order of pages, favorites and the trash |
+
+Files can be changed by other apps while Quire is open. If a page was changed in both places at
+once, the other version is kept beside it as a page of its own.
+
+## Tabs
+
+⌘T opens a tab and ⌘W closes it; ⇧⌘W closes the window. ⌘-click a link or a page in the sidebar to
+open it in a tab behind this one. ⌃⇥ and ⌃⇧⇥ go through the tabs, ⌘1 to ⌘8 show one by its place, and
+⌘9 the last. Drag tabs to put them in order. They are there again when Quire is next opened.
+
+## Apple Calendar
+
+A calendar view can be shown in Apple Calendar: choose Show in Apple Calendar in the view's options.
+Quire makes a calendar for it and keeps it up to date while it is open. It goes one way, so what is
+changed there is put back when Quire next changes it. Which views are shown is remembered on this Mac.
+
+## Obsidian
+
+The folder is also an Obsidian vault, and a vault can be opened in Quire. Both can be open at once.
+
+- Pages link by name (`[[Page]]`), and links follow when a page is renamed or moved in Quire. Notes
+  made in Obsidian are only rewritten where you change them.
+- Databases are [Bases](https://help.obsidian.md/bases): columns, filters, sorting, groups, totals,
+  formulas and rollups work in both, and changes made in either show in the other. Boards need an
+  Obsidian that has the Kanban view; checked against 1.16.2.
+- What Obsidian has no place for is kept under `quire:` in the `.base` file: colors of options,
+  the calendar and timeline (tables in Obsidian), the order of rows set by hand, the default view
+  (Obsidian opens the first).
+
+Where the two differ:
+
+- A formula that Obsidian cannot express, such as one with `sqrt` or `upper`, is left out of the
+  base, and so are filters on it. An empty number counts as 0 in Quire and as nothing in Obsidian.
+- Sorting by status goes by the order of the options in Quire and by the alphabet in Obsidian.
+- The last day of a date range is a property of its own, `Due (end)`.
+- Quire shows a base that lists the notes of one folder. Others, such as those that gather notes by
+  tag, are left alone. Filters Quire has no words for are shown as they are, and can be removed.
+- Plugins of Obsidian do not run in Quire; what they need stays in the text.
+
+The app used to be called Sheaf. A `.sheaf/` folder is renamed when it is first opened, and `sheaf:`
+in a `.base` file is read, and becomes `quire:` when the database is next changed.
+
+A folder from before this, with `Name.database.json` files, is converted when it is first opened.
+What was there before is kept in `.quire/before Obsidian …`.
+
+## Source
+
+- `crates/core`: documents, Markdown, links, databases, bases, formulas, files. Nothing about the UI.
+- `src`: the app. `cargo` feature `snapshot` adds a script driver (`src/snapshot.rs`) for testing.

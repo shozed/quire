@@ -1,0 +1,722 @@
+//! The tabs as the toolbar shows them: one capsule with all of them in it, as in Safari.
+//!
+//! An AppKit view, since what GPUI draws is under the toolbar and its drags move the window.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use objc2::rc::{Retained, Weak};
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAccessibility, NSAccessibilityElement, NSAccessibilityRadioButtonRole,
+    NSAccessibilityTabGroupRole, NSAnimatablePropertyContainer, NSAnimationContext,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSFont,
+    NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName, NSGlassEffectView, NSGraphicsContext,
+    NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSShadow, NSStringDrawing, NSTitlePosition,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
+};
+
+/// As tall as the buttons beside it.
+const HEIGHT: f64 = 36.;
+/// Between the capsule and the tab in it that is shown.
+const INSET: f64 = 3.;
+const TAB: f64 = 250.;
+const LEAST: f64 = 340.;
+const ICON: f64 = 16.;
+const GAP: f64 = 5.;
+const CLOSE: f64 = 16.;
+/// Narrower tabs have no room for a button that closes them.
+const ROOMY: f64 = 72.;
+/// From here on the title keeps clear of the button at all times.
+const AMPLE: f64 = 150.;
+/// Narrower tabs have room only for their icon.
+const NARROW: f64 = 44.;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TabEvent {
+    Show(usize),
+    Close(usize),
+    CloseOthers(usize),
+    Move(usize, usize),
+    /// The tab under the pointer, and where its middle is in the window.
+    Hover(Option<(usize, f32)>),
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Icon {
+    Symbol(&'static str),
+    Emoji(String),
+    Picture(PathBuf),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Face {
+    pub icon: Icon,
+    pub title: String,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Shown {
+    pub faces: Vec<Face>,
+    pub open: usize,
+    /// The middle of what the tabs belong to, in the window.
+    pub middle: f64,
+    /// Whether the window is the one in use.
+    pub active: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Press {
+    Tab { index: usize, from: f64, moving: bool },
+    Close(usize),
+}
+
+/// What the bar is made of, from the back to the front.
+struct Layers {
+    track: Retained<NSGlassEffectView>,
+    /// Under the tab that is shown. Not glass itself, which would blur what is in front of it.
+    pill: Retained<NSBox>,
+    canvas: Retained<Canvas>,
+}
+
+pub struct Ivars {
+    layers: OnceCell<Layers>,
+    shown: RefCell<Shown>,
+    /// The tab under the pointer, and whether that is on the button that closes it.
+    hover: Cell<Option<(usize, bool)>>,
+    press: Cell<Option<Press>>,
+    pictures: RefCell<HashMap<PathBuf, Option<Retained<NSImage>>>>,
+    tell: Box<dyn Fn(TabEvent)>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "QuireTabBar"]
+    #[ivars = Ivars]
+    pub struct TabBar;
+
+    impl TabBar {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn moves_window(&self) -> bool {
+            false
+        }
+
+        // All of it, as the toolbar would not move the window by what is beside the capsule.
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
+            if contains(self.bounds(), local) {
+                (self as *const Self as *mut Self).cast()
+            } else {
+                std::ptr::null_mut()
+            }
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            let _: () = unsafe { msg_send![super(self), layout] };
+            self.arrange(false);
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, event: &NSEvent) {
+            self.point_at(Some(self.place(event)));
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.point_at(Some(self.place(event)));
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &NSEvent) {
+            self.point_at(None);
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let place = self.place(event);
+            let Some(index) = self.tab_at(place) else {
+                return self.as_title_bar(event);
+            };
+            if self.on_close(index, place) {
+                self.ivars().press.set(Some(Press::Close(index)));
+                return;
+            }
+            let press = Press::Tab { index, from: place.x, moving: false };
+            self.ivars().press.set(Some(press));
+            self.tell(TabEvent::Show(index));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            let place = self.place(event);
+            let Some(Press::Tab { index, from, moving }) = self.ivars().press.get() else {
+                return;
+            };
+            if !moving && (place.x - from).abs() < 5. {
+                return;
+            }
+            let capsule = self.capsule();
+            // Past either end is at that end, and above or below still counts.
+            let x = place.x.clamp(capsule.origin.x, capsule.origin.x + capsule.size.width - 1.);
+            let to = self.tab_at(NSPoint::new(x, HEIGHT / 2.)).unwrap_or(index);
+            self.ivars().press.set(Some(Press::Tab { index: to, from, moving: true }));
+            if to != index {
+                self.tell(TabEvent::Move(index, to));
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let place = self.place(event);
+            if let Some(Press::Close(index)) = self.ivars().press.take()
+                && self.tab_at(place) == Some(index)
+                && self.on_close(index, place)
+            {
+                self.tell(TabEvent::Close(index));
+            }
+            self.point_at(Some(place));
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, event: &NSEvent) {
+            if event.buttonNumber() == 2 && let Some(index) = self.tab_at(self.place(event)) {
+                self.tell(TabEvent::Close(index));
+            }
+        }
+
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
+            self.tab_at(self.place(event)).map(|index| self.menu(index))
+        }
+
+        #[unsafe(method(quireCloseTab:))]
+        fn close_tab(&self, item: &NSMenuItem) {
+            self.tell(TabEvent::Close(item.tag() as usize));
+        }
+
+        #[unsafe(method(quireCloseOthers:))]
+        fn close_others(&self, item: &NSMenuItem) {
+            self.tell(TabEvent::CloseOthers(item.tag() as usize));
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray>> {
+            let shown = self.ivars().shown.borrow();
+            let tabs: Vec<Retained<AnyObject>> = shown
+                .faces
+                .iter()
+                .enumerate()
+                .map(|(index, face)| {
+                    let tab = TabElement::new(self, index);
+                    unsafe { tab.setAccessibilityParent(Some(self.as_ref())) };
+                    tab.setAccessibilityRole(Some(unsafe { NSAccessibilityRadioButtonRole }));
+                    tab.setAccessibilityLabel(Some(&NSString::from_str(&face.title)));
+                    let open = NSNumber::new_bool(index == shown.open);
+                    unsafe { tab.setAccessibilityValue(Some(&open)) };
+                    if let Some(window) = self.window() {
+                        let frame = self.convertRect_toView(self.slot(index), None);
+                        tab.setAccessibilityFrame(window.convertRectToScreen(frame));
+                    }
+                    Retained::into_super(Retained::into_super(Retained::into_super(tab)))
+                })
+                .collect();
+            Some(NSArray::from_retained_slice(&tabs))
+        }
+    }
+);
+
+define_class!(
+    /// The titles, icons and buttons, in front of the glass.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "QuireTabCanvas"]
+    #[ivars = Weak<TabBar>]
+    struct Canvas;
+
+    impl Canvas {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _: NSRect) {
+            if let Some(bar) = self.ivars().load() {
+                bar.draw();
+            }
+        }
+    }
+);
+
+struct ElementIvars {
+    bar: Weak<TabBar>,
+    index: usize,
+}
+
+define_class!(
+    /// A tab as VoiceOver has it.
+    #[unsafe(super(NSAccessibilityElement))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "QuireTabElement"]
+    #[ivars = ElementIvars]
+    struct TabElement;
+
+    impl TabElement {
+        #[unsafe(method(accessibilityPerformPress))]
+        fn press(&self) -> bool {
+            let bar = self.ivars().bar.load();
+            if let Some(bar) = &bar {
+                bar.tell(TabEvent::Show(self.ivars().index));
+            }
+            bar.is_some()
+        }
+    }
+);
+
+impl TabElement {
+    fn new(bar: &TabBar, index: usize) -> Retained<Self> {
+        let this = Self::alloc(bar.mtm()).set_ivars(ElementIvars {
+            bar: Weak::new(bar),
+            index,
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width.max(0.), height.max(0.)))
+}
+
+fn contains(rect: NSRect, point: NSPoint) -> bool {
+    (rect.origin.x..rect.origin.x + rect.size.width).contains(&point.x)
+        && (rect.origin.y..rect.origin.y + rect.size.height).contains(&point.y)
+}
+
+fn round(rect: NSRect) -> Retained<NSBezierPath> {
+    let radius = rect.size.height / 2.;
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius)
+}
+
+/// How wide the capsule is for so many tabs, with so much room.
+fn breadth(tabs: usize, room: f64) -> f64 {
+    (tabs as f64 * TAB).max(LEAST).min(room)
+}
+
+impl TabBar {
+    pub fn new(mtm: MainThreadMarker, tell: impl Fn(TabEvent) + 'static) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            layers: OnceCell::new(),
+            shown: RefCell::default(),
+            hover: Cell::default(),
+            press: Cell::default(),
+            pictures: RefCell::default(),
+            tell: Box::new(tell),
+        });
+        let this: Retained<Self> =
+            unsafe { msg_send![super(this), initWithFrame: rect(0., 0., LEAST, HEIGHT)] };
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::InVisibleRect
+                    | NSTrackingAreaOptions::MouseMoved
+                    | NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::ActiveInActiveApp,
+                Some(this.as_ref()),
+                None,
+            )
+        };
+        this.addTrackingArea(&area);
+        let pill = NSBox::new(mtm);
+        pill.setBoxType(NSBoxType::Custom);
+        pill.setTitlePosition(NSTitlePosition::NoTitle);
+        pill.setCornerRadius(HEIGHT / 2. - INSET);
+        pill.setBorderWidth(0.5);
+        let shadow = NSShadow::new();
+        shadow.setShadowOffset(NSSize::new(0., -0.5));
+        shadow.setShadowBlurRadius(3.);
+        shadow.setShadowColor(Some(&NSColor::colorWithWhite_alpha(0., 0.18)));
+        pill.setWantsLayer(true);
+        pill.setShadow(Some(&shadow));
+        let canvas = Canvas::alloc(mtm).set_ivars(Weak::from_retained(&this));
+        let canvas: Retained<Canvas> = unsafe { msg_send![super(canvas), initWithFrame: NSRect::ZERO] };
+        // Glass keeps only its own content sharp, not what is laid over it.
+        let content = NSView::new(mtm);
+        content.addSubview(&pill);
+        content.addSubview(&canvas);
+        let track = NSGlassEffectView::new(mtm);
+        track.setCornerRadius(HEIGHT / 2.);
+        track.setContentView(Some(&content));
+        this.addSubview(&track);
+        this.ivars().layers.set(Layers { track, pill, canvas }).ok();
+        this.setAccessibilityElement(true);
+        this.setAccessibilityRole(Some(unsafe { NSAccessibilityTabGroupRole }));
+        this.setAccessibilityLabel(Some(&NSString::from_str("Tabs")));
+        // Takes all the room the buttons leave it. The capsule finds its own place in that.
+        this.setTranslatesAutoresizingMaskIntoConstraints(false);
+        this.heightAnchor().constraintEqualToConstant(HEIGHT).setActive(true);
+        this.widthAnchor().constraintGreaterThanOrEqualToConstant(100.).setActive(true);
+        let wide = this.widthAnchor().constraintEqualToConstant(5000.);
+        wide.setPriority(200.);
+        wide.setActive(true);
+        this
+    }
+
+    pub fn show(&self, shown: Shown) {
+        if *self.ivars().shown.borrow() == shown {
+            // The toolbar may have moved the bar without a word.
+            return self.arrange(false);
+        }
+        let before = self.ivars().shown.replace(shown);
+        let slides = {
+            let shown = self.ivars().shown.borrow();
+            before.faces.len() == shown.faces.len() && before.open != shown.open
+        };
+        self.arrange(slides);
+        self.redraw();
+        // What is under the pointer may be another tab now.
+        if self.ivars().hover.get().is_some()
+            && let Some(window) = self.window()
+        {
+            let place = window.mouseLocationOutsideOfEventStream();
+            self.point_at(Some(self.convertPoint_fromView(place, None)));
+        }
+    }
+
+    fn tell(&self, event: TabEvent) {
+        (self.ivars().tell)(event);
+    }
+
+    fn redraw(&self) {
+        if let Some(layers) = self.ivars().layers.get() {
+            layers.canvas.setNeedsDisplay(true);
+        }
+    }
+
+    /// Puts the glass where the tabs are. The pill can slide there.
+    fn arrange(&self, slides: bool) {
+        let Some(Layers { track, pill, canvas }) = self.ivars().layers.get() else {
+            return;
+        };
+        track.setHidden(self.count() == 0);
+        let capsule = self.capsule();
+        if track.frame() != capsule {
+            track.setFrame(capsule);
+        }
+        // Draws where the bar has things, though it is only as large as the capsule.
+        let whole = rect(0., 0., capsule.size.width, capsule.size.height);
+        if canvas.frame() != whole || canvas.bounds() != capsule {
+            canvas.setFrame(whole);
+            canvas.setBoundsOrigin(capsule.origin);
+            canvas.setNeedsDisplay(true);
+        }
+        let (fill, edge) = if self.is_dark() { ((1., 0.24), (1., 0.1)) } else { ((1., 0.95), (0., 0.08)) };
+        pill.setFillColor(&NSColor::colorWithWhite_alpha(fill.0, fill.1));
+        pill.setBorderColor(&NSColor::colorWithWhite_alpha(edge.0, edge.1));
+        let shade = NSColor::labelColor().colorWithAlphaComponent(0.08);
+        track.setTintColor(Some(&shade));
+        let mut slot = self.slot(self.ivars().shown.borrow().open);
+        slot.origin.x -= capsule.origin.x;
+        if pill.frame() == slot {
+            return;
+        }
+        if slides && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+            NSAnimationContext::beginGrouping();
+            NSAnimationContext::currentContext().setDuration(0.22);
+            pill.animator().setFrame(slot);
+            NSAnimationContext::endGrouping();
+        } else {
+            pill.setFrame(slot);
+        }
+    }
+
+    /// What a click on an empty part of the title bar does.
+    fn as_title_bar(&self, event: &NSEvent) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        if event.clickCount() != 2 {
+            return window.performWindowDragWithEvent(event);
+        }
+        // As chosen in System Settings, under Desktop & Dock.
+        let key = NSString::from_str("AppleActionOnDoubleClick");
+        let wanted = NSUserDefaults::standardUserDefaults().stringForKey(&key);
+        match wanted.map(|wanted| wanted.to_string()).as_deref() {
+            Some("None") => {}
+            Some("Minimize") => window.performMiniaturize(None),
+            _ => window.performZoom(None),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.ivars().shown.borrow().faces.len()
+    }
+
+    fn place(&self, event: &NSEvent) -> NSPoint {
+        self.convertPoint_fromView(event.locationInWindow(), None)
+    }
+
+    fn capsule(&self) -> NSRect {
+        let room = self.bounds().size.width;
+        let width = breadth(self.count(), room);
+        let middle = NSPoint::new(self.ivars().shown.borrow().middle, 0.);
+        let middle = self.convertPoint_fromView(middle, None).x;
+        let x = (middle - width / 2.).clamp(0., (room - width).max(0.));
+        rect(x.round(), 0., width, HEIGHT)
+    }
+
+    fn slot(&self, index: usize) -> NSRect {
+        let capsule = self.capsule();
+        let width = (capsule.size.width - 2. * INSET) / self.count().max(1) as f64;
+        let x = capsule.origin.x + INSET + width * index as f64;
+        rect(x, INSET, width, HEIGHT - 2. * INSET)
+    }
+
+    fn tab_at(&self, place: NSPoint) -> Option<usize> {
+        let capsule = self.capsule();
+        let count = self.count();
+        if count == 0 || !contains(capsule, place) {
+            return None;
+        }
+        let part = (place.x - capsule.origin.x - INSET) / (capsule.size.width - 2. * INSET);
+        Some(((part * count as f64).max(0.) as usize).min(count - 1))
+    }
+
+    fn close_button(&self, index: usize) -> Option<NSRect> {
+        let slot = self.slot(index);
+        let middle = slot.origin.y + slot.size.height / 2.;
+        (self.count() > 1 && slot.size.width >= ROOMY)
+            .then(|| rect(slot.origin.x + 7., middle - CLOSE / 2., CLOSE, CLOSE))
+    }
+
+    fn on_close(&self, index: usize, place: NSPoint) -> bool {
+        self.close_button(index).is_some_and(|button| {
+            // A little more than what is drawn.
+            let NSRect { origin, size } = button;
+            contains(rect(origin.x - 3., origin.y - 3., size.width + 6., size.height + 6.), place)
+        })
+    }
+
+    fn point_at(&self, place: Option<NSPoint>) {
+        let hover = place
+            .and_then(|place| Some((self.tab_at(place)?, place)))
+            .map(|(index, place)| (index, self.on_close(index, place)));
+        let before = self.ivars().hover.replace(hover);
+        if before == hover {
+            return;
+        }
+        self.redraw();
+        let tab = hover.map(|(index, _)| index);
+        if before.map(|(index, _)| index) != tab {
+            self.tell(TabEvent::Hover(tab.map(|index| {
+                let slot = self.slot(index);
+                let middle = NSPoint::new(slot.origin.x + slot.size.width / 2., 0.);
+                (index, self.convertPoint_toView(middle, None).x as f32)
+            })));
+        }
+    }
+
+    fn menu(&self, index: usize) -> Retained<NSMenu> {
+        let menu = NSMenu::new(self.mtm());
+        menu.setAutoenablesItems(false);
+        for (title, action) in [
+            ("Close Tab", sel!(quireCloseTab:)),
+            ("Close Other Tabs", sel!(quireCloseOthers:)),
+        ] {
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(self.mtm()),
+                    &NSString::from_str(title),
+                    Some(action),
+                    &NSString::new(),
+                )
+            };
+            unsafe { item.setTarget(Some(self.as_ref())) };
+            item.setTag(index as isize);
+            item.setEnabled(self.count() > 1);
+            menu.addItem(&item);
+        }
+        menu
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn is_dark(&self) -> bool {
+        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        let names = NSArray::from_slice(&[light, dark]);
+        self.effectiveAppearance()
+            .bestMatchFromAppearancesWithNames(&names)
+            .is_some_and(|name| &*name == dark)
+    }
+
+    fn draw(&self) {
+        let shown = self.ivars().shown.borrow().clone();
+        if shown.faces.is_empty() {
+            return;
+        }
+        let dark = self.is_dark();
+        let label = |strength: f64| {
+            let strength = if shown.active { strength } else { strength * 0.6 };
+            NSColor::labelColor().colorWithAlphaComponent(strength)
+        };
+        let hover = self.ivars().hover.get();
+        for (index, face) in shown.faces.iter().enumerate() {
+            let slot = self.slot(index);
+            let open = index == shown.open;
+            let over = hover.filter(|(over, _)| *over == index);
+            if !open && over.is_some() {
+                NSColor::labelColor().colorWithAlphaComponent(0.06).setFill();
+                round(slot).fill();
+            }
+            let beside = |other: usize| other == shown.open || hover.is_some_and(|(over, _)| over == other);
+            if index > 0 && !beside(index) && !beside(index - 1) {
+                NSColor::separatorColor().setFill();
+                NSBezierPath::fillRect(rect(slot.origin.x - 0.5, HEIGHT / 2. - 8., 1., 16.));
+            }
+            self.draw_face(face, slot, over.is_some(), &label(if open { 0.9 } else { 0.7 }));
+            if let (Some((_, on)), Some(button)) = (over, self.close_button(index)) {
+                draw_close(button, &label(if on { 0.9 } else { 0.55 }), dark);
+            }
+        }
+    }
+
+    /// The icon and the title, together in the middle.
+    fn draw_face(&self, face: &Face, slot: NSRect, over: bool, color: &NSColor) {
+        let NSRect { origin, size } = slot;
+        let middle = origin.y + size.height / 2.;
+        let narrow = size.width < NARROW;
+        let button = 7. + CLOSE + GAP;
+        // Where room is short, the title makes way for the button only while that is there.
+        let (left, right) = match size.width {
+            ROOMY..AMPLE => (if over { button } else { 8. }, 8.),
+            AMPLE.. => (button, button),
+            _ => (6., 6.),
+        };
+        let room = size.width - left - right - ICON - GAP;
+        let title = NSString::from_str(&face.title);
+        let look = attributes(13., color);
+        let wants = unsafe { title.sizeWithAttributes(Some(&look)) };
+        let width = if narrow { 0. } else { wants.width.ceil().min(room).max(0.) };
+        let whole = if narrow { ICON } else { ICON + GAP + width };
+        let x = if narrow {
+            origin.x + (size.width - whole) / 2.
+        } else {
+            origin.x + left + (size.width - left - right - whole) / 2.
+        };
+        self.draw_icon(&face.icon, rect(x, middle - ICON / 2., ICON, ICON), color);
+        if !narrow {
+            let line = rect(x + ICON + GAP, middle - wants.height / 2., width, wants.height);
+            unsafe { title.drawInRect_withAttributes(line, Some(&look)) };
+        }
+    }
+
+    fn draw_icon(&self, icon: &Icon, into: NSRect, color: &NSColor) {
+        let image = match icon {
+            Icon::Emoji(emoji) => {
+                let emoji = NSString::from_str(emoji);
+                let look = attributes(13., color);
+                let size = unsafe { emoji.sizeWithAttributes(Some(&look)) };
+                let x = into.origin.x + (ICON - size.width) / 2.;
+                let y = into.origin.y + (ICON - size.height) / 2.;
+                return unsafe { emoji.drawAtPoint_withAttributes(NSPoint::new(x, y), Some(&look)) };
+            }
+            Icon::Symbol(name) => symbol(name, color),
+            Icon::Picture(path) => {
+                let mut pictures = self.ivars().pictures.borrow_mut();
+                let load = || {
+                    let path = NSString::from_str(&path.to_string_lossy());
+                    NSImage::initWithContentsOfFile(NSImage::alloc(), &path)
+                };
+                pictures.entry(path.clone()).or_insert_with(load).clone()
+            }
+        };
+        let Some(image) = image else {
+            return;
+        };
+        let size = image.size();
+        // Symbols keep their size; pictures fill the square, with what does not fit cut off.
+        let scale = match icon {
+            Icon::Picture(_) => (ICON / size.width).max(ICON / size.height),
+            _ => (ICON / size.width).min(ICON / size.height).min(1.),
+        };
+        let (width, height) = (size.width * scale, size.height * scale);
+        let at = rect(
+            into.origin.x + (ICON - width) / 2.,
+            into.origin.y + (ICON - height) / 2.,
+            width,
+            height,
+        );
+        NSGraphicsContext::saveGraphicsState_class();
+        if matches!(icon, Icon::Picture(_)) {
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(into, 3., 3.).addClip();
+        }
+        image.drawInRect(at);
+        NSGraphicsContext::restoreGraphicsState_class();
+    }
+}
+
+fn attributes(size: f64, color: &NSColor) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let style = NSMutableParagraphStyle::new();
+    style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    let font = NSFont::systemFontOfSize(size);
+    let keys = unsafe {
+        [
+            NSFontAttributeName,
+            NSForegroundColorAttributeName,
+            NSParagraphStyleAttributeName,
+        ]
+    };
+    let values: [&AnyObject; 3] = [font.as_ref(), color.as_ref(), style.as_ref()];
+    NSDictionary::from_slices(&keys, &values)
+}
+
+fn symbol(name: &str, color: &NSColor) -> Option<Retained<NSImage>> {
+    let weight = unsafe { NSFontWeightRegular };
+    let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(12.5, weight);
+    let tint = NSImageSymbolConfiguration::configurationWithHierarchicalColor(color);
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?
+        .imageWithSymbolConfiguration(&size.configurationByApplyingConfiguration(&tint))
+}
+
+fn draw_close(button: NSRect, color: &NSColor, dark: bool) {
+    color.setFill();
+    round(button).fill();
+    let cross = NSBezierPath::new();
+    let NSRect { origin, size } = button;
+    let (near, far) = (size.width * 0.33, size.width * 0.67);
+    let point = |x, y| NSPoint::new(origin.x + x, origin.y + y);
+    cross.moveToPoint(point(near, near));
+    cross.lineToPoint(point(far, far));
+    cross.moveToPoint(point(far, near));
+    cross.lineToPoint(point(near, far));
+    cross.setLineWidth(1.4);
+    NSColor::colorWithWhite_alpha(if dark { 0.15 } else { 1. }, 1.).setStroke();
+    cross.stroke();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_capsule_grows_with_the_tabs_up_to_the_room() {
+        assert_eq!(breadth(1, 900.), LEAST);
+        assert_eq!(breadth(2, 900.), 2. * TAB);
+        assert_eq!(breadth(9, 900.), 900.);
+        assert_eq!(breadth(1, 120.), 120.);
+    }
+}

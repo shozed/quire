@@ -1,0 +1,1533 @@
+//! Editing a page: a caret or selection over its blocks, what each key does to them, and undo.
+
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::block::{Block, BlockId, BlockKind, normalize, parent, subtree, visible};
+use crate::markdown;
+use crate::text::{Color, RichText, Style};
+
+/// Typing within this long of the last change is undone along with it.
+const PAUSE: Duration = Duration::from_millis(900);
+const HISTORY: usize = 200;
+
+/// A place in the text: a block by its index, and a byte offset in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pos {
+    pub block: usize,
+    pub at: usize,
+}
+
+impl Pos {
+    pub fn new(block: usize, at: usize) -> Self {
+        Self { block, at }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: Pos,
+    /// The end that moves.
+    pub head: Pos,
+}
+
+impl Selection {
+    pub fn caret(pos: Pos) -> Self {
+        Self {
+            anchor: pos,
+            head: pos,
+        }
+    }
+
+    pub fn is_caret(self) -> bool {
+        self.anchor == self.head
+    }
+
+    pub fn start(self) -> Pos {
+        self.anchor.min(self.head)
+    }
+
+    pub fn end(self) -> Pos {
+        self.anchor.max(self.head)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Character,
+    Word,
+    /// To the edge of the block.
+    Block,
+}
+
+#[derive(Clone)]
+struct Moment {
+    blocks: Vec<Block>,
+    selection: Selection,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Typing(BlockId),
+    Erasing(BlockId),
+    Other,
+}
+
+pub struct Document {
+    blocks: Vec<Block>,
+    pub selection: Selection,
+    /// A style chosen with nothing selected, for what is typed next.
+    pending: Option<Style>,
+    undo: Vec<Moment>,
+    redo: Vec<Moment>,
+    last: Option<(Change, Instant)>,
+    /// Goes up with every change, so that a view can tell whether to save.
+    revision: u64,
+}
+
+impl Document {
+    pub fn new(mut blocks: Vec<Block>) -> Self {
+        if blocks.is_empty() {
+            blocks.push(Block::default());
+        }
+        normalize(&mut blocks);
+        Self {
+            blocks,
+            selection: Selection::default(),
+            pending: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last: None,
+            revision: 0,
+        }
+    }
+
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn index_of(&self, id: BlockId) -> Option<usize> {
+        self.blocks.iter().position(|block| block.id == id)
+    }
+
+    // ------------------------------------------------------------ history
+
+    fn remember(&mut self, change: Change) {
+        let now = Instant::now();
+        let joins = change != Change::Other
+            && self
+                .last
+                .is_some_and(|(last, when)| last == change && now - when < PAUSE);
+        if !joins {
+            self.undo.push(Moment {
+                blocks: self.blocks.clone(),
+                selection: self.selection,
+            });
+            if self.undo.len() > HISTORY {
+                self.undo.remove(0);
+            }
+        }
+        self.last = Some((change, now));
+        self.redo.clear();
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.step(false)
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.step(true)
+    }
+
+    fn step(&mut self, forward: bool) -> bool {
+        let (from, to) = if forward {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let Some(moment) = from.pop() else {
+            return false;
+        };
+        to.push(Moment {
+            blocks: std::mem::replace(&mut self.blocks, moment.blocks),
+            selection: self.selection,
+        });
+        self.selection = moment.selection;
+        self.pending = None;
+        self.last = None;
+        self.revision += 1;
+        true
+    }
+
+    /// Any change to one block that has no operation of its own, such as to a table's cells.
+    pub fn change_block(&mut self, id: BlockId, change: impl FnOnce(&mut Block)) {
+        if let Some(index) = self.index_of(id) {
+            self.remember(Change::Typing(id));
+            change(&mut self.blocks[index]);
+            self.settle();
+        }
+    }
+
+    /// Folding is not an edit to undo, but is saved like one.
+    pub fn set_open(&mut self, index: usize, open: bool) {
+        match &mut self.blocks[index].kind {
+            BlockKind::Toggle { open: slot } => *slot = open,
+            BlockKind::Heading {
+                toggle: Some(slot), ..
+            } => *slot = open,
+            _ => return,
+        }
+        self.revision += 1;
+        if !open && subtree(&self.blocks, index).contains(&self.selection.head.block) {
+            self.selection = Selection::caret(Pos::new(index, self.blocks[index].text.len()));
+        }
+    }
+
+    /// Repairs whatever an operation may have left invalid.
+    fn settle(&mut self) {
+        if self.blocks.is_empty() {
+            self.blocks.push(Block::default());
+        }
+        let last = self.blocks.len() - 1;
+        let Selection { anchor, head } = self.selection;
+        let held = [anchor, head].map(|pos| {
+            let block = pos.block.min(last);
+            (self.blocks[block].id, Pos { block, ..pos })
+        });
+        normalize(&mut self.blocks);
+        if self.blocks.is_empty() {
+            self.blocks.push(Block::default());
+        }
+        let [anchor, head] = held.map(|(id, pos)| {
+            let last = self.blocks.len() - 1;
+            let mut block = self.index_of(id).unwrap_or(pos.block.min(last));
+            // A caret has no business in a block that only places others.
+            while self.blocks[block].kind.is_layout() && block < last {
+                block += 1;
+            }
+            let text = self.blocks[block].text.as_str();
+            let mut at = pos.at.min(text.len());
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            Pos { block, at }
+        });
+        self.selection = Selection { anchor, head };
+    }
+
+    // ------------------------------------------------------------ moving
+
+    pub fn place(&mut self, pos: Pos, extend: bool) {
+        self.selection.head = pos;
+        if !extend {
+            self.selection.anchor = pos;
+        }
+        self.pending = None;
+        self.last = None;
+        self.settle();
+    }
+
+    fn neighbour(&self, block: usize, forward: bool) -> Option<usize> {
+        let shown = visible(&self.blocks);
+        let stops = |&index: &usize| {
+            shown[index] && !self.blocks[index].kind.is_layout()
+        };
+        if forward {
+            (block + 1..self.blocks.len()).find(stops)
+        } else {
+            (0..block).rev().find(stops)
+        }
+    }
+
+    pub fn step_from(&self, pos: Pos, unit: Unit, forward: bool) -> Pos {
+        let text = self.blocks[pos.block].text.as_str();
+        let at = match (unit, forward) {
+            (Unit::Block, true) => return Pos::new(pos.block, text.len()),
+            (Unit::Block, false) => return Pos::new(pos.block, 0),
+            (Unit::Character, true) => text[pos.at..]
+                .graphemes(true)
+                .next()
+                .map(|grapheme| pos.at + grapheme.len()),
+            (Unit::Character, false) => text[..pos.at]
+                .graphemes(true)
+                .next_back()
+                .map(|grapheme| pos.at - grapheme.len()),
+            (Unit::Word, true) => (pos.at < text.len()).then(|| {
+                text.unicode_word_indices()
+                    .map(|(start, word)| start + word.len())
+                    .find(|&end| end > pos.at)
+                    .unwrap_or(text.len())
+            }),
+            (Unit::Word, false) => (pos.at > 0).then(|| {
+                text.unicode_word_indices()
+                    .map(|(start, _)| start)
+                    .take_while(|&start| start < pos.at)
+                    .last()
+                    .unwrap_or(0)
+            }),
+        };
+        match (at, self.neighbour(pos.block, forward)) {
+            (Some(at), _) => Pos { at, ..pos },
+            (None, None) => pos,
+            (None, Some(block)) if forward => Pos::new(block, 0),
+            (None, Some(block)) => Pos::new(block, self.blocks[block].text.len()),
+        }
+    }
+
+    pub fn go(&mut self, unit: Unit, forward: bool, extend: bool) {
+        let selection = self.selection;
+        // An arrow with something selected goes to that end of it.
+        let to = if !extend && !selection.is_caret() && unit == Unit::Character {
+            if forward {
+                selection.end()
+            } else {
+                selection.start()
+            }
+        } else {
+            self.step_from(selection.head, unit, forward)
+        };
+        self.place(to, extend);
+    }
+
+    pub fn select_word(&mut self, pos: Pos) {
+        let text = self.blocks[pos.block].text.as_str();
+        let word = text
+            .split_word_bound_indices()
+            .find(|(start, word)| (*start..start + word.len()).contains(&pos.at))
+            .or_else(|| text.split_word_bound_indices().next_back());
+        if let Some((start, word)) = word {
+            let end = start + word.len();
+            self.place(Pos::new(pos.block, start), false);
+            self.place(Pos::new(pos.block, end), true);
+        }
+    }
+
+    pub fn select_block(&mut self, block: usize) {
+        self.place(Pos::new(block, 0), false);
+        self.place(Pos::new(block, usize::MAX), true);
+    }
+
+    /// The text of the block first; with that selected already, the whole page.
+    pub fn select_all(&mut self) {
+        let block = self.selection.head.block;
+        let whole = Selection {
+            anchor: Pos::new(block, 0),
+            head: Pos::new(block, self.blocks[block].text.len()),
+        };
+        let done = self.selection.start() == whole.anchor && self.selection.end() == whole.head;
+        if done || self.selection.start().block != self.selection.end().block {
+            self.place(Pos::default(), false);
+            self.place(Pos::new(usize::MAX, usize::MAX), true);
+        } else {
+            self.selection = whole;
+        }
+    }
+
+    // ------------------------------------------------------------ typing
+
+    pub fn typing_style(&self) -> Style {
+        if let Some(style) = &self.pending {
+            return style.clone();
+        }
+        let start = self.selection.start();
+        let text = &self.blocks[start.block].text;
+        if self.selection.is_caret() {
+            text.typing_style(start.at)
+        } else {
+            text.style_of(start.at)
+                .map(|(_, style)| style.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    /// Types `text`, which may turn a mark just finished, such as `**bold**` or `# `, into style.
+    pub fn insert(&mut self, text: &str) {
+        let single = !text.contains('\n') && text.graphemes(true).count() == 1;
+        self.insert_plain(text);
+        if single && !self.blocks[self.selection.head.block].kind.is_verbatim() {
+            self.finish_mark(text);
+        }
+    }
+
+    /// Types `text` with nothing made of it.
+    pub fn insert_plain(&mut self, text: &str) {
+        let style = self.typing_style();
+        let id = self.blocks[self.selection.start().block].id;
+        if self.selection.is_caret() {
+            self.remember(Change::Typing(id));
+        } else {
+            self.remember(Change::Other);
+            self.remove_selected();
+            // What replaces the selection is undone with it.
+            self.last = Some((Change::Typing(id), Instant::now()));
+        }
+        let mut pos = self.selection.head;
+        if !self.blocks[pos.block].kind.has_text() {
+            let below = Block::default().indented(self.blocks[pos.block].indent);
+            pos = Pos::new(subtree(&self.blocks, pos.block).end, 0);
+            self.blocks.insert(pos.block, below);
+        }
+        let block = &mut self.blocks[pos.block];
+        let style = if block.kind.is_verbatim() {
+            Style::default()
+        } else {
+            style
+        };
+        block
+            .text
+            .replace_with(pos.at..pos.at, &RichText::styled(text, style));
+        self.selection = Selection::caret(Pos::new(pos.block, pos.at + text.len()));
+        self.pending = None;
+        self.settle();
+    }
+
+    /// Replaces part of the block the caret is in, for input methods and completions.
+    pub fn replace(&mut self, range: Range<usize>, text: &str) {
+        let block = self.selection.head.block;
+        self.selection = Selection {
+            anchor: Pos::new(block, range.start),
+            head: Pos::new(block, range.end),
+        };
+        self.settle();
+        self.insert_plain(text);
+    }
+
+    fn finish_mark(&mut self, typed: &str) {
+        let Pos { block, at } = self.selection.head;
+        let before = &self.blocks[block].text.as_str()[..at];
+        if self.blocks[block].kind == BlockKind::Paragraph || typed == " " {
+            let kind = match (before, &self.blocks[block].kind) {
+                ("---" | "—-", BlockKind::Paragraph) => Some(BlockKind::Divider),
+                ("```", BlockKind::Paragraph) => Some(BlockKind::Code {
+                    language: String::new(),
+                }),
+                (mark, kind) if mark.ends_with(' ') => shortcut(mark.trim_end(), kind),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                self.remember(Change::Other);
+                self.blocks[block].text.replace(0..at, "");
+                self.blocks[block].kind = kind.clone();
+                self.selection = Selection::caret(Pos::new(block, 0));
+                if kind == BlockKind::Divider {
+                    let indent = self.blocks[block].indent;
+                    let rest = std::mem::take(&mut self.blocks[block].text);
+                    self.blocks
+                        .insert(block + 1, Block::paragraph(rest).indented(indent));
+                    self.selection = Selection::caret(Pos::new(block + 1, 0));
+                }
+                self.settle();
+                return;
+            }
+        }
+        // Within code nothing is a mark; the character typed takes that style, so ask for it.
+        let text = &self.blocks[block].text;
+        if at > 0
+            && text
+                .style_of(at - 1)
+                .is_some_and(|(_, style)| style.code || style.math)
+        {
+            return;
+        }
+        if let Some((range, inner)) = finished_mark(text, at) {
+            self.remember(Change::Other);
+            let length = inner.len();
+            let start = range.start;
+            let mut after = self.blocks[block].text.typing_style(start);
+            after.link = None;
+            self.blocks[block].text.replace_with(range, &inner);
+            self.selection = Selection::caret(Pos::new(block, start + length));
+            // What comes next is not part of it.
+            self.pending = Some(after);
+            self.settle();
+        }
+    }
+
+    /// Return: splits the block, or steps out of a list from an empty item.
+    pub fn enter(&mut self) {
+        self.remember(Change::Other);
+        if !self.selection.is_caret() {
+            self.remove_selected();
+        }
+        let Pos { block, at } = self.selection.head;
+        let kind = self.blocks[block].kind.clone();
+        if kind.is_verbatim() {
+            self.blocks[block].text.replace(at..at, "\n");
+            self.selection = Selection::caret(Pos::new(block, at + 1));
+            return self.settle();
+        }
+        let empty = self.blocks[block].text.is_empty();
+        if empty && kind.has_text() && kind != BlockKind::Paragraph {
+            if self.blocks[block].indent > 0 && kind.is_list() && self.can_outdent(block) {
+                self.shift(block, false);
+            } else {
+                self.blocks[block].kind = BlockKind::Paragraph;
+            }
+            return self.settle();
+        }
+        // So does an empty last line within another block, such as a toggle.
+        let last = |next: Option<&Block>| next.is_none_or(|next| next.indent < self.blocks[block].indent);
+        if empty && self.blocks[block].indent > 0 && last(self.blocks.get(block + 1)) && self.can_outdent(block) {
+            self.shift(block, false);
+            return self.settle();
+        }
+        let indent = self.blocks[block].indent;
+        if !kind.has_text() {
+            let below = subtree(&self.blocks, block).end;
+            self.blocks
+                .insert(below, Block::default().indented(indent));
+            self.selection = Selection::caret(Pos::new(below, 0));
+            return self.settle();
+        }
+        if at == 0 && !empty {
+            // The block moves down whole, keeping its kind and what is in it.
+            let above = match &kind {
+                BlockKind::Todo { .. } => BlockKind::Todo { checked: false },
+                kind if kind.continues() => kind.clone(),
+                _ => BlockKind::Paragraph,
+            };
+            self.blocks
+                .insert(block, Block::new(above, "").indented(indent));
+            self.selection = Selection::caret(Pos::new(block + 1, 0));
+            return self.settle();
+        }
+        let tail = self.blocks[block].text.split_off(at);
+        let mut next = Block::new(
+            match &kind {
+                BlockKind::Todo { .. } => BlockKind::Todo { checked: false },
+                BlockKind::Toggle { .. } => BlockKind::Toggle { open: true },
+                kind if kind.continues() => kind.clone(),
+                _ => BlockKind::Paragraph,
+            },
+            tail,
+        );
+        next.color = self.blocks[block].color.filter(|_| kind.continues());
+        next.background = self.blocks[block].background.filter(|_| kind.continues());
+        let place = match kind.fold() {
+            // An open toggle takes the new line inside it.
+            Some(true) => {
+                next.kind = BlockKind::Paragraph;
+                next.indent = indent + 1;
+                block + 1
+            }
+            // Past what a closed one hides.
+            Some(false) => {
+                next.indent = indent;
+                subtree(&self.blocks, block).end
+            }
+            None => {
+                next.indent = indent;
+                // What was nested in the item now follows the half that comes after it.
+                block + 1
+            }
+        };
+        self.blocks.insert(place, next);
+        self.selection = Selection::caret(Pos::new(place, 0));
+        self.settle();
+    }
+
+    pub fn erase(&mut self, unit: Unit, forward: bool) {
+        if !self.selection.is_caret() {
+            self.remember(Change::Other);
+            self.remove_selected();
+            return self.settle();
+        }
+        let pos = self.selection.head;
+        if !forward && pos.at == 0 {
+            return self.erase_backward_from_start(pos.block);
+        }
+        let to = self.step_from(pos, unit, forward);
+        if to == pos {
+            return;
+        }
+        if to.block == pos.block {
+            self.remember(Change::Erasing(self.blocks[pos.block].id));
+        } else {
+            self.remember(Change::Other);
+        }
+        if to.block != pos.block && !self.blocks[to.block].kind.has_text() {
+            let range = subtree(&self.blocks, to.block);
+            self.blocks.drain(range);
+            return self.settle();
+        }
+        self.selection.head = to;
+        self.remove_selected();
+        self.settle();
+    }
+
+    /// Backspace at the start undoes, in turn, the block's kind, its nesting, and the break.
+    fn erase_backward_from_start(&mut self, block: usize) {
+        let kind = &self.blocks[block].kind;
+        if !kind.has_text() {
+            self.remember(Change::Other);
+            let range = subtree(&self.blocks, block);
+            self.blocks.drain(range);
+            let to = self
+                .neighbour(block.min(self.blocks.len()), false)
+                .unwrap_or(0);
+            self.selection = Selection::caret(Pos::new(to, usize::MAX));
+            return self.settle();
+        }
+        if *kind != BlockKind::Paragraph {
+            self.remember(Change::Other);
+            self.blocks[block].kind = BlockKind::Paragraph;
+            return self.settle();
+        }
+        if self.can_outdent(block) {
+            self.remember(Change::Other);
+            self.shift(block, false);
+            return self.settle();
+        }
+        let Some(above) = self.neighbour(block, false) else {
+            return;
+        };
+        // The first line in a column has nothing before it to join.
+        if parent(&self.blocks, block).is_some_and(|parent| {
+            matches!(self.blocks[parent].kind, BlockKind::Column { .. }) && above < parent
+        }) {
+            return;
+        }
+        self.remember(Change::Other);
+        if self.blocks[above].kind.has_text() {
+            self.selection = Selection {
+                anchor: Pos::new(above, self.blocks[above].text.len()),
+                head: Pos::new(block, 0),
+            };
+            self.remove_selected();
+        } else if self.blocks[block].text.is_empty() {
+            self.blocks.remove(block);
+            self.selection = Selection::caret(Pos::new(above, 0));
+        } else {
+            let range = subtree(&self.blocks, above);
+            let removed = range.len();
+            self.blocks.drain(range);
+            self.selection = Selection::caret(Pos::new(block - removed, 0));
+        }
+        self.settle();
+    }
+
+    /// Takes out what is selected and joins what is left of its two ends.
+    fn remove_selected(&mut self) {
+        let (start, end) = (self.selection.start(), self.selection.end());
+        self.selection = Selection::caret(start);
+        self.pending = None;
+        if start.block == end.block {
+            if self.blocks[start.block].kind.has_text() {
+                let text = &mut self.blocks[start.block].text;
+                text.replace_with(start.at..end.at, &RichText::new());
+            }
+            return;
+        }
+        let first_has_text = self.blocks[start.block].kind.has_text();
+        let last_has_text = self.blocks[end.block].kind.has_text();
+        let tail = if last_has_text {
+            let text = &self.blocks[end.block].text;
+            text.slice(end.at..text.len())
+        } else {
+            RichText::new()
+        };
+        if first_has_text {
+            let first = &mut self.blocks[start.block].text;
+            *first = first.slice(0..start.at);
+            first.push(&tail);
+            self.blocks.drain(start.block + 1..=end.block);
+        } else {
+            let indent = self.blocks[start.block].indent;
+            self.blocks.drain(start.block..=end.block);
+            self.blocks
+                .insert(start.block, Block::paragraph(tail).indented(indent));
+            self.selection = Selection::caret(Pos::new(start.block, 0));
+        }
+    }
+
+    // ------------------------------------------------------------ styling
+
+    /// The part of each block that is selected.
+    pub fn selected(&self) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
+        let (start, end) = (self.selection.start(), self.selection.end());
+        (start.block..=end.block).map(move |block| {
+            let from = if block == start.block { start.at } else { 0 };
+            let to = if block == end.block {
+                end.at
+            } else {
+                self.blocks[block].text.len()
+            };
+            (block, from..to)
+        })
+    }
+
+    fn styled(&self) -> Vec<(usize, Range<usize>)> {
+        self.selected()
+            .filter(|(block, range)| !range.is_empty() && !self.blocks[*block].kind.is_verbatim())
+            .collect()
+    }
+
+    pub fn has_style(&self, flag: fn(&mut Style) -> &mut bool) -> bool {
+        let parts = self.styled();
+        if parts.is_empty() {
+            return *flag(&mut self.typing_style());
+        }
+        parts.into_iter().all(|(block, range)| {
+            self.blocks[block]
+                .text
+                .all(range, |style| *flag(&mut style.clone()))
+        })
+    }
+
+    pub fn toggle_style(&mut self, flag: fn(&mut Style) -> &mut bool) {
+        let on = !self.has_style(flag);
+        self.restyle(|style| *flag(style) = on);
+    }
+
+    pub fn restyle(&mut self, change: impl Fn(&mut Style)) {
+        if self.selection.is_caret() {
+            let mut style = self.typing_style();
+            change(&mut style);
+            self.pending = Some(style);
+            return;
+        }
+        self.remember(Change::Other);
+        for (block, range) in self.styled() {
+            self.blocks[block].text.update(range, &change);
+        }
+    }
+
+    /// The link the caret is in, and the part of the block that it covers.
+    pub fn link_at(&self, pos: Pos) -> Option<(Range<usize>, String)> {
+        let text = &self.blocks.get(pos.block)?.text;
+        let found = [Some(pos.at), pos.at.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find_map(|at| text.style_of(at)?.1.link.clone())?;
+        // It may be split into runs of different styles.
+        let mut whole: Option<Range<usize>> = None;
+        for (range, style) in text.ranges() {
+            let same = style.link.as_ref() == Some(&found);
+            match &mut whole {
+                Some(whole) if same && whole.end == range.start => whole.end = range.end,
+                Some(whole) if whole.contains(&pos.at) || whole.end == pos.at => break,
+                _ if same => whole = Some(range),
+                _ => {}
+            }
+        }
+        whole.map(|range| (range, found))
+    }
+
+    // ------------------------------------------------------------ blocks
+
+    /// The outermost blocks the selection touches, each with all that is in it.
+    pub fn selected_blocks(&self) -> Range<usize> {
+        let (start, end) = (self.selection.start(), self.selection.end());
+        let mut index = start.block;
+        let mut last = index;
+        while index <= end.block {
+            last = subtree(&self.blocks, index).end;
+            index = last;
+        }
+        start.block..last
+    }
+
+    fn roots(&self, range: Range<usize>) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut index = range.start;
+        while index < range.end {
+            out.push(index);
+            index = subtree(&self.blocks, index).end;
+        }
+        out
+    }
+
+    pub fn turn_into(&mut self, kind: BlockKind) {
+        self.remember(Change::Other);
+        for index in self.selection.start().block..=self.selection.end().block {
+            let block = &mut self.blocks[index];
+            if !block.kind.has_text() {
+                continue;
+            }
+            if kind.is_verbatim() {
+                block.text = RichText::from(block.text.as_str());
+            }
+            block.kind = kind.clone();
+        }
+        self.settle();
+    }
+
+    pub fn set_block_color(&mut self, color: Option<Color>, background: bool) {
+        self.remember(Change::Other);
+        for index in self.roots(self.selected_blocks()) {
+            let block = &mut self.blocks[index];
+            if background {
+                block.background = color;
+            } else {
+                block.color = color;
+            }
+        }
+    }
+
+    /// Puts blocks after the one the caret is in, or in its place if it is an empty paragraph.
+    pub fn insert_blocks(&mut self, mut new: Vec<Block>) {
+        if new.is_empty() {
+            return;
+        }
+        self.remember(Change::Other);
+        normalize(&mut new);
+        let index = self.selection.head.block;
+        let base = self.blocks[index].indent;
+        for block in &mut new {
+            block.indent += base;
+            block.id = BlockId::fresh();
+        }
+        let spare = self.blocks[index].kind == BlockKind::Paragraph
+            && self.blocks[index].text.is_empty()
+            && subtree(&self.blocks, index).len() == 1;
+        let at = if spare {
+            self.blocks.remove(index);
+            index
+        } else {
+            subtree(&self.blocks, index).end
+        };
+        let count = new.len();
+        self.blocks.splice(at..at, new);
+        let mut last = at + count - 1;
+        if !self.blocks[last].kind.has_text() {
+            // Leaves somewhere to go on typing.
+            let next = self.blocks.get(last + 1);
+            if next.is_none_or(|next| next.indent < base || !next.kind.has_text()) {
+                self.blocks
+                    .insert(last + 1, Block::default().indented(base));
+            }
+            last += 1;
+        }
+        self.selection = Selection::caret(Pos::new(last, usize::MAX));
+        self.settle();
+    }
+
+    fn can_outdent(&self, index: usize) -> bool {
+        parent(&self.blocks, index)
+            .is_some_and(|parent| !matches!(self.blocks[parent].kind, BlockKind::Column { .. }))
+    }
+
+    fn shift(&mut self, index: usize, inward: bool) {
+        for block in subtree(&self.blocks, index) {
+            let indent = &mut self.blocks[block].indent;
+            *indent = if inward { *indent + 1 } else { indent.saturating_sub(1) };
+        }
+    }
+
+    pub fn indent(&mut self, inward: bool) {
+        let roots = self.roots(self.selected_blocks());
+        let first = roots[0];
+        let allowed = if inward {
+            // It must have a sibling above to go into, and one that can hold it.
+            first > 0
+                && self.blocks[first - 1].indent >= self.blocks[first].indent
+                && !matches!(self.blocks[first].kind, BlockKind::Column { .. })
+        } else {
+            self.can_outdent(first)
+        };
+        if !allowed {
+            return;
+        }
+        self.remember(Change::Other);
+        for index in roots {
+            if inward || self.can_outdent(index) {
+                self.shift(index, inward);
+            }
+        }
+        self.settle();
+    }
+
+    /// Moves the selected blocks past the sibling above or below.
+    pub fn move_blocks(&mut self, down: bool) {
+        let range = self.selected_blocks();
+        let indent = self.blocks[range.start].indent;
+        let to = if down {
+            match self.blocks.get(range.end) {
+                Some(next) if next.indent == indent => subtree(&self.blocks, range.end).end,
+                _ => return,
+            }
+        } else {
+            let above = (0..range.start)
+                .rev()
+                .take_while(|&index| self.blocks[index].indent >= indent)
+                .find(|&index| self.blocks[index].indent == indent);
+            match above {
+                Some(above) => above,
+                None => return,
+            }
+        };
+        self.move_range(range, to, indent);
+    }
+
+    /// Moves blocks to before the one at `to`, nested `indent` deep, taking the selection along.
+    pub fn move_range(&mut self, range: Range<usize>, to: usize, indent: usize) {
+        if range.is_empty() || (range.start < to && to < range.end) {
+            return;
+        }
+        self.remember(Change::Other);
+        let was = self.blocks[range.start].indent;
+        let held = |pos: Pos| range.contains(&pos.block).then(|| pos.block - range.start);
+        let (anchor, head) = (held(self.selection.anchor), held(self.selection.head));
+        let mut moved: Vec<Block> = self.blocks.drain(range.clone()).collect();
+        for block in &mut moved {
+            block.indent = (block.indent + indent).saturating_sub(was);
+        }
+        let to = if to >= range.end {
+            to - range.len()
+        } else {
+            to
+        };
+        self.blocks.splice(to..to, moved);
+        match (anchor, head) {
+            (Some(anchor), Some(head)) => {
+                self.selection.anchor.block = to + anchor;
+                self.selection.head.block = to + head;
+            }
+            _ => self.selection = Selection::caret(Pos::new(to, 0)),
+        }
+        self.settle();
+    }
+
+    /// Puts blocks beside another, making columns of the two or joining those there are.
+    pub fn move_beside(&mut self, range: Range<usize>, target: usize, after: bool) {
+        if range.contains(&target) || range.is_empty() {
+            return;
+        }
+        self.remember(Change::Other);
+        let id = self.blocks[target].id;
+        let first = self.blocks[range.start].id;
+        let mut moved: Vec<Block> = self.blocks.drain(range).collect();
+        let was = moved[0].indent;
+        for block in &mut moved {
+            block.indent -= was;
+        }
+        normalize(&mut self.blocks);
+        let Some(mut target) = self.index_of(id) else {
+            return self.settle();
+        };
+        let column = |indent| Block::new(BlockKind::Column { share: 1. }, "").indented(indent);
+        // Inside a column already: the new one goes beside that.
+        let mut up = Some(target);
+        while let Some(index) = up {
+            if matches!(self.blocks[index].kind, BlockKind::Column { .. }) {
+                target = index;
+                break;
+            }
+            up = parent(&self.blocks, index);
+        }
+        let own = subtree(&self.blocks, target);
+        if matches!(self.blocks[target].kind, BlockKind::Column { .. }) {
+            let indent = self.blocks[target].indent;
+            let at = if after { own.end } else { own.start };
+            let new = std::iter::once(column(indent)).chain(moved.into_iter().map(|mut block| {
+                block.indent += indent + 1;
+                block
+            }));
+            self.blocks.splice(at..at, new);
+        } else {
+            let indent = self.blocks[target].indent;
+            let mut there: Vec<Block> = self.blocks.drain(own.clone()).collect();
+            for block in &mut there {
+                block.indent -= indent;
+            }
+            let (left, right) = if after { (there, moved) } else { (moved, there) };
+            let mut new = vec![Block::new(BlockKind::Columns, "").indented(indent)];
+            for side in [left, right] {
+                new.push(column(indent + 1));
+                new.extend(side.into_iter().map(|mut block| {
+                    block.indent += indent + 2;
+                    block
+                }));
+            }
+            self.blocks.splice(own.start..own.start, new);
+        }
+        let to = self.index_of(first).unwrap_or(0);
+        self.selection = Selection::caret(Pos::new(to, 0));
+        self.settle();
+    }
+
+    pub fn duplicate(&mut self) {
+        self.remember(Change::Other);
+        let range = self.selected_blocks();
+        let copies: Vec<Block> = self.blocks[range.clone()]
+            .iter()
+            .map(|block| Block {
+                id: BlockId::fresh(),
+                ..block.clone()
+            })
+            .collect();
+        let count = range.len();
+        self.blocks.splice(range.end..range.end, copies);
+        self.selection.anchor.block += count;
+        self.selection.head.block += count;
+        self.settle();
+    }
+
+    pub fn delete_blocks(&mut self) {
+        self.remember(Change::Other);
+        let range = self.selected_blocks();
+        let start = range.start;
+        self.blocks.drain(range);
+        self.settle();
+        let to = if start < self.blocks.len() {
+            start
+        } else {
+            self.neighbour(self.blocks.len(), false).unwrap_or(0)
+        };
+        self.selection = Selection::caret(Pos::new(to, 0));
+        self.settle();
+    }
+
+    // ------------------------------------------------------------ clipboard
+
+    /// What is selected, as Markdown. Part of one block is only its text.
+    pub fn copy(&self) -> String {
+        let (start, end) = (self.selection.start(), self.selection.end());
+        if start.block == end.block {
+            let block = &self.blocks[start.block];
+            if block.kind.is_verbatim() {
+                return block.text.as_str()[start.at..end.at].to_owned();
+            }
+            if block.kind.has_text() {
+                let text = block.text.slice(start.at..end.at);
+                return if text.runs().iter().all(|run| run.style.is_plain()) {
+                    text.as_str().to_owned()
+                } else {
+                    markdown::write_inline(&text)
+                };
+            }
+        }
+        let mut blocks: Vec<Block> = self
+            .selected()
+            .map(|(index, range)| {
+                let mut block = self.blocks[index].clone();
+                if block.kind.has_text() {
+                    block.text = block.text.slice(range);
+                }
+                block
+            })
+            .collect();
+        let least = blocks.iter().map(|block| block.indent).min().unwrap_or(0);
+        for block in &mut blocks {
+            block.indent -= least;
+        }
+        normalize(&mut blocks);
+        markdown::write(&blocks)
+    }
+
+    pub fn paste(&mut self, source: &str) {
+        let source = source.replace("\r\n", "\n");
+        let here = self.selection.start().block;
+        if self.blocks[here].kind.is_verbatim() {
+            return self.insert_plain(&source);
+        }
+        let is_link = !source.trim().contains(char::is_whitespace)
+            && ["https://", "http://", "mailto:"]
+                .iter()
+                .any(|scheme| source.trim().starts_with(scheme));
+        if is_link {
+            let link = source.trim().to_owned();
+            if self.styled().is_empty() {
+                let style = Style {
+                    link: Some(link.clone()),
+                    ..self.typing_style()
+                };
+                self.pending = Some(style);
+                self.insert_plain(&link);
+            } else {
+                // Pasting a link over words links the words.
+                self.restyle(|style| style.link = Some(link.clone()));
+            }
+            return;
+        }
+        let mut new = markdown::read(&source);
+        let inline = matches!(new.as_slice(), [only] if only.kind == BlockKind::Paragraph);
+        self.remember(Change::Other);
+        if !self.selection.is_caret() {
+            self.remove_selected();
+        }
+        let pos = self.selection.head;
+        if inline && self.blocks[pos.block].kind.has_text() {
+            let text = std::mem::take(&mut new[0].text);
+            self.blocks[pos.block]
+                .text
+                .replace_with(pos.at..pos.at, &text);
+            self.selection = Selection::caret(Pos::new(pos.block, pos.at + text.len()));
+            return self.settle();
+        }
+        // The rest of the line goes after what is pasted.
+        let has_text = self.blocks[pos.block].kind.has_text();
+        let tail = if has_text && pos.at < self.blocks[pos.block].text.len() {
+            Some(self.blocks[pos.block].text.split_off(pos.at))
+        } else {
+            None
+        };
+        self.insert_blocks(new);
+        // One step back undoes all of it.
+        self.undo.pop();
+        if let Some(tail) = tail {
+            let last = self.selection.head;
+            if self.blocks[last.block].kind.has_text() {
+                self.blocks[last.block].text.push(&tail);
+            }
+            self.selection = Selection::caret(last);
+        }
+        self.settle();
+    }
+}
+
+/// The kind of block that `mark`, typed at its start and followed by a space, asks for.
+fn shortcut(mark: &str, kind: &BlockKind) -> Option<BlockKind> {
+    // Within a list only a checkbox still means something.
+    match (mark, kind) {
+        ("[]" | "[ ]", BlockKind::Paragraph | BlockKind::Bullet) => {
+            Some(BlockKind::Todo { checked: false })
+        }
+        ("[x]", BlockKind::Paragraph | BlockKind::Bullet) => Some(BlockKind::Todo { checked: true }),
+        (_, kind) if *kind != BlockKind::Paragraph => None,
+        ("#" | "##" | "###", _) => Some(BlockKind::Heading {
+            level: mark.len() as u8,
+            toggle: None,
+        }),
+        ("-" | "*" | "+", _) => Some(BlockKind::Bullet),
+        ("1." | "1)", _) => Some(BlockKind::Numbered),
+        (">", _) => Some(BlockKind::Toggle { open: true }),
+        ("\"" | "“" | "|", _) => Some(BlockKind::Quote),
+        _ => None,
+    }
+}
+
+/// The mark that ends at `at`, if one does, and the styled text that should stand in its place.
+fn finished_mark(text: &RichText, at: usize) -> Option<(Range<usize>, RichText)> {
+    type Flag = fn(&mut Style) -> &mut bool;
+    const MARKS: [(&str, Flag); 6] = [
+        ("**", |style| &mut style.bold),
+        ("__", |style| &mut style.bold),
+        ("$$", |style| &mut style.math),
+        ("~~", |style| &mut style.strike),
+        ("*", |style| &mut style.italic),
+        ("`", |style| &mut style.code),
+    ];
+    let before = &text.as_str()[..at];
+    // In a code span still being typed, everything but its end is only text.
+    let last = before.chars().next_back()?;
+    let in_code = before[..at - last.len_utf8()].match_indices('`').any(|(tick, _)| {
+        let opens = before[..tick].chars().next_back().is_none_or(char::is_whitespace);
+        opens && before[tick + 1..].starts_with(|c: char| !c.is_whitespace())
+    });
+    if in_code && last != '`' {
+        return None;
+    }
+    if let Some(rest) = before.strip_suffix(')')
+        && let Some(open) = rest.rfind("](")
+        && let Some(start) = rest[..open].rfind('[')
+    {
+        let target = &rest[open + 2..];
+        if open > start + 1 && !target.is_empty() && !target.contains(char::is_whitespace) {
+            let mut label = text.slice(start + 1..open);
+            label.update(0..label.len(), |style| style.link = Some(target.to_owned()));
+            return Some((start..at, label));
+        }
+    }
+    let (mark, flag) = MARKS.iter().find(|(mark, _)| before.ends_with(mark))?;
+    let inner_end = at - mark.len();
+    let start = before[..inner_end].rfind(mark)?;
+    let inner = start + mark.len()..inner_end;
+    let body = &before[inner.clone()];
+    let single = &mark[..1];
+    // `**a*` is a bold mark half done, and `2 * 3 *` is arithmetic.
+    let part_of_longer = mark.len() == 1 && before[..start].ends_with(single);
+    if body.is_empty()
+        || body.starts_with(char::is_whitespace)
+        || body.ends_with(char::is_whitespace)
+        || body.starts_with(single)
+        || part_of_longer
+    {
+        return None;
+    }
+    let mut styled = text.slice(inner);
+    if matches!(*mark, "`" | "$$") {
+        styled = RichText::from(styled.as_str());
+    }
+    styled.update(0..styled.len(), |style| *flag(style) = true);
+    Some((start..at, styled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page from Markdown, with the caret where `|` is, or a selection between two of them.
+    fn page(source: &str) -> Document {
+        let mut document = Document::new(markdown::read(source));
+        let mut marks = Vec::new();
+        for (index, block) in document.blocks.iter_mut().enumerate() {
+            while let Some(at) = block.text.as_str().find('‸') {
+                block.text.replace_with(at..at + '‸'.len_utf8(), &RichText::new());
+                marks.push(Pos::new(index, at));
+            }
+        }
+        document.selection = match marks.as_slice() {
+            [] => Selection::default(),
+            [caret] => Selection::caret(*caret),
+            [anchor, head, ..] => Selection {
+                anchor: *anchor,
+                head: *head,
+            },
+        };
+        document
+    }
+
+    fn shows(document: &Document) -> String {
+        let mut blocks = document.blocks.to_vec();
+        let mut marks = vec![document.selection.end()];
+        if !document.selection.is_caret() {
+            marks.push(document.selection.start());
+        }
+        for mark in marks {
+            let text = &mut blocks[mark.block].text;
+            text.replace_with(mark.at..mark.at, &"‸".into());
+        }
+        markdown::write(&blocks)
+    }
+
+    fn typed(document: &mut Document, text: &str) {
+        for c in text.chars() {
+            document.insert(&c.to_string());
+        }
+    }
+
+    #[track_caller]
+    fn check(before: &str, act: impl FnOnce(&mut Document), after: &str) {
+        let mut document = page(before);
+        let start = document.blocks.clone();
+        act(&mut document);
+        assert_eq!(shows(&document).trim_end(), after.trim_end());
+        // Whatever it did, undoing all of it must give the page back.
+        while document.undo() {}
+        let same = document.blocks.len() == start.len()
+            && document.blocks.iter().zip(&start).all(|(a, b)| a.same_as(b));
+        assert!(same, "undo left {}", shows(&document));
+    }
+
+    #[test]
+    fn return_on_an_empty_last_line_leaves_a_toggle() {
+        let toggle = Block::new(BlockKind::Toggle { open: true }, "details");
+        let mut document = Document::new(vec![toggle, Block::paragraph("inside").indented(1)]);
+        document.place(Pos::new(1, usize::MAX), false);
+        document.enter();
+        assert_eq!(document.blocks()[2].indent, 1);
+        document.enter();
+        assert_eq!(document.blocks().len(), 3);
+        assert_eq!(document.blocks()[2].indent, 0);
+    }
+
+    #[test]
+    fn return_splits_and_leaves_lists() {
+        check("one ‸two", |page| page.enter(), "one&#32;\n\n‸two");
+        check("- one‸", |page| page.enter(), "- one\n- ‸");
+        check("- one\n- ‸", |page| page.enter(), "- one\n\n‸");
+        check("- one\n    - ‸", |page| page.enter(), "- one\n- ‸");
+        check("# Title‸", |page| page.enter(), "# Title\n\n‸");
+        check("- [x] ‸done", |page| page.enter(), "- [ ] \n- [x] ‸done");
+        check("# ‸T", |page| page.enter(), "<br>\n\n# ‸T");
+    }
+
+    #[test]
+    fn backspace_undoes_kind_then_nesting_then_the_break() {
+        let mut document = page("- one\n    - ‸two");
+        let mut steps = Vec::new();
+        for _ in 0..3 {
+            document.erase(Unit::Character, false);
+            steps.push(shows(&document).trim_end().to_owned());
+        }
+        assert_eq!(steps, ["- one\n\n    ‸two", "- one\n\n‸two", "- one‸two"]);
+        check(
+            "a\n\n---\n\n‸b",
+            |page| page.erase(Unit::Character, false),
+            "a\n\n‸b",
+        );
+    }
+
+    #[test]
+    fn deleting_across_blocks_joins_the_ends() {
+        check(
+            "one ‸two\n\n- three\n- fo‸ur\n- five",
+            |page| page.erase(Unit::Character, true),
+            "one ‸ur\n\n- five",
+        );
+        check(
+            "ab‸\n\ncd",
+            |page| page.erase(Unit::Character, true),
+            "ab‸cd",
+        );
+    }
+
+    #[test]
+    fn whole_characters_go_at_once() {
+        check(
+            "a👩‍👩‍👧‸",
+            |page| page.erase(Unit::Character, false),
+            "a‸",
+        );
+        check("one two‸", |page| page.erase(Unit::Word, false), "one ‸");
+        check("‸one two", |page| page.go(Unit::Word, true, true), "‸one‸ two");
+    }
+
+    #[test]
+    fn marks_become_blocks() {
+        for (source, after) in [
+            ("# T", "# T‸"),
+            ("### T", "### T‸"),
+            ("- a", "- a‸"),
+            ("1. a", "1. a‸"),
+            ("[] a", "- [ ] a‸"),
+            ("- [] a", "- [ ] a‸"),
+            ("\" a", "> a‸"),
+            ("> a", "- a‸ <!--{\"toggle\":true}-->"),
+            ("---a", "---\n\na‸"),
+        ] {
+            check("‸", |page| typed(page, source), after);
+        }
+        check("‸", |page| typed(page, "```x"), "```\nx‸\n```");
+    }
+
+    #[test]
+    fn marks_become_styles_and_typing_goes_on_plain() {
+        for (source, after) in [
+            ("**b** c", "**b** c‸"),
+            ("*i* c", "*i* c‸"),
+            ("`x*y*` c", "`x*y*` c‸"),
+            ("~~s~~ c", "~~s~~ c‸"),
+            ("[t](http://a.b) c", "[t](http://a.b) c‸"),
+            ("**a *b* c** d", "**a *b* c** d‸"),
+        ] {
+            check("‸", |page| typed(page, source), after);
+        }
+        check("‸", |page| typed(page, "2 * 3 * 4"), "2 \\* 3 \\* 4‸");
+    }
+
+    #[test]
+    fn styles_toggle_over_several_blocks_and_ahead_of_typing() {
+        check(
+            "o‸ne\n\ntw‸o",
+            |page| page.toggle_style(|style| &mut style.bold),
+            "o‸**ne**\n\n**tw**‸o",
+        );
+        check(
+            "a‸",
+            |page| {
+                page.toggle_style(|style| &mut style.italic);
+                typed(page, "bc");
+                page.toggle_style(|style| &mut style.italic);
+                typed(page, "d");
+            },
+            "a*bc*d‸",
+        );
+    }
+
+    #[test]
+    fn nesting_takes_what_is_inside_along() {
+        check(
+            "- a\n- ‸b\n    - c",
+            |page| page.indent(true),
+            "- a\n    - ‸b\n        - c",
+        );
+        check("- ‸a", |page| page.indent(true), "- ‸a");
+        check(
+            "- a\n    - ‸b\n        - c",
+            |page| page.indent(false),
+            "- a\n- ‸b\n    - c",
+        );
+    }
+
+    #[test]
+    fn blocks_move_past_their_siblings() {
+        check(
+            "- ‸a\n    - b\n- c\n    - d",
+            |page| page.move_blocks(true),
+            "- c\n    - d\n- ‸a\n    - b",
+        );
+        check(
+            "- a\n    - b\n- ‸c",
+            |page| page.move_blocks(false),
+            "- ‸c\n- a\n    - b",
+        );
+        check("- ‸a", |page| page.move_blocks(true), "- ‸a");
+    }
+
+    #[test]
+    fn dropping_beside_makes_columns_and_emptying_them_removes_them() {
+        let mut document = page("a\n\nb\n\nc");
+        document.move_beside(0..1, 1, true);
+        let kinds: Vec<_> = document
+            .blocks()
+            .iter()
+            .map(|block| (block.indent, block.text.as_str().to_owned()))
+            .collect();
+        let row = |indent: usize, text: &str| (indent, text.to_owned());
+        let expected = [
+            row(0, ""),
+            row(1, ""),
+            row(2, "b"),
+            row(1, ""),
+            row(2, "a"),
+            row(0, "c"),
+        ];
+        assert_eq!(kinds, expected);
+        document.move_beside(5..6, 2, false);
+        assert_eq!(document.blocks()[2].text.as_str(), "c");
+        assert_eq!(document.blocks().len(), 7);
+        for text in ["a", "b", "c"] {
+            let index = document
+                .blocks()
+                .iter()
+                .position(|block| block.text.as_str() == text)
+                .unwrap();
+            document.select_block(index);
+            document.delete_blocks();
+        }
+        assert_eq!(document.blocks().len(), 1);
+        assert_eq!(document.blocks()[0].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn pasting_fits_in_where_it_can() {
+        check("a‸d", |page| page.paste("b **c**"), "ab **c**‸d");
+        check("a‸d", |page| page.paste("- b\n- c"), "a\n\n- b\n- c‸d");
+        check("‸", |page| page.paste("# T\n\ntext"), "# T\n\ntext‸");
+        check(
+            "‸word‸",
+            |page| page.paste("https://a.b/c"),
+            "‸[word](https://a.b/c)‸",
+        );
+        let mut code = page("```\nx\n```");
+        code.place(Pos::new(0, 1), false);
+        code.paste("\n# y\n");
+        assert_eq!(code.blocks()[0].text.as_str(), "x\n# y\n");
+    }
+
+    #[test]
+    fn copying_and_pasting_gives_the_same() {
+        let source = "# T\n\n- a **b**\n    - c\n\n> q\n";
+        let mut document = page(source);
+        document.select_all();
+        document.select_all();
+        let copied = document.copy();
+        assert_eq!(copied, source);
+        let mut other = Document::new(Vec::new());
+        other.paste(&copied);
+        assert_eq!(markdown::write(other.blocks()), source);
+    }
+
+    #[test]
+    fn typing_is_undone_in_one_go_and_redone() {
+        let mut document = page("‸");
+        typed(&mut document, "hello");
+        document.enter();
+        typed(&mut document, "you");
+        document.undo();
+        document.undo();
+        assert_eq!(shows(&document).trim_end(), "hello‸");
+        document.undo();
+        assert!(!document.can_undo());
+        while document.redo() {}
+        assert_eq!(shows(&document).trim_end(), "hello\n\nyou‸");
+    }
+
+    #[test]
+    fn a_folded_block_is_stepped_over() {
+        let mut document = page("- a <!--{\"toggle\":false}-->\n    - hidden\n\nb");
+        document.place(Pos::new(0, 1), false);
+        document.go(Unit::Character, true, false);
+        assert_eq!(document.selection.head, Pos::new(2, 0));
+        document.place(Pos::new(0, 1), false);
+        document.enter();
+        assert_eq!(document.selection.head.block, 2);
+    }
+
+    #[test]
+    fn the_link_at_the_caret_spans_its_styles() {
+        let document = page("x [a **b**](u)[c](v)");
+        assert_eq!(document.link_at(Pos::new(0, 3)), Some((2..5, "u".into())));
+        assert_eq!(document.link_at(Pos::new(0, 5)), Some((5..6, "v".into())));
+        assert_eq!(document.link_at(Pos::new(0, 0)), None);
+    }
+
+    /// Random keys on a page with every kind of block, looking for panics and broken invariants.
+    #[test]
+    fn nothing_that_can_be_pressed_breaks_the_page() {
+        let source = "# T\n\ntext **bold** 👩‍👩‍👧\n\n- a\n    - b\n        - c\n\n---\n\n\
+                      <!--columns-->\n\n<!--column 1-->\n\nleft\n\n<!--column 1-->\n\nright\n\n\
+                      <!--/columns-->\n\n```rust\ncode\n```\n\n| a | b |\n| --- | --- |\n| c | d |\n\n\
+                      - t <!--{\"toggle\":false}-->\n    in\n\n> [!x] call\n";
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below.max(1) as u64) as usize
+        };
+        for _ in 0..300 {
+            let mut page = page(source);
+            for _ in 0..60 {
+                let block = random(page.blocks.len());
+                let other = random(page.blocks.len());
+                let unit = [Unit::Character, Unit::Word, Unit::Block][random(3)];
+                let yes = random(2) == 0;
+                match random(24) {
+                    0 | 1 => page.place(Pos::new(block, random(12)), yes),
+                    2 => page.enter(),
+                    3 | 4 => page.erase(unit, yes),
+                    5 | 6 => page.go(unit, yes, random(2) == 0),
+                    7 => page.indent(yes),
+                    8 => page.move_blocks(yes),
+                    9 => typed(&mut page, ["# ", "**x**", "- ", "[] ", "---", "é"][random(6)]),
+                    10 => page.toggle_style(|style| &mut style.bold),
+                    11 => page.paste(["x", "- a\n- b", "---", "a\n\nb", ""][random(5)]),
+                    12 => page.duplicate(),
+                    13 => page.delete_blocks(),
+                    14 => drop(page.undo()),
+                    15 => drop(page.redo()),
+                    16 => page.select_all(),
+                    17 => page.select_word(Pos::new(block, 0)),
+                    18 => page.set_open(block, yes),
+                    19 => page.move_beside(subtree(&page.blocks, block), other, yes),
+                    20 => {
+                        let range = subtree(&page.blocks, block);
+                        let indent = page.blocks[other].indent;
+                        page.move_range(range, other, indent);
+                    }
+                    21 => page.turn_into(BlockKind::Quote),
+                    22 => drop(page.copy()),
+                    _ => page.restyle(|style| style.link = Some("u".into())),
+                }
+                assert!(!page.blocks.is_empty());
+                let mut limit = 0;
+                for block in &page.blocks {
+                    assert!(block.indent <= limit);
+                    limit = block.indent + 1;
+                }
+                for pos in [page.selection.anchor, page.selection.head] {
+                    let text = page.blocks[pos.block].text.as_str();
+                    assert!(text.is_char_boundary(pos.at) && pos.at <= text.len());
+                }
+            }
+        }
+    }
+}

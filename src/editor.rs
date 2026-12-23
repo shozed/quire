@@ -1,0 +1,3068 @@
+//! The body of a page: its blocks on screen, and the keys and clicks that change them.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point,
+    Render, ScrollHandle, SharedString, Task, UTF16Selection, Window, canvas, div, img, point,
+    prelude::*, px, relative, size,
+};
+use native_gpui::tokens::SystemColor;
+use native_gpui::{MenuEntry, native_context_menu};
+use quire_core::block::{Table, ordinal, parent, subtree, visible};
+use quire_core::date::Stamp;
+use quire_core::edit::{Document, Pos, Unit};
+use quire_core::store::Typeface;
+use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, markdown};
+
+use crate::field::{Field, FieldEvent, from_utf16, to_utf16};
+use crate::keys::*;
+use crate::library::Library;
+use crate::line::{Face, Laid, Look, text_line};
+use crate::menu::{Menu, colors, menu_on, title_case};
+use crate::records::{Records, RecordsEvent};
+use crate::theme;
+
+/// How far a block's handle hangs out into the margin.
+const GRIP: Pixels = px(46.);
+const INDENT: f32 = 26.;
+/// How long after the last change a page is written.
+const SAVE_AFTER: Duration = Duration::from_millis(500);
+const BLINK: Duration = Duration::from_millis(530);
+
+pub enum EditorEvent {
+    Open(String),
+    /// The caret went up out of the page, to its title.
+    LeftTop,
+}
+
+/// Looking for words on the page.
+struct Finding {
+    field: Entity<Field>,
+    hits: Vec<(usize, Range<usize>)>,
+    at: usize,
+    _events: gpui::Subscription,
+}
+
+struct Embed {
+    database: String,
+    records: Entity<Records>,
+    _events: gpui::Subscription,
+}
+
+/// Blocks on their way somewhere else, by the first of them.
+#[derive(Clone)]
+struct Dragged {
+    block: BlockId,
+    text: SharedString,
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .max_w(px(320.))
+            .rounded_md()
+            .bg(theme::paper().opacity(0.9))
+            .border_1()
+            .border_color(theme::separator())
+            .shadow_md()
+            .text_size(theme::BODY)
+            .text_color(theme::label())
+            .truncate()
+            .child(self.text.clone())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Above,
+    Below,
+    Before,
+    After,
+}
+
+#[derive(Clone, PartialEq)]
+enum Pick {
+    Kind(BlockKind),
+    Image,
+    File,
+    Subpage,
+    Database,
+    Page { id: String, title: String },
+    Date(Stamp),
+    Color(Option<Color>, bool),
+}
+
+#[derive(Clone)]
+struct Choice {
+    symbol: SharedString,
+    title: SharedString,
+    detail: SharedString,
+    pick: Pick,
+}
+
+/// A list beside the caret that narrows as one types.
+struct Popup {
+    /// Where the `/`, `@` or `[[` that opened it is.
+    from: Pos,
+    trigger: char,
+    index: usize,
+}
+
+struct Cell {
+    block: BlockId,
+    row: usize,
+    column: usize,
+    field: Entity<Field>,
+    _events: gpui::Subscription,
+}
+
+/// The small bar where a link's address is typed.
+struct LinkBar {
+    range: Range<usize>,
+    block: BlockId,
+    field: Entity<Field>,
+    _events: gpui::Subscription,
+}
+
+pub struct Editor {
+    library: Entity<Library>,
+    page: String,
+    document: Document,
+    focus: FocusHandle,
+    pub scroll: ScrollHandle,
+    marked: Option<Range<usize>>,
+    laid: Rc<RefCell<HashMap<BlockId, Laid>>>,
+    rows: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
+    selecting: bool,
+    /// The x a run of ups and downs aims for.
+    goal: Option<Pixels>,
+    popup: Option<Popup>,
+    cell: Option<Cell>,
+    link: Option<LinkBar>,
+    finding: Option<Finding>,
+    /// The databases shown on the page, by their blocks.
+    embeds: HashMap<BlockId, Embed>,
+    drop: Option<(BlockId, Side)>,
+    /// Set when the caret should be brought into view once it has been laid out.
+    reveal: bool,
+    caret_on: bool,
+    blink: Option<Task<()>>,
+    saved: u64,
+    save: Option<Task<()>>,
+    _subscriptions: Vec<gpui::Subscription>,
+}
+
+impl EventEmitter<EditorEvent> for Editor {}
+
+impl Focusable for Editor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn choices() -> Vec<Choice> {
+    let heading = |level| BlockKind::Heading {
+        level,
+        toggle: None,
+    };
+    let kind = |symbol: &'static str, title: &'static str, detail: &'static str, kind| Choice {
+        symbol: symbol.into(),
+        title: title.into(),
+        detail: detail.into(),
+        pick: Pick::Kind(kind),
+    };
+    let other = |symbol: &'static str, title: &'static str, detail: &'static str, pick| Choice {
+        symbol: symbol.into(),
+        title: title.into(),
+        detail: detail.into(),
+        pick,
+    };
+    vec![
+        kind("text.alignleft", "Text", "Plain writing", BlockKind::Paragraph),
+        kind("textformat.size.larger", "Heading 1", "Large section heading", heading(1)),
+        kind("textformat.size", "Heading 2", "Medium section heading", heading(2)),
+        kind("textformat.size.smaller", "Heading 3", "Small section heading", heading(3)),
+        kind(
+            "checkmark.square",
+            "To-do List",
+            "Things to tick off",
+            BlockKind::Todo { checked: false },
+        ),
+        kind("list.bullet", "Bulleted List", "A simple list", BlockKind::Bullet),
+        kind("list.number", "Numbered List", "A list in order", BlockKind::Numbered),
+        kind(
+            "chevron.right.circle",
+            "Toggle List",
+            "Hides what is inside",
+            BlockKind::Toggle { open: true },
+        ),
+        kind(
+            "chevron.right.square",
+            "Toggle Heading",
+            "A heading that folds",
+            BlockKind::Heading {
+                level: 2,
+                toggle: Some(true),
+            },
+        ),
+        kind("text.quote", "Quote", "Someone else's words", BlockKind::Quote),
+        kind(
+            "exclamationmark.bubble",
+            "Callout",
+            "Writing that stands out",
+            BlockKind::Callout { icon: "💡".into() },
+        ),
+        kind(
+            "curlybraces",
+            "Code",
+            "A piece of source code",
+            BlockKind::Code {
+                language: String::new(),
+            },
+        ),
+        kind("function", "Equation", "A formula on its own line", BlockKind::Equation),
+        kind("minus", "Divider", "A line between sections", BlockKind::Divider),
+        kind("tablecells", "Table", "Rows and columns of text", BlockKind::Table(Table::new(3, 3))),
+        kind("rectangle.split.2x1", "Columns", "Writing side by side", BlockKind::Columns),
+        kind("list.bullet.indent", "Table of Contents", "Links to the headings", BlockKind::Contents),
+        other("photo", "Image", "A picture from a file", Pick::Image),
+        other("paperclip", "File", "Any other file", Pick::File),
+        other("doc.badge.plus", "Page", "A page inside this one", Pick::Subpage),
+        other("tablecells.badge.ellipsis", "Database", "Pages with properties", Pick::Database),
+    ]
+}
+
+/// Whether the letters of `query` are found in `text` in order, and how good a match that is.
+pub fn matches(text: &str, query: &str) -> Option<usize> {
+    let (text, query) = (text.to_lowercase(), query.to_lowercase());
+    if let Some(at) = text.find(&query) {
+        return Some(at);
+    }
+    let mut rest = text.chars();
+    query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .all(|wanted| rest.any(|c| c == wanted))
+        .then_some(1000)
+}
+
+impl Editor {
+    pub fn new(
+        library: Entity<Library>,
+        page: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let subscriptions = vec![
+            cx.on_focus(&focus, window, |editor, _, cx| editor.wake(cx)),
+            cx.on_blur(&focus, window, |editor, _, cx| {
+                editor.blink = None;
+                editor.popup = None;
+                editor.save_now(cx);
+                cx.notify();
+            }),
+            cx.observe(&library, |_, _, cx| cx.notify()),
+        ];
+        let blocks = library.read(cx).workspace.blocks(page);
+        Self {
+            library,
+            page: page.to_owned(),
+            document: Document::new(blocks),
+            focus,
+            scroll: ScrollHandle::new(),
+            marked: None,
+            laid: Rc::default(),
+            rows: Rc::default(),
+            selecting: false,
+            goal: None,
+            popup: None,
+            cell: None,
+            link: None,
+            finding: None,
+            embeds: HashMap::new(),
+            drop: None,
+            reveal: false,
+            caret_on: true,
+            blink: None,
+            saved: 0,
+            save: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Reads the page again after it changed on disk, unless there is something here to save.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.saved != self.document.revision() {
+            return self.save_now(cx);
+        }
+        let blocks = self.library.read(cx).workspace.blocks(&self.page);
+        let same = blocks.len() == self.document.blocks().len()
+            && blocks
+                .iter()
+                .zip(self.document.blocks())
+                .all(|(new, old)| new.same_as(old));
+        if !same {
+            let selection = self.document.selection;
+            self.document = Document::new(blocks);
+            self.document.place(selection.anchor, false);
+            self.document.place(selection.head, true);
+            self.saved = self.document.revision();
+            self.cell = None;
+            cx.notify();
+        }
+    }
+
+    pub fn save_now(&mut self, cx: &mut Context<Self>) {
+        self.save = None;
+        if self.saved == self.document.revision() {
+            return;
+        }
+        self.saved = self.document.revision();
+        let page = self.page.clone();
+        let blocks = self.document.blocks().to_vec();
+        self.library.update(cx, |library, cx| {
+            library.attempt("save the page", cx, |workspace| {
+                workspace.save_blocks(&page, &blocks)
+            });
+        });
+    }
+
+    /// To be called after anything that may have changed the page or moved the caret.
+    fn touched(&mut self, cx: &mut Context<Self>) {
+        self.schedule_save(cx);
+        self.reveal = true;
+        self.wake(cx);
+    }
+
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.saved != self.document.revision() {
+            self.save = Some(cx.spawn(async move |editor, cx| {
+                cx.background_executor().timer(SAVE_AFTER).await;
+                editor.update(cx, |editor, cx| editor.save_now(cx)).ok();
+            }));
+        }
+    }
+
+    /// Shows the caret, and starts it blinking afresh.
+    fn wake(&mut self, cx: &mut Context<Self>) {
+        self.caret_on = true;
+        self.blink = Some(cx.spawn(async move |editor, cx| {
+            loop {
+                cx.background_executor().timer(BLINK).await;
+                let kept = editor.update(cx, |editor, cx| {
+                    editor.caret_on = !editor.caret_on;
+                    cx.notify();
+                });
+                if kept.is_err() {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn block(&self) -> &Block {
+        &self.document.blocks()[self.document.selection.head.block]
+    }
+
+    pub fn focus_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.document.place(Pos::default(), false);
+        self.touched(cx);
+    }
+
+    /// Splits what is left of a title onto the page, as Return in the title does.
+    pub fn enter_from_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_start(window, cx);
+        let first = &self.document.blocks()[0];
+        if !first.text.is_empty() || !first.kind.has_text() {
+            self.document.enter();
+            self.document.place(Pos::default(), false);
+        }
+        self.touched(cx);
+    }
+
+    // ------------------------------------------------------------ pointing
+
+    fn pos_at(&self, place: Point<Pixels>) -> Pos {
+        let laid = self.laid.borrow();
+        let rows = self.rows.borrow();
+        let mut best: Option<(f32, Pos)> = None;
+        for (index, block) in self.document.blocks().iter().enumerate() {
+            let Some(bounds) = laid
+                .get(&block.id)
+                .map(|laid| laid.bounds)
+                .or_else(|| rows.get(&block.id).copied())
+            else {
+                continue;
+            };
+            let gap = |at: Pixels, from: Pixels, to: Pixels| {
+                f32::from((from - at).max(at - to).max(px(0.)))
+            };
+            // The right row matters most; then, among columns, the right one.
+            let distance = gap(place.y, bounds.top(), bounds.bottom()) * 1000.
+                + gap(place.x, bounds.left(), bounds.right());
+            if best.is_none_or(|(least, _)| distance < least) {
+                let at = laid
+                    .get(&block.id)
+                    .map_or(0, |laid| laid.offset_at(place));
+                best = Some((distance, Pos::new(index, at)));
+            }
+        }
+        best.map(|(_, pos)| pos).unwrap_or_default()
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.popup = None;
+        self.link = None;
+        self.cell = None;
+        self.goal = None;
+        let pos = self.pos_at(event.position);
+        // Below the last block, a click starts a new line there.
+        let end = self.document.blocks().len() - 1;
+        let past = self
+            .rows
+            .borrow()
+            .get(&self.document.blocks()[end].id)
+            .is_some_and(|row| event.position.y > row.bottom() + px(8.));
+        let last = &self.document.blocks()[end];
+        if past && !(last.kind == BlockKind::Paragraph && last.text.is_empty()) {
+            self.document.place(Pos::new(end, usize::MAX), false);
+            self.document
+                .insert_blocks(vec![Block::default()]);
+            return self.touched(cx);
+        }
+        if let Some((range, link)) = self.document.link_at(pos)
+            && event.click_count == 1
+            && !event.modifiers.shift
+        {
+            let within = self
+                .laid
+                .borrow()
+                .get(&self.document.blocks()[pos.block].id)
+                .is_some_and(|laid| {
+                    laid.boxes(range).iter().any(|row| row.contains(&event.position))
+                });
+            if within && (event.modifiers.platform || ["page:", "wiki:"].iter().any(|kind| link.starts_with(kind))) {
+                return self.follow(&link, cx);
+            }
+        }
+        match event.click_count {
+            2 => self.document.select_word(pos),
+            3.. => self.document.select_block(pos.block),
+            _ => {
+                self.document.place(pos, event.modifiers.shift);
+                self.selecting = true;
+            }
+        }
+        self.wake(cx);
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.selecting = false;
+            return;
+        }
+        self.document.place(self.pos_at(event.position), true);
+        let view = self.scroll.bounds();
+        // Dragging past an edge brings more of the page into view.
+        let past = if event.position.y < view.top() + px(20.) {
+            px(12.)
+        } else if event.position.y > view.bottom() - px(20.) {
+            px(-12.)
+        } else {
+            px(0.)
+        };
+        if past != px(0.) {
+            self.scroll_by(past);
+        }
+        cx.notify();
+    }
+
+    fn scroll_by(&self, distance: Pixels) {
+        let offset = self.scroll.offset();
+        let least = -self.scroll.max_offset().y;
+        let y = (offset.y + distance).clamp(least.min(px(0.)), px(0.));
+        self.scroll.set_offset(point(offset.x, y));
+    }
+
+    fn follow(&mut self, link: &str, cx: &mut Context<Self>) {
+        if link.starts_with("wiki:") {
+            // A link to a page that is not there makes it.
+            self.save_now(cx);
+            let page = self.page.clone();
+            let made = self.library.update(cx, |library, cx| {
+                library.attempt("make the page", cx, |workspace| workspace.make_wanted(&page, link))
+            });
+            if let Some(id) = made {
+                cx.emit(EditorEvent::Open(id));
+            }
+        } else if let Some(id) = quire_core::links::page_of(link) {
+            self.save_now(cx);
+            cx.emit(EditorEvent::Open(id.to_owned()));
+        } else if ["https://", "http://", "mailto:"]
+            .iter()
+            .any(|scheme| link.starts_with(scheme))
+        {
+            // Only these: a link in a file from elsewhere must not start other things.
+            cx.open_url(link);
+        }
+    }
+
+    // ------------------------------------------------------------ keys
+
+    fn go(&mut self, unit: Unit, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        self.goal = None;
+        self.document.go(unit, forward, extend);
+        self.narrow(cx);
+        self.touched(cx);
+    }
+
+    fn vertical(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.popup.is_some() && !extend {
+            return self.step_popup(down, cx);
+        }
+        let head = self.document.selection.head;
+        let target = {
+            let laid = self.laid.borrow();
+            let here = laid.get(&self.document.blocks()[head.block].id);
+            let caret = here.map(|here| here.point_of(head.at));
+            let goal = self.goal.or(caret.map(|caret| caret.x)).unwrap_or_default();
+            self.goal = Some(goal);
+            let inside = here.zip(caret).and_then(|(here, caret)| {
+                let y = caret.y + here.line_height * if down { 1.5 } else { -0.5 };
+                (here.bounds.top()..here.bounds.bottom())
+                    .contains(&y)
+                    .then(|| Pos::new(head.block, here.offset_at(point(goal, y))))
+            });
+            inside.or_else(|| {
+                let edge = Pos::new(head.block, 0);
+                let edge = if down {
+                    self.document.step_from(edge, Unit::Block, true)
+                } else {
+                    edge
+                };
+                let next = self.document.step_from(edge, Unit::Character, down);
+                if next.block == head.block {
+                    return None;
+                }
+                let at = laid.get(&self.document.blocks()[next.block].id).map(|next| {
+                    let y = if down {
+                        next.bounds.top() + px(1.)
+                    } else {
+                        next.bounds.bottom() - px(1.)
+                    };
+                    next.offset_at(point(goal, y))
+                });
+                Some(Pos::new(next.block, at.unwrap_or(0)))
+            })
+        };
+        match target {
+            Some(pos) => self.document.place(pos, extend),
+            None if !down && !extend => cx.emit(EditorEvent::LeftTop),
+            None => self.document.go(Unit::Block, down, extend),
+        }
+        self.touched(cx);
+    }
+
+    fn page_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        let pos = if end {
+            Pos::new(usize::MAX, usize::MAX)
+        } else {
+            Pos::default()
+        };
+        self.document.place(pos, extend);
+        self.touched(cx);
+    }
+
+    fn erase(&mut self, unit: Unit, forward: bool, cx: &mut Context<Self>) {
+        self.goal = None;
+        self.document.erase(unit, forward);
+        self.narrow(cx);
+        self.touched(cx);
+    }
+
+    fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        if self.popup.is_some() {
+            let list = self.popup_choices(cx);
+            let index = self.popup.as_ref().map_or(0, |popup| popup.index);
+            if let Some(choice) = list.get(index).cloned() {
+                return self.choose(choice.pick, window, cx);
+            }
+            self.popup = None;
+        }
+        match &self.block().kind {
+            BlockKind::Page { id } | BlockKind::Database { id, .. } => {
+                let link = format!("page:{id}");
+                return self.follow(&link, cx);
+            }
+            _ => self.document.enter(),
+        }
+        self.touched(cx);
+    }
+
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.popup.take().is_none() && self.link.take().is_none() {
+            // Takes the whole block, as a first step to moving or deleting it.
+            let block = self.document.selection.head.block;
+            self.document.select_block(block);
+        }
+        cx.notify();
+    }
+
+    fn tab(&mut self, inward: bool, cx: &mut Context<Self>) {
+        if matches!(self.block().kind, BlockKind::Code { .. }) && inward {
+            self.document.insert_plain("    ");
+        } else {
+            self.document.indent(inward);
+        }
+        self.touched(cx);
+    }
+
+    fn toggle_done(&mut self, cx: &mut Context<Self>) {
+        let index = self.document.selection.head.block;
+        let block = self.block();
+        let id = block.id;
+        match block.kind {
+            BlockKind::Todo { checked } => self.document.change_block(id, |block| {
+                block.kind = BlockKind::Todo { checked: !checked };
+            }),
+            _ => {
+                if let Some(open) = block.kind.fold() {
+                    self.document.set_open(index, !open);
+                }
+            }
+        }
+        self.touched(cx);
+    }
+
+    fn style(&mut self, flag: fn(&mut Style) -> &mut bool, cx: &mut Context<Self>) {
+        self.document.toggle_style(flag);
+        self.touched(cx);
+    }
+
+    fn turn(&mut self, kind: BlockKind, cx: &mut Context<Self>) {
+        // Asking for what it already is makes it plain again.
+        let same = std::mem::discriminant(&self.block().kind) == std::mem::discriminant(&kind)
+            && match (&self.block().kind, &kind) {
+                (BlockKind::Heading { level: a, .. }, BlockKind::Heading { level: b, .. }) => a == b,
+                _ => true,
+            };
+        let kind = if same { BlockKind::Paragraph } else { kind };
+        self.document.turn_into(kind);
+        self.touched(cx);
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let text = self.document.copy();
+        if !text.is_empty() {
+            // Other pages and other apps know pages by their names.
+            let workspace = &self.library.read(cx).workspace;
+            let text = workspace.markdown_of(Some(&self.page), &text);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        self.copy(cx);
+        let selection = self.document.selection;
+        if !selection.is_caret() {
+            self.document.erase(Unit::Character, false);
+        } else if !self.block().kind.has_text() {
+            self.document.delete_blocks();
+        }
+        self.touched(cx);
+    }
+
+    fn paste(&mut self, plain: bool, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let text = item.text().filter(|text| !text.is_empty());
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) if text.is_none() => {
+                    let extension = image.format.mime_type().rsplit('/').next().unwrap_or("png");
+                    let extension = extension.split('+').next().unwrap_or("png").to_owned();
+                    let bytes = image.bytes.clone();
+                    let source = self.library.update(cx, |library, cx| {
+                        library.attempt("keep the picture", cx, |workspace| {
+                            workspace.attach_bytes(&format!("Pasted.{extension}"), &bytes)
+                        })
+                    });
+                    if let Some(source) = source {
+                        let kind = BlockKind::Image {
+                            source,
+                            width: None,
+                        };
+                        self.document.insert_blocks(vec![Block::new(kind, "")]);
+                    }
+                    return self.touched(cx);
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    return self.add_files(paths.paths().to_vec(), cx);
+                }
+                _ => {}
+            }
+        }
+        if let Some(text) = text {
+            if plain {
+                self.document.insert_plain(&text);
+            } else {
+                let text = self.library.read(cx).workspace.understand(&self.page, &text);
+                self.document.paste(&text);
+            }
+            self.touched(cx);
+        }
+    }
+
+    fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut blocks = Vec::new();
+        for path in paths {
+            let kept = self.library.update(cx, |library, cx| {
+                library.attempt("copy the file", cx, |workspace| workspace.attach(&path))
+            });
+            let Some(source) = kept else {
+                continue;
+            };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            blocks.push(if is_picture(&source) {
+                let kind = BlockKind::Image {
+                    source,
+                    width: None,
+                };
+                Block::new(kind, "")
+            } else {
+                Block::new(BlockKind::File { source }, name.as_ref())
+            });
+        }
+        self.document.insert_blocks(blocks);
+        self.touched(cx);
+    }
+
+    fn ask_for_files(&mut self, pictures: bool, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(if pictures { "Insert Image" } else { "Insert File" }.into()),
+        });
+        cx.spawn(async move |editor, cx| {
+            if let Ok(Ok(Some(paths))) = asked.await {
+                editor
+                    .update(cx, |editor, cx| editor.add_files(paths, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------ the list beside the caret
+
+    fn query(&self) -> Option<String> {
+        let popup = self.popup.as_ref()?;
+        let head = self.document.selection.head;
+        let text = self.document.blocks().get(popup.from.block)?.text.as_str();
+        let start = popup.from.at + popup.trigger.len_utf8();
+        let held = head.block == popup.from.block
+            && head.at >= start
+            && text.get(popup.from.at..)?.starts_with(popup.trigger);
+        // Of `[[` only the first is the trigger.
+        held.then(|| text.get(start..head.at).map(|text| text.trim_start_matches('[').to_owned()))?
+    }
+
+    fn popup_choices(&self, cx: &App) -> Vec<Choice> {
+        let (Some(popup), Some(query)) = (&self.popup, self.query()) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(usize, Choice)> = Vec::new();
+        if popup.trigger == '/' {
+            let all = choices().into_iter().chain(color_choices(&query));
+            for choice in all {
+                if let Some(score) = matches(&choice.title, &query) {
+                    found.push((score, choice));
+                }
+            }
+        } else {
+            let today = Stamp::today();
+            for (title, days) in [("Today", 0), ("Tomorrow", 1), ("Yesterday", -1), ("Next Week", 7)]
+            {
+                if let Some(score) = matches(title, &query) {
+                    let date = today.date + chrono::Duration::days(days);
+                    let choice = Choice {
+                        symbol: "calendar".into(),
+                        title: title.into(),
+                        detail: date.format("%-d %B %Y").to_string().into(),
+                        pick: Pick::Date(Stamp::day(date)),
+                    };
+                    found.push((score, choice));
+                }
+            }
+            for node in self.library.read(cx).workspace.nodes() {
+                if node.row.id == self.page {
+                    continue;
+                }
+                if let Some(score) = matches(node.title(), &query) {
+                    let choice = Choice {
+                        symbol: if node.is_database() { "tablecells" } else { "doc.text" }.into(),
+                        title: node.title().to_owned().into(),
+                        detail: SharedString::default(),
+                        pick: Pick::Page {
+                            id: node.row.id.clone(),
+                            title: node.title().to_owned(),
+                        },
+                    };
+                    found.push((score + 1, choice));
+                }
+            }
+            found.sort_by(|(_, a), (_, b)| a.title.cmp(&b.title));
+        }
+        found.sort_by_key(|(score, _)| *score);
+        found.truncate(40);
+        found.into_iter().map(|(_, choice)| choice).collect()
+    }
+
+    fn step_popup(&mut self, down: bool, cx: &mut Context<Self>) {
+        let count = self.popup_choices(cx).len().max(1);
+        if let Some(popup) = &mut self.popup {
+            popup.index = (popup.index + if down { 1 } else { count - 1 }) % count;
+        }
+        cx.notify();
+    }
+
+    /// Closes the list once what was typed no longer leads anywhere.
+    fn narrow(&mut self, cx: &App) {
+        if self.popup.is_some() {
+            let none = self.popup_choices(cx).is_empty();
+            let gone = self
+                .query()
+                .is_none_or(|query| none && query.contains(' ') || query.len() > 40);
+            if gone {
+                self.popup = None;
+            } else if let Some(popup) = &mut self.popup {
+                popup.index = 0;
+            }
+        }
+    }
+
+    fn open_popup(&mut self, typed: &str) {
+        let head = self.document.selection.head;
+        let block = &self.document.blocks()[head.block];
+        let Some(trigger) = typed.chars().next().filter(|c| matches!(c, '/' | '@' | '[')) else {
+            return;
+        };
+        let text = &block.text.as_str()[..head.at];
+        let link = trigger == '[';
+        let mark = if link { "[[" } else { &typed[..trigger.len_utf8()] };
+        if block.kind.is_verbatim() || !text.ends_with(mark) {
+            return;
+        }
+        let from = Pos::new(head.block, head.at - mark.len());
+        // `and/or` and `me@home` are only text.
+        let before = text[..from.at].chars().next_back();
+        if link || before.is_none_or(char::is_whitespace) {
+            self.popup = Some(Popup {
+                from,
+                trigger,
+                index: 0,
+            });
+        }
+    }
+
+    /// Makes a link of `[[Name]]` once it is typed to its end.
+    fn close_link(&mut self, typed: &str, cx: &App) {
+        let head = self.document.selection.head;
+        let block = &self.document.blocks()[head.block];
+        let text = &block.text.as_str()[..head.at];
+        if !typed.ends_with(']') || !text.ends_with("]]") || block.kind.is_verbatim() {
+            return;
+        }
+        let Some(start) = text.rfind("[[").filter(|start| text.len() - start > 4) else {
+            return;
+        };
+        let workspace = &self.library.read(cx).workspace;
+        let link = markdown::read_inline(&workspace.understand(&self.page, &format!(" {}", &text[start..])));
+        let Some(run) = link.runs().last().filter(|run| run.style.link.is_some()) else {
+            return;
+        };
+        let (label, link) = (link.as_str().trim().to_owned(), run.style.link.clone().unwrap_or_default());
+        self.popup = None;
+        self.document.replace(start..head.at, "");
+        self.document.restyle(|style| style.link = Some(link.clone()));
+        self.document.insert_plain(&label);
+        self.document.restyle(|style| style.link = None);
+    }
+
+    fn choose(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(popup) = self.popup.take() {
+            let end = self.document.selection.head.at;
+            self.document.replace(popup.from.at..end.max(popup.from.at), "");
+        }
+        window.focus(&self.focus, cx);
+        match pick {
+            Pick::Kind(kind) => {
+                let table = matches!(kind, BlockKind::Table(_));
+                self.put(kind);
+                if table {
+                    // The caret is on the table or just after it: writing goes into its first cell.
+                    let head = self.document.selection.head.block;
+                    let id = self.document.blocks()[..=head]
+                        .iter()
+                        .rev()
+                        .find(|block| matches!(block.kind, BlockKind::Table(_)))
+                        .map(|block| block.id);
+                    self.touched(cx);
+                    if let Some(id) = id {
+                        self.edit_cell(id, 0, 0, window, cx);
+                    }
+                    return;
+                }
+            }
+            Pick::Color(color, background) => self.document.set_block_color(color, background),
+            Pick::Image => self.ask_for_files(true, cx),
+            Pick::File => self.ask_for_files(false, cx),
+            Pick::Subpage | Pick::Database => {
+                let database = pick == Pick::Database;
+                let page = self.page.clone();
+                let title = if database { "New Database" } else { "" };
+                let made = self.library.update(cx, |library, cx| {
+                    library.attempt("make a page", cx, |workspace| {
+                        if database {
+                            workspace.add_database(Some(&page), title)
+                        } else {
+                            workspace.add_page(Some(&page), title)
+                        }
+                    })
+                });
+                if let Some(id) = made {
+                    let kind = if database {
+                        BlockKind::Database {
+                            id: id.clone(),
+                            view: None,
+                        }
+                    } else {
+                        BlockKind::Page { id: id.clone() }
+                    };
+                    self.document.insert_blocks(vec![Block::new(kind, title)]);
+                    self.save_now(cx);
+                    if !database {
+                        cx.emit(EditorEvent::Open(id));
+                    }
+                }
+            }
+            Pick::Page { id, title } => self.mention(&title, format!("page:{id}")),
+            Pick::Date(day) => {
+                let label = day.date.format("%-d %B %Y").to_string();
+                self.mention(&label, format!("date:{day}"));
+            }
+        }
+        self.touched(cx);
+    }
+
+    fn mention(&mut self, text: &str, link: String) {
+        self.document.restyle(|style| style.link = Some(link.clone()));
+        self.document.insert_plain(text);
+        self.document.restyle(|style| style.link = None);
+        self.document.insert_plain(" ");
+    }
+
+    fn put(&mut self, kind: BlockKind) {
+        let empty = self.block().text.is_empty();
+        match kind {
+            BlockKind::Columns => {
+                let column = || {
+                    let column = Block::new(BlockKind::Column { share: 1. }, "");
+                    [column.indented(1), Block::default().indented(2)]
+                };
+                let mut blocks = vec![Block::new(BlockKind::Columns, "")];
+                blocks.extend(column());
+                blocks.extend(column());
+                self.document.insert_blocks(blocks);
+            }
+            kind if kind.has_text() && (empty || !kind.is_verbatim()) => {
+                self.document.turn_into(kind);
+            }
+            kind => self.document.insert_blocks(vec![Block::new(kind, "")]),
+        }
+    }
+
+    // ------------------------------------------------------------ links
+
+    fn open_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.document.selection;
+        let (start, end) = (selection.start(), selection.end());
+        let (range, address) = match self.document.link_at(end) {
+            Some((range, link)) if selection.is_caret() => (range, link),
+            found if start.block == end.block && start != end => {
+                (start.at..end.at, found.map(|(_, link)| link).unwrap_or_default())
+            }
+            _ => return,
+        };
+        let look = Look::new(px(13.));
+        let field = cx.new(|cx| {
+            Field::new(&address, look, window, cx)
+                .single()
+                .placeholder("Paste or type a link")
+        });
+        field.update(cx, |field, cx| field.select_all(cx));
+        let events = cx.subscribe_in(&field, window, |editor, _, event, window, cx| {
+            match event {
+                FieldEvent::Submitted => editor.finish_link(window, cx),
+                FieldEvent::Cancelled => {
+                    editor.link = None;
+                    window.focus(&editor.focus, cx);
+                }
+                _ => return,
+            }
+            cx.notify();
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.link = Some(LinkBar {
+            range,
+            block: self.document.blocks()[end.block].id,
+            field,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn finish_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.link.take() else {
+            return;
+        };
+        window.focus(&self.focus, cx);
+        let Some(block) = self.document.index_of(bar.block) else {
+            return;
+        };
+        let address = bar.field.read(cx).text().trim().to_owned();
+        let address = match address {
+            address if address.is_empty() || address.contains(':') => address,
+            address => format!("https://{address}"),
+        };
+        self.document.place(Pos::new(block, bar.range.start), false);
+        self.document.place(Pos::new(block, bar.range.end), true);
+        let link = Some(address).filter(|address| !address.is_empty());
+        self.document.restyle(|style| style.link = link.clone());
+        self.document.place(Pos::new(block, bar.range.end), false);
+        self.touched(cx);
+    }
+
+    // ------------------------------------------------------------ databases on the page
+
+    fn embed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut wanted = Vec::new();
+        for block in self.document.blocks() {
+            if let BlockKind::Database { id, view } = &block.kind {
+                wanted.push((block.id, id.clone(), view.clone()));
+            }
+        }
+        self.embeds
+            .retain(|block, _| wanted.iter().any(|(wanted, _, _)| wanted == block));
+        for (block, database, view) in wanted {
+            if self
+                .embeds
+                .get(&block)
+                .is_some_and(|embed| embed.database == database)
+            {
+                continue;
+            }
+            let library = self.library.clone();
+            let records = cx.new(|cx| Records::new(library, &database, view, window, cx));
+            let events = cx.subscribe(&records, move |editor, _, event, cx| match event {
+                RecordsEvent::Open(id) => editor.follow(&format!("page:{id}"), cx),
+                RecordsEvent::Viewed(new) => {
+                    editor.document.change_block(block, |block| {
+                        if let BlockKind::Database { view, .. } = &mut block.kind {
+                            *view = Some(new.clone());
+                        }
+                    });
+                    editor.schedule_save(cx);
+                }
+            });
+            let embed = Embed {
+                database,
+                records,
+                _events: events,
+            };
+            self.embeds.insert(block, embed);
+        }
+    }
+
+    // ------------------------------------------------------------ finding
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(finding) = &self.finding {
+            window.focus(&finding.field.focus_handle(cx), cx);
+            finding.field.update(cx, |field, cx| field.select_all(cx));
+            return;
+        }
+        let field = cx.new(|cx| {
+            Field::new("", Look::new(px(13.)), window, cx)
+                .single()
+                .placeholder("Find on this page")
+        });
+        let events = cx.subscribe_in(&field, window, |editor, _, event, window, cx| match event {
+            FieldEvent::Changed => editor.find(cx),
+            FieldEvent::Submitted => editor.find_step(true, cx),
+            FieldEvent::Left(down) => editor.find_step(*down, cx),
+            FieldEvent::Cancelled => {
+                editor.finding = None;
+                window.focus(&editor.focus, cx);
+                cx.notify();
+            }
+            _ => {}
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.finding = Some(Finding {
+            field,
+            hits: Vec::new(),
+            at: 0,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn find(&mut self, cx: &mut Context<Self>) {
+        let Some(finding) = &mut self.finding else {
+            return;
+        };
+        let query = finding.field.read(cx).text().to_owned();
+        let blocks = self.document.blocks().iter().enumerate();
+        finding.hits = blocks
+            .flat_map(|(index, block)| {
+                let found = find_in(block.text.as_str(), &query);
+                found.into_iter().map(move |range| (index, range))
+            })
+            .collect();
+        finding.at = 0;
+        self.show_hit(cx);
+    }
+
+    pub fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        // The page may have changed since.
+        let at = self.finding.as_ref().map_or(0, |finding| finding.at);
+        self.find(cx);
+        if let Some(finding) = &mut self.finding
+            && !finding.hits.is_empty()
+        {
+            let count = finding.hits.len();
+            finding.at = (at + if forward { 1 } else { count - 1 }) % count;
+        }
+        self.show_hit(cx);
+    }
+
+    fn show_hit(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let hit = self
+            .finding
+            .as_ref()
+            .and_then(|finding| finding.hits.get(finding.at).cloned());
+        let Some((block, range)) = hit else {
+            return;
+        };
+        let mut up = parent(self.document.blocks(), block);
+        while let Some(index) = up {
+            if self.document.blocks()[index].kind.fold() == Some(false) {
+                self.document.set_open(index, true);
+            }
+            up = parent(self.document.blocks(), index);
+        }
+        self.document.place(Pos::new(block, range.start), false);
+        self.document.place(Pos::new(block, range.end), true);
+        self.reveal = true;
+    }
+
+    fn draw_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let finding = self.finding.as_ref()?;
+        let view = self.scroll.bounds();
+        let place = point(view.right() - px(320.), view.top() + px(60.));
+        let count = if finding.hits.is_empty() {
+            "None".to_owned()
+        } else {
+            format!("{} of {}", finding.at + 1, finding.hits.len())
+        };
+        let step = |id: &'static str, symbol: &'static str| {
+            div()
+                .id(id)
+                .p_1()
+                .rounded_md()
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(theme::hover()))
+                .child(theme::symbol(symbol, px(11.), SystemColor::SecondaryLabel))
+        };
+        let content = panel()
+            .w(px(300.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(finding.field.clone()))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme::secondary())
+                    .child(count),
+            )
+            .child(
+                step("find-previous", "chevron.up")
+                    .on_click(cx.listener(|editor, _, _, cx| editor.find_step(false, cx))),
+            )
+            .child(
+                step("find-next", "chevron.down")
+                    .on_click(cx.listener(|editor, _, _, cx| editor.find_step(true, cx))),
+            )
+            .child(step("find-close", "xmark").on_click(cx.listener(
+                |editor, _, window, cx| {
+                    editor.finding = None;
+                    window.focus(&editor.focus, cx);
+                    cx.notify();
+                },
+            )));
+        Some(floating(place, content.into_any_element()))
+    }
+
+    // ------------------------------------------------------------ tables
+
+    fn edit_cell(
+        &mut self,
+        block: BlockId,
+        row: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.document.index_of(block) else {
+            return;
+        };
+        let BlockKind::Table(table) = &self.document.blocks()[index].kind else {
+            return;
+        };
+        let Some(text) = table.rows.get(row).and_then(|cells| cells.get(column)) else {
+            return;
+        };
+        let text = quire_core::markdown::write_inline(text);
+        let look = Look::new(px(14.));
+        let field = cx.new(|cx| Field::new(&text, look, window, cx));
+        field.update(cx, |field, cx| field.caret_to_end(cx));
+        let events = cx.subscribe_in(&field, window, move |editor, field, event, window, cx| {
+            let to = match event {
+                FieldEvent::Changed => {
+                    let text = quire_core::markdown::read_inline(field.read(cx).text());
+                    editor.change_table(block, |table| {
+                        if let Some(cell) =
+                            table.rows.get_mut(row).and_then(|cells| cells.get_mut(column))
+                        {
+                            *cell = text;
+                        }
+                    });
+                    return editor.touched(cx);
+                }
+                FieldEvent::Submitted | FieldEvent::Left(true) => Some((row as isize + 1, column)),
+                FieldEvent::Left(false) => Some((row as isize - 1, column)),
+                FieldEvent::Tabbed(forward) => editor.next_cell(block, row, column, *forward),
+                FieldEvent::Cancelled => None,
+                FieldEvent::Blurred => {
+                    // Another cell may have taken over already.
+                    if editor
+                        .cell
+                        .as_ref()
+                        .is_some_and(|cell| cell.field == *field)
+                    {
+                        editor.cell = None;
+                    }
+                    return cx.notify();
+                }
+            };
+            let inside = to.filter(|(row, _)| {
+                editor
+                    .table(block)
+                    .is_some_and(|table| (0..table.rows.len() as isize).contains(row))
+            });
+            match inside {
+                Some((row, column)) => editor.edit_cell(block, row as usize, column, window, cx),
+                None => {
+                    editor.cell = None;
+                    window.focus(&editor.focus, cx);
+                    if let Some(index) = editor.document.index_of(block) {
+                        editor.document.place(Pos::new(index, 0), false);
+                    }
+                    editor.wake(cx);
+                }
+            }
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.cell = Some(Cell {
+            block,
+            row,
+            column,
+            field,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn table(&self, block: BlockId) -> Option<&Table> {
+        match &self.document.blocks()[self.document.index_of(block)?].kind {
+            BlockKind::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    fn change_table(&mut self, block: BlockId, change: impl FnOnce(&mut Table)) {
+        self.document.change_block(block, |block| {
+            if let BlockKind::Table(table) = &mut block.kind {
+                change(table);
+            }
+        });
+    }
+
+    fn next_cell(
+        &mut self,
+        block: BlockId,
+        row: usize,
+        column: usize,
+        forward: bool,
+    ) -> Option<(isize, usize)> {
+        let (rows, columns) = {
+            let table = self.table(block)?;
+            (table.rows.len(), table.columns())
+        };
+        let at = row * columns + column;
+        let to = if forward {
+            at + 1
+        } else {
+            at.checked_sub(1)?
+        };
+        if to == rows * columns {
+            // Tab in the last cell adds a row.
+            self.change_table(block, |table| table.rows.push(vec![RichText::new(); columns]));
+        }
+        Some(((to / columns) as isize, to % columns))
+    }
+
+    // ------------------------------------------------------------ dragging
+
+    fn drag_over(&mut self, block: BlockId, place: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.borrow().get(&block).copied() else {
+            return;
+        };
+        if !row.contains(&place) {
+            if self.drop.is_some_and(|(over, _)| over == block) {
+                self.drop = None;
+                cx.notify();
+            }
+            return;
+        }
+        let edge = px(36.).min(row.size.width * 0.15);
+        let side = if place.x < row.left() + edge {
+            Side::Before
+        } else if place.x > row.right() - edge {
+            Side::After
+        } else if place.y < row.center().y {
+            Side::Above
+        } else {
+            Side::Below
+        };
+        if self.drop != Some((block, side)) {
+            self.drop = Some((block, side));
+            cx.notify();
+        }
+    }
+
+    fn dropped(&mut self, dragged: &Dragged, cx: &mut Context<Self>) {
+        let (Some((over, side)), Some(from)) =
+            (self.drop.take(), self.document.index_of(dragged.block))
+        else {
+            return cx.notify();
+        };
+        let Some(target) = self.document.index_of(over) else {
+            return;
+        };
+        let range = subtree(self.document.blocks(), from);
+        if range.contains(&target) {
+            return cx.notify();
+        }
+        let indent = self.document.blocks()[target].indent;
+        match side {
+            Side::Above => self.document.move_range(range, target, indent),
+            Side::Below => {
+                let folds = self.document.blocks()[target].kind.fold() == Some(true);
+                let own = subtree(self.document.blocks(), target);
+                if folds {
+                    self.document.move_range(range, target + 1, indent + 1);
+                } else {
+                    self.document.move_range(range, own.end, indent);
+                }
+            }
+            Side::Before => self.document.move_beside(range, target, false),
+            Side::After => self.document.move_beside(range, target, true),
+        }
+        self.touched(cx);
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn face(&self, cx: &App) -> (Face, bool) {
+        let node = self.library.read(cx).workspace.node(&self.page);
+        node.map_or((Face::System, false), |node| {
+            let face = match node.look.typeface {
+                Typeface::System => Face::System,
+                Typeface::Serif => Face::Serif,
+                Typeface::Mono => Face::Mono,
+            };
+            (face, node.look.small_text)
+        })
+    }
+
+    fn look(&self, block: &Block, cx: &App) -> Look {
+        let (face, small) = self.face(cx);
+        let scale = if small { 0.87 } else { 1. };
+        let sized = |size: f32| Look::new(px((size * scale).round()));
+        let mut look = match &block.kind {
+            BlockKind::Heading { level, .. } => {
+                let (size, weight) = match level {
+                    1 => (27., FontWeight::BOLD),
+                    2 => (21., FontWeight::SEMIBOLD),
+                    _ => (17., FontWeight::SEMIBOLD),
+                };
+                let mut look = sized(size).weight(weight);
+                look.line_height = px((size * scale * 1.3).round());
+                look
+            }
+            BlockKind::Code { .. } => sized(13.).face(Face::Mono),
+            BlockKind::Equation => sized(17.).face(Face::Serif),
+            BlockKind::Image { .. } => sized(13.).color(theme::secondary()),
+            _ => sized(f32::from(theme::BODY)),
+        };
+        if !matches!(block.kind, BlockKind::Code { .. } | BlockKind::Equation) {
+            look.face = face;
+        }
+        if let Some(color) = block.color {
+            look.color = theme::ink(color);
+        }
+        if block.kind == (BlockKind::Todo { checked: true }) {
+            look.color = theme::tertiary();
+            look.struck = true;
+        }
+        look
+    }
+
+    fn placeholder(&self, index: usize, focused: bool) -> SharedString {
+        let block = &self.document.blocks()[index];
+        let here = focused && self.document.selection.head.block == index;
+        match &block.kind {
+            BlockKind::Paragraph if here || self.document.blocks().len() == 1 => {
+                "Write, or press / for blocks and @ to mention".into()
+            }
+            BlockKind::Paragraph => SharedString::default(),
+            BlockKind::Heading { level, .. } => format!("Heading {level}").into(),
+            BlockKind::Todo { .. } => "To-do".into(),
+            BlockKind::Bullet | BlockKind::Numbered => "List".into(),
+            BlockKind::Toggle { .. } => "Toggle".into(),
+            BlockKind::Quote => "Quote".into(),
+            BlockKind::Callout { .. } => "Callout".into(),
+            BlockKind::Code { .. } => "Code".into(),
+            BlockKind::Equation => "Equation".into(),
+            BlockKind::Image { .. } if here => "Caption".into(),
+            _ => SharedString::default(),
+        }
+    }
+
+    fn text(&self, index: usize, focused: bool, cx: &App) -> AnyElement {
+        let block = &self.document.blocks()[index];
+        let selection = self.document.selection;
+        let covered = (selection.start().block..=selection.end().block).contains(&index);
+        let selected = (covered && !selection.is_caret()).then(|| {
+            let start = if selection.start().block == index {
+                selection.start().at
+            } else {
+                0
+            };
+            let end = if selection.end().block == index {
+                selection.end().at
+            } else {
+                // One more, to show that the break after it is selected too.
+                block.text.len() + 1
+            };
+            start..end
+        });
+        let has_caret = focused
+            && self.caret_on
+            && selection.is_caret()
+            && selection.head.block == index
+            && self.cell.is_none();
+        let marked = self
+            .marked
+            .clone()
+            .filter(|_| selection.head.block == index);
+        let laid = self.laid.clone();
+        let id = block.id;
+        text_line(block.text.clone(), self.look(block, cx))
+            .placeholder(self.placeholder(index, focused))
+            .selected(selected)
+            .caret(has_caret.then_some(selection.head.at))
+            .marked(marked)
+            .report(move |placed| {
+                laid.borrow_mut().insert(id, placed);
+            })
+            .into_any_element()
+    }
+
+    /// What stands before a block's text, if anything.
+    fn marker(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let block = &self.document.blocks()[index];
+        let id = block.id;
+        let height = self.look(block, cx).line_height;
+        let slot = || {
+            div()
+                .flex()
+                .flex_none()
+                .w(px(INDENT))
+                .h(height)
+                .items_center()
+                .text_size(theme::BODY)
+                .text_color(theme::label())
+        };
+        let depth = {
+            let blocks = self.document.blocks();
+            let mut depth = 0;
+            let mut at = index;
+            while let Some(up) = parent(blocks, at) {
+                if std::mem::discriminant(&blocks[up].kind) != std::mem::discriminant(&block.kind) {
+                    break;
+                }
+                depth += 1;
+                at = up;
+            }
+            depth
+        };
+        Some(match &block.kind {
+            BlockKind::Bullet => {
+                let dot = div().size(px(5.)).rounded_full();
+                let dot = match depth % 3 {
+                    0 => dot.bg(theme::label()),
+                    1 => dot.border_1().border_color(theme::label()),
+                    _ => dot.rounded_none().bg(theme::label()),
+                };
+                slot().pl(px(7.)).child(dot).into_any_element()
+            }
+            BlockKind::Numbered => {
+                let number = ordinal(self.document.blocks(), index);
+                let text = match depth % 3 {
+                    0 => number.to_string(),
+                    1 => letters(number),
+                    _ => roman(number),
+                };
+                slot().pl(px(2.)).child(format!("{text}.")).into_any_element()
+            }
+            BlockKind::Todo { checked } => {
+                let checked = *checked;
+                let (name, color) = if checked {
+                    ("checkmark.circle.fill", SystemColor::ControlAccent)
+                } else {
+                    ("circle", SystemColor::TertiaryLabel)
+                };
+                slot()
+                    .id(("todo", id.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .child(theme::symbol(name, px(17.), color))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.document.change_block(id, |block| {
+                            block.kind = BlockKind::Todo { checked: !checked };
+                        });
+                        editor.touched(cx);
+                    }))
+                    .into_any_element()
+            }
+            kind => {
+                let open = kind.fold()?;
+                let name = if open { "chevron.down" } else { "chevron.right" };
+                slot()
+                    .id(("fold", id.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .pl(px(4.))
+                    .child(theme::symbol_weighted(
+                        name,
+                        px(11.),
+                        FontWeight::SEMIBOLD,
+                        SystemColor::SecondaryLabel,
+                    ))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        if let Some(index) = editor.document.index_of(id) {
+                            editor.document.set_open(index, !open);
+                            editor.touched(cx);
+                        }
+                    }))
+                    .into_any_element()
+            }
+        })
+    }
+
+    fn body(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let block = &self.document.blocks()[index];
+        let id = block.id;
+        let selection = self.document.selection;
+        let chosen = focused
+            && (selection.start().block..=selection.end().block).contains(&index)
+            && self.cell.is_none();
+        let ring = |on: bool| {
+            if on {
+                theme::accent()
+            } else {
+                gpui::transparent_black()
+            }
+        };
+        match &block.kind {
+            BlockKind::Divider => div()
+                .h(px(17.))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(if chosen { 2. } else { 1. }))
+                        .bg(if chosen { theme::accent() } else { theme::separator() }),
+                )
+                .into_any_element(),
+            BlockKind::Quote => div()
+                .pl_4()
+                .border_l_2()
+                .border_color(theme::label())
+                .child(self.text(index, focused, cx))
+                .into_any_element(),
+            BlockKind::Callout { icon } => {
+                let shown = markdown::callout_icon(icon).to_owned();
+                div()
+                    .flex()
+                    .gap_3()
+                    .p_4()
+                    .rounded_lg()
+                    .bg(block.background.map_or(theme::inset(), theme::wash))
+                    .child(
+                        native_context_menu(("callout", id.0), {
+                            div()
+                                .flex_none()
+                                .text_size(px(18.))
+                                .line_height(px(23.))
+                                .cursor(CursorStyle::PointingHand)
+                                .child(shown)
+                        })
+                        .opens_on_click()
+                        .items(CALLOUTS)
+                        .on_select(cx.listener(move |editor, index: &usize, _, cx| {
+                            let icon = CALLOUTS[*index].to_owned();
+                            editor.document.change_block(id, |block| {
+                                block.kind = BlockKind::Callout { icon };
+                            });
+                            editor.touched(cx);
+                        })),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.text(index, focused, cx)))
+                    .into_any_element()
+            }
+            BlockKind::Code { language } => {
+                let shown = if language.is_empty() {
+                    "Plain Text"
+                } else {
+                    language
+                };
+                let source = block.text.as_str().to_owned();
+                div()
+                    .rounded_lg()
+                    .bg(theme::inset())
+                    .p_4()
+                    .pt_2()
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .pb_1()
+                            .text_size(px(11.))
+                            .text_color(theme::secondary())
+                            .child(
+                                native_context_menu(
+                                    ("language", id.0),
+                                    div()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .child(shown.to_owned()),
+                                )
+                                .opens_on_click()
+                                .items(LANGUAGES)
+                                .on_select(cx.listener(move |editor, index: &usize, _, cx| {
+                                    let language = match *index {
+                                        0 => String::new(),
+                                        index => LANGUAGES[index].to_lowercase(),
+                                    };
+                                    editor.document.change_block(id, |block| {
+                                        block.kind = BlockKind::Code { language };
+                                    });
+                                    editor.touched(cx);
+                                })),
+                            )
+                            .child(
+                                div()
+                                    .id(("copy", id.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|style| style.text_color(theme::label()))
+                                    .child("Copy")
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        let item = ClipboardItem::new_string(source.clone());
+                                        cx.write_to_clipboard(item);
+                                    }),
+                            ),
+                    )
+                    .child(self.text(index, focused, cx))
+                    .into_any_element()
+            }
+            BlockKind::Equation => div()
+                .flex()
+                .justify_center()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(if chosen { theme::separator() } else { ring(false) })
+                .child(self.text(index, focused, cx))
+                .into_any_element(),
+            BlockKind::Image { source, width } => {
+                let source = source.clone();
+                let web = source.starts_with("https://") || source.starts_with("http://");
+                let picture = if web {
+                    img(SharedString::from(source))
+                } else {
+                    let path = self.library.read(cx).workspace.root().join(&source);
+                    img(path)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w(relative(width.unwrap_or(1.).clamp(0.1, 1.)))
+                            .rounded_lg()
+                            .overflow_hidden()
+                            .border_2()
+                            .border_color(ring(chosen))
+                            .child(
+                                picture
+                                    .w_full()
+                                    .max_h(px(620.))
+                                    .object_fit(ObjectFit::Contain)
+                                    .with_fallback(|| {
+                                        div()
+                                            .p_4()
+                                            .bg(theme::inset())
+                                            .text_color(theme::secondary())
+                                            .text_size(px(13.))
+                                            .child("This picture cannot be shown")
+                                            .into_any_element()
+                                    }),
+                            ),
+                    )
+                    .when(chosen || !block.text.is_empty(), |figure| {
+                        figure.child(self.text(index, focused, cx))
+                    })
+                    .into_any_element()
+            }
+            BlockKind::File { source } => {
+                let path = self.library.read(cx).workspace.root().join(source);
+                let shown = path.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme::inset())
+                    .border_1()
+                    .border_color(ring(chosen))
+                    .child(theme::symbol("paperclip", px(14.), SystemColor::SecondaryLabel))
+                    .child(div().flex_1().min_w_0().child(self.text(index, focused, cx)))
+                    .child(
+                        div()
+                            .id(("reveal", id.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(px(12.))
+                            .text_color(theme::accent())
+                            .child("Show in Finder")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| cx.reveal_path(&shown)),
+                    )
+                    .into_any_element()
+            }
+            BlockKind::Bookmark { url, description } => {
+                let link = url.clone();
+                div()
+                    .id(("bookmark", id.0))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if chosen { theme::accent() } else { theme::separator() })
+                    .child(self.text(index, focused, cx))
+                    .when(!description.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme::secondary())
+                                .line_clamp(2)
+                                .child(description.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("address", id.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(px(12.))
+                            .text_color(theme::accent())
+                            .truncate()
+                            .child(url.clone())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |editor, _, _, cx| editor.follow(&link, cx))),
+                    )
+                    .into_any_element()
+            }
+            BlockKind::Page { id: page } | BlockKind::Database { id: page, .. } => {
+                let library = self.library.read(cx);
+                let node = library.workspace.node(page);
+                let title = node.map_or("This page is gone", |node| node.title()).to_owned();
+                let icon = node.and_then(|node| node.look.icon.clone());
+                let database = node.is_some_and(|node| node.is_database());
+                let link = format!("page:{page}");
+                let line = div()
+                    .id(("page", id.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .py(px(3.))
+                    .rounded_md()
+                    .cursor(CursorStyle::PointingHand)
+                    .bg(if chosen { theme::selection() } else { ring(false) })
+                    .hover(|style| style.bg(theme::hover()))
+                    .text_size(theme::BODY)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::label())
+                    .child(match icon {
+                        Some(icon) => div().child(icon).into_any_element(),
+                        None => theme::symbol(
+                            if database { "tablecells" } else { "doc.text" },
+                            px(15.),
+                            SystemColor::SecondaryLabel,
+                        ),
+                    })
+                    .child(div().truncate().child(title))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |editor, _, _, cx| editor.follow(&link, cx)));
+                match self.embeds.get(&id).filter(|_| database) {
+                    Some(embed) => div()
+                        .py_1()
+                        .child(div().flex().pb_1().child(line))
+                        .child(embed.records.clone())
+                        .into_any_element(),
+                    None => line.into_any_element(),
+                }
+            }
+            BlockKind::Table(table) => self.draw_table(id, table, chosen, cx),
+            BlockKind::Contents => {
+                let headings = self.document.blocks().iter().filter_map(|block| {
+                    let BlockKind::Heading { level, .. } = block.kind else {
+                        return None;
+                    };
+                    Some((block.id, level, block.text.as_str().to_owned()))
+                });
+                let headings: Vec<_> = headings.filter(|(_, _, text)| !text.is_empty()).collect();
+                let none = headings.is_empty();
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .bg(if chosen { theme::selection() } else { ring(false) })
+                    .text_size(px(14.))
+                    .text_color(theme::secondary())
+                    .children(headings.into_iter().map(|(heading, level, text)| {
+                        div()
+                            .id(("contents", heading.0))
+                            .pl(px(f32::from(level - 1) * 18.))
+                            .py(px(2.))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.text_color(theme::label()))
+                            .child(text)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                if let Some(index) = editor.document.index_of(heading) {
+                                    window.focus(&editor.focus, cx);
+                                    editor.document.place(Pos::new(index, 0), false);
+                                    editor.touched(cx);
+                                }
+                            }))
+                    }))
+                    .when(none, |list| list.child("The headings of this page will be listed here"))
+                    .into_any_element()
+            }
+            BlockKind::Columns | BlockKind::Column { .. } => div().into_any_element(),
+            _ => self.text(index, focused, cx),
+        }
+    }
+
+    fn draw_table(
+        &self,
+        id: BlockId,
+        table: &Table,
+        chosen: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entries = |row: usize, column: usize| {
+            [
+                MenuEntry::item("Insert Row Above").symbol("arrow.up.to.line"),
+                MenuEntry::item("Insert Row Below").symbol("arrow.down.to.line"),
+                MenuEntry::item("Insert Column Before").symbol("arrow.left.to.line"),
+                MenuEntry::item("Insert Column After").symbol("arrow.right.to.line"),
+                MenuEntry::separator(),
+                MenuEntry::item("Header Row").checked(table.header_row),
+                MenuEntry::item("Header Column").checked(table.header_column),
+                MenuEntry::separator(),
+                if table.rows.len() > 1 {
+                    MenuEntry::item(format!("Delete Row {}", row + 1))
+                } else {
+                    MenuEntry::item("Delete Row").disabled()
+                },
+                if table.columns() > 1 {
+                    MenuEntry::item(format!("Delete Column {}", column + 1))
+                } else {
+                    MenuEntry::item("Delete Column").disabled()
+                },
+            ]
+        };
+        let line = theme::separator();
+        div()
+            .rounded_md()
+            .border_1()
+            .border_color(if chosen { theme::accent() } else { line })
+            .overflow_hidden()
+            .children(table.rows.iter().enumerate().map(|(row, cells)| {
+                div()
+                    .flex()
+                    .when(row > 0, |cells| cells.border_t_1().border_color(line))
+                    .children(cells.iter().enumerate().map(|(column, text)| {
+                        let head = (table.header_row && row == 0)
+                            || (table.header_column && column == 0);
+                        let mut look = Look::new(px(14.));
+                        if head {
+                            look = look.weight(FontWeight::SEMIBOLD);
+                        }
+                        let editing = self.cell.as_ref().filter(|cell| {
+                            cell.block == id && cell.row == row && cell.column == column
+                        });
+                        let content = match editing {
+                            Some(cell) => cell.field.clone().into_any_element(),
+                            None => text_line(text.clone(), look).into_any_element(),
+                        };
+                        let key = SharedString::from(format!("cell-{}-{row}-{column}", id.0));
+                        let cell = div()
+                            .id(key.clone())
+                            .size_full()
+                            .min_h(px(33.))
+                            .px_2()
+                            .py(px(6.))
+                            .cursor(CursorStyle::IBeam)
+                            .when(head, |cell| cell.bg(theme::inset()))
+                            .child(content)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |editor, _, window, cx| {
+                                    cx.stop_propagation();
+                                    editor.edit_cell(id, row, column, window, cx);
+                                }),
+                            );
+                        let menu = native_context_menu(
+                            SharedString::from(format!("{key}-menu")),
+                            cell,
+                        )
+                        .entries(entries(row, column))
+                        .on_select(cx.listener(move |editor, picked: &usize, _, cx| {
+                            editor.cell = None;
+                            let picked = *picked;
+                            editor.change_table(id, |table| {
+                                change_table(table, picked, row, column);
+                            });
+                            editor.touched(cx);
+                        }));
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(column > 0, |cell| cell.border_l_1().border_color(line))
+                            .child(menu)
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    /// A block with its marker, its handle, and the line that shows where a drop would go.
+    fn row(&self, index: usize, indent: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let block = &self.document.blocks()[index];
+        let id = block.id;
+        let above = match &block.kind {
+            _ if index == 0 => 0.,
+            BlockKind::Heading { level: 1, .. } => 22.,
+            BlockKind::Heading { level: 2, .. } => 16.,
+            BlockKind::Heading { .. } => 10.,
+            BlockKind::Callout { .. }
+            | BlockKind::Code { .. }
+            | BlockKind::Image { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Bookmark { .. } => 6.,
+            _ => 1.,
+        };
+        let boxed = matches!(block.kind, BlockKind::Callout { .. });
+        let group = SharedString::from(format!("row-{}", id.0));
+        let rows = self.rows.clone();
+        let mark = self.drop.filter(|(over, _)| *over == id).map(|(_, side)| side);
+        let line = div().absolute().bg(theme::accent()).rounded_full();
+        let line = match mark {
+            Some(Side::Above) => Some(line.left(GRIP).right_0().top(px(above - 2.)).h(px(3.))),
+            Some(Side::Below) => Some(line.left(GRIP).right_0().bottom(px(-2.)).h(px(3.))),
+            Some(Side::Before) => Some(line.top_0().bottom_0().left(GRIP - px(6.)).w(px(3.))),
+            Some(Side::After) => Some(line.top_0().bottom_0().right(px(-6.)).w(px(3.))),
+            None => None,
+        };
+        let height = self.look(block, cx).line_height;
+        div()
+            .id(("block", id.0))
+            .group(group.clone())
+            .relative()
+            // The handle hangs in the margin, which has to count as the row for it to stay in reach.
+            .ml(-GRIP)
+            .pl(GRIP + px(indent as f32 * INDENT))
+            // Space within the row, not around it, so that rows touch and a drop always finds one.
+            .pt(px(above))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        rows.borrow_mut().insert(id, bounds);
+                    },
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .left(GRIP),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .py(px(2.))
+                    .when_some(block.background.filter(|_| !boxed), |row, color| {
+                        row.rounded_md().px_1().bg(theme::wash(color))
+                    })
+                    .child(self.handle(id, group, height, cx))
+                    .children(self.marker(index, cx))
+                    .child(div().flex_1().min_w_0().child(self.body(index, focused, cx))),
+            )
+            .children(line)
+            .on_drag_move::<Dragged>(cx.listener(
+                move |editor, event: &gpui::DragMoveEvent<Dragged>, _, cx| {
+                    editor.drag_over(id, event.event.position, cx);
+                },
+            ))
+            .on_drop(cx.listener(|editor, dragged: &Dragged, window, cx| {
+                // So that undo, or typing on, goes to the page.
+                window.focus(&editor.focus, cx);
+                editor.dropped(dragged, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The grip that shows beside a block under the pointer: drag to move it, click for its menu.
+    fn handle(
+        &self,
+        id: BlockId,
+        group: SharedString,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = self
+            .document
+            .index_of(id)
+            .map(|index| self.document.blocks()[index].text.as_str().to_owned())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "Block".into());
+        let dragged = Dragged {
+            block: id,
+            text: text.into(),
+        };
+        let button = |name: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(20.))
+                .h(px(22.))
+                .rounded_md()
+                .hover(|style| style.bg(theme::hover()))
+                .child(theme::symbol(name, px(12.), SystemColor::TertiaryLabel))
+        };
+        div()
+            .absolute()
+            .left(-GRIP)
+            .top(px(2.))
+            .h(height)
+            .flex()
+            .items_center()
+            .invisible()
+            .group_hover(group, |style| style.visible())
+            .child(
+                button("plus")
+                    .id(("add", id.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        let Some(index) = editor.document.index_of(id) else {
+                            return;
+                        };
+                        window.focus(&editor.focus, cx);
+                        editor.document.place(Pos::new(index, usize::MAX), false);
+                        let block = &editor.document.blocks()[index];
+                        if !(block.kind == BlockKind::Paragraph && block.text.is_empty()) {
+                            editor.document.insert_blocks(vec![Block::default()]);
+                        }
+                        editor.document.insert_plain("/");
+                        editor.open_popup("/");
+                        editor.touched(cx);
+                    })),
+            )
+            .child(
+                button("line.3.horizontal")
+                    .id(("grip", id.0))
+                    .cursor(CursorStyle::OpenHand)
+                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        if let Some(index) = editor.document.index_of(id) {
+                            window.focus(&editor.focus, cx);
+                            editor.document.select_block(index);
+                            editor.wake(cx);
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn act(&mut self, act: BlockAct, cx: &mut Context<Self>) {
+        let keeps = matches!(act, BlockAct::Copy | BlockAct::Turn(_) | BlockAct::Color(..));
+        match act {
+            BlockAct::Delete => self.document.delete_blocks(),
+            BlockAct::Duplicate => self.document.duplicate(),
+            BlockAct::Turn(kind) => self.document.turn_into(kind),
+            BlockAct::Color(color, background) => {
+                self.document.set_block_color(color, background);
+            }
+            BlockAct::Copy => self.copy(cx),
+            BlockAct::Cut => self.cut(cx),
+            BlockAct::Paste => self.paste(false, cx),
+            BlockAct::Bookmark => {
+                let block = self.block();
+                if let Some(url) = web_link(block) {
+                    let id = block.id;
+                    self.document.change_block(id, |block| {
+                        if block.text.as_str().trim() == url {
+                            block.text = RichText::new();
+                        }
+                        block.kind = BlockKind::Bookmark {
+                            url,
+                            description: String::new(),
+                        };
+                    });
+                }
+            }
+            BlockAct::Width(share) => {
+                let id = self.block().id;
+                self.document.change_block(id, |block| {
+                    if let BlockKind::Image { width, .. } = &mut block.kind {
+                        *width = Some(share);
+                    }
+                });
+            }
+            BlockAct::Up => self.document.move_blocks(false),
+            BlockAct::Down => self.document.move_blocks(true),
+        }
+        let head = self.document.selection.head;
+        if !keeps {
+            self.document.place(head, false);
+        }
+        self.touched(cx);
+    }
+
+    fn draw(
+        &self,
+        range: Range<usize>,
+        base: usize,
+        shown: &[bool],
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let mut index = range.start;
+        while index < range.end {
+            let block = &self.document.blocks()[index];
+            if !shown[index] {
+                index += 1;
+                continue;
+            }
+            if block.kind != BlockKind::Columns {
+                out.push(self.row(index, block.indent - base, focused, cx));
+                index += 1;
+                continue;
+            }
+            let own = subtree(self.document.blocks(), index);
+            let mut columns = Vec::new();
+            let mut at = index + 1;
+            while at < own.end {
+                let column = subtree(self.document.blocks(), at);
+                let share = match self.document.blocks()[at].kind {
+                    BlockKind::Column { share } => share.max(0.1),
+                    _ => 1.,
+                };
+                let inner = self.document.blocks()[at].indent + 1;
+                let content = self.draw(at + 1..column.end, inner, shown, focused, cx);
+                let mut cell = div().min_w_0().flex_1().children(content);
+                cell.style().flex_grow = Some(share);
+                columns.push(cell);
+                at = column.end;
+            }
+            out.push(
+                div()
+                    .flex()
+                    .gap(GRIP)
+                    .pl(px((block.indent - base) as f32 * INDENT))
+                    .children(columns)
+                    .into_any_element(),
+            );
+            index = own.end;
+        }
+        out
+    }
+
+    fn draw_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let popup = self.popup.as_ref()?;
+        let list = self.popup_choices(cx);
+        let laid = self.laid.borrow();
+        let block = self.document.blocks().get(popup.from.block)?;
+        let line = laid.get(&block.id)?;
+        let place = line.point_of(popup.from.at) + point(px(0.), line.line_height + px(4.));
+        let none = list.is_empty();
+        let panel = panel()
+            .id("popup")
+            .w(px(300.))
+            .max_h(px(340.))
+            .overflow_y_scroll()
+            .children(list.into_iter().enumerate().map(|(index, choice)| {
+                let chosen = index == popup.index;
+                let color = if chosen {
+                    SystemColor::AlternateSelectedControlText
+                } else {
+                    SystemColor::SecondaryLabel
+                };
+                let pick = choice.pick.clone();
+                div()
+                    .id(("choice", index))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(4.))
+                    .rounded_md()
+                    .when(chosen, |row| {
+                        row.bg(theme::accent()).text_color(gpui::white())
+                    })
+                    .child(div().w(px(20.)).child(theme::symbol(&choice.symbol, px(14.), color)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(choice.title))
+                            .when(!choice.detail.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .when(!chosen, |text| text.text_color(theme::secondary()))
+                                        .truncate()
+                                        .child(choice.detail),
+                                )
+                            }),
+                    )
+                    .on_mouse_move(cx.listener(move |editor, _, _, cx| {
+                        if let Some(popup) = &mut editor.popup
+                            && popup.index != index
+                        {
+                            popup.index = index;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, _, window, cx| {
+                            cx.stop_propagation();
+                            editor.choose(pick.clone(), window, cx);
+                        }),
+                    )
+            }))
+            .when(none, |panel| {
+                panel.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_color(theme::secondary())
+                        .child("Nothing found"),
+                )
+            });
+        Some(floating(place, panel.into_any_element()))
+    }
+
+    /// The bar over a selection, for styling it with the mouse.
+    fn draw_bar(&self, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let selection = self.document.selection;
+        let laid = self.laid.borrow();
+        if let Some(bar) = &self.link {
+            let line = laid.get(&bar.block)?;
+            let place = line.point_of(bar.range.start) + point(px(0.), line.line_height + px(4.));
+            let content = panel()
+                .w(px(320.))
+                .px_3()
+                .py_2()
+                .child(bar.field.clone())
+                .into_any_element();
+            return Some(floating(place, content));
+        }
+        let block = &self.document.blocks()[selection.start().block];
+        if !focused || selection.is_caret() || self.selecting || block.kind.is_verbatim() {
+            return None;
+        }
+        let place = laid.get(&block.id)?.point_of(selection.start().at) - point(px(0.), px(42.));
+        type Flag = fn(&mut Style) -> &mut bool;
+        let flags: [(&str, Flag); 6] = [
+            ("bold", |style| &mut style.bold),
+            ("italic", |style| &mut style.italic),
+            ("underline", |style| &mut style.underline),
+            ("strikethrough", |style| &mut style.strike),
+            ("chevron.left.forwardslash.chevron.right", |style| &mut style.code),
+            ("function", |style| &mut style.math),
+        ];
+        let button = |name: &str, on: bool| {
+            let color = if on {
+                SystemColor::ControlAccent
+            } else {
+                SystemColor::Label
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(28.))
+                .h(px(26.))
+                .rounded_md()
+                .hover(|style| style.bg(theme::hover()))
+                .child(theme::symbol(name, px(13.), color))
+        };
+        let bar = panel()
+            .flex()
+            .items_center()
+            .children(flags.into_iter().enumerate().map(|(index, (name, flag))| {
+                button(name, self.document.has_style(flag))
+                    .id(("style", index))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, _, _, cx| {
+                            cx.stop_propagation();
+                            editor.style(flag, cx);
+                        }),
+                    )
+            }))
+            .child(
+                button("link", false).id("link").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|editor, _, window, cx| {
+                        cx.stop_propagation();
+                        editor.open_link(window, cx);
+                    }),
+                ),
+            )
+            .child(
+                menu_on(
+                    "colors",
+                    button("paintpalette", false),
+                    |_| color_menu(),
+                    cx.listener(|editor, &(color, background): &(Option<Color>, bool), _, cx| {
+                        editor.document.restyle(|style| {
+                            if background {
+                                style.background = color;
+                            } else {
+                                style.color = color;
+                            }
+                        });
+                        editor.touched(cx);
+                    }),
+                )
+                .opens_on_click(),
+            )
+            .into_any_element();
+        Some(floating(place, bar))
+    }
+
+    fn bring_caret_into_view(&mut self) {
+        if !std::mem::take(&mut self.reveal) {
+            return;
+        }
+        let head = self.document.selection.head;
+        let laid = self.laid.borrow();
+        let rows = self.rows.borrow();
+        let id = self.document.blocks()[head.block].id;
+        let caret = match laid.get(&id) {
+            Some(laid) => Bounds::new(laid.point_of(head.at), size(px(1.), laid.line_height)),
+            None => match rows.get(&id) {
+                Some(row) => *row,
+                None => return,
+            },
+        };
+        let view = self.scroll.bounds();
+        // Clear of the toolbar, which the page scrolls under.
+        let (top, bottom) = (view.top() + px(80.), view.bottom() - px(40.));
+        if caret.top() < top {
+            self.scroll_by(top - caret.top());
+        } else if caret.bottom() > bottom {
+            self.scroll_by(bottom - caret.bottom());
+        }
+    }
+}
+
+const CALLOUTS: [&str; 12] = [
+    "💡", "ℹ️", "✅", "⚠️", "❗️", "❓", "📌", "🔥", "🎯", "⭐️", "📝", "🚧",
+];
+
+const LANGUAGES: [&str; 22] = [
+    "Plain Text", "Bash", "C", "C++", "CSS", "Diff", "Go", "HTML", "Java", "JavaScript", "JSON",
+    "Kotlin", "Markdown", "PHP", "Python", "Ruby", "Rust", "SQL", "Swift", "TOML", "TypeScript",
+    "YAML",
+];
+
+fn change_table(table: &mut Table, picked: usize, row: usize, column: usize) {
+    let columns = table.columns();
+    let mut add_column = |at: usize| {
+        for cells in &mut table.rows {
+            cells.insert(at.min(cells.len()), RichText::new());
+        }
+    };
+    match picked {
+        0 => table.rows.insert(row, vec![RichText::new(); columns]),
+        1 => table.rows.insert(row + 1, vec![RichText::new(); columns]),
+        2 => add_column(column),
+        3 => add_column(column + 1),
+        5 => table.header_row = !table.header_row,
+        6 => table.header_column = !table.header_column,
+        8 if table.rows.len() > 1 => drop(table.rows.remove(row)),
+        9 if columns > 1 => {
+            for cells in &mut table.rows {
+                cells.remove(column);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_picture(path: &str) -> bool {
+    let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+    ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "svg"].contains(&extension.as_str())
+}
+
+fn letters(mut number: usize) -> String {
+    let mut out = Vec::new();
+    while number > 0 {
+        number -= 1;
+        out.push(char::from(b'a' + (number % 26) as u8));
+        number /= 26;
+    }
+    out.iter().rev().collect()
+}
+
+fn roman(mut number: usize) -> String {
+    const PARTS: [(usize, &str); 13] = [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut out = String::new();
+    for (size, text) in PARTS {
+        while number >= size {
+            out.push_str(text);
+            number -= size;
+        }
+    }
+    out
+}
+
+fn color_choices(query: &str) -> Vec<Choice> {
+    // Colours would crowd the list, so they wait to be asked for.
+    if query.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for color in Color::ALL {
+        for background in [false, true] {
+            let name = title_case(color.name());
+            out.push(Choice {
+                symbol: if background { "highlighter" } else { "paintpalette" }.into(),
+                title: if background { format!("{name} Background") } else { name }.into(),
+                detail: SharedString::default(),
+                pick: Pick::Color(Some(color), background),
+            });
+        }
+    }
+    out
+}
+
+#[derive(Clone, PartialEq)]
+enum BlockAct {
+    Delete,
+    Duplicate,
+    Copy,
+    Cut,
+    Paste,
+    Up,
+    Down,
+    Bookmark,
+    /// How wide a picture is, as a share of the page.
+    Width(f32),
+    Turn(BlockKind),
+    Color(Option<Color>, bool),
+}
+
+/// Text and background colours; the flag says which.
+fn color_menu() -> Menu<(Option<Color>, bool)> {
+    Menu::new()
+        .submenu("Text Color", "paintpalette", colors(None, |color| (color, false)))
+        .submenu("Background", "highlighter", colors(None, |color| (color, true)))
+}
+
+fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
+    let kinds = choices().into_iter().fold(Menu::new(), |menu, choice| match choice.pick {
+        Pick::Kind(kind) if kind.has_text() => {
+            menu.item(choice.title.to_string(), &choice.symbol, BlockAct::Turn(kind))
+        }
+        _ => menu,
+    });
+    let mut menu = Menu::new().submenu("Turn Into", "arrow.triangle.2.circlepath", kinds);
+    let tints = color_menu();
+    menu.entries.extend(tints.entries);
+    let tint = |(color, background)| BlockAct::Color(color, background);
+    menu.picks.extend(tints.picks.into_iter().map(|pick| pick.map(tint)));
+    if let Some(Block {
+        kind: BlockKind::Image { width, .. },
+        ..
+    }) = block
+    {
+        let sizes = Menu::new().each([25, 50, 75, 100], |menu, percent| {
+            let share = percent as f32 / 100.;
+            let on = (width.unwrap_or(1.) - share).abs() < 0.01;
+            let entry = MenuEntry::item(format!("{percent}%")).checked(on);
+            menu.entry(entry, BlockAct::Width(share))
+        });
+        menu = menu.submenu("Width", "arrow.left.and.right", sizes);
+    }
+    if block.is_some_and(|block| block.kind == BlockKind::Paragraph && web_link(block).is_some()) {
+        menu = menu.item("Show as Bookmark", "bookmark", BlockAct::Bookmark);
+    }
+    menu.separator()
+        .item("Duplicate", "plus.square.on.square", BlockAct::Duplicate)
+        .item("Move Up", "arrow.up", BlockAct::Up)
+        .item("Move Down", "arrow.down", BlockAct::Down)
+        .separator()
+        .item("Delete", "trash", BlockAct::Delete)
+}
+
+/// The first web address a block links to, or is.
+fn web_link(block: &Block) -> Option<String> {
+    let web = |text: &str| text.starts_with("https://") || text.starts_with("http://");
+    let own = block.text.as_str().trim();
+    let linked = block
+        .text
+        .runs()
+        .iter()
+        .find_map(|run| run.style.link.clone().filter(|link| web(link)));
+    linked.or_else(|| (web(own) && !own.contains(char::is_whitespace)).then(|| own.to_owned()))
+}
+
+/// Where `query` is in `text`, whatever the case of either.
+fn find_in(text: &str, query: &str) -> Vec<Range<usize>> {
+    let query: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    let mut found = Vec::new();
+    let mut from = 0;
+    for (start, _) in text.char_indices() {
+        if start < from || query.is_empty() {
+            continue;
+        }
+        let mut wanted = query.iter();
+        let mut end = start;
+        let mut next = wanted.next();
+        for c in text[start..].chars() {
+            if next.is_none() {
+                break;
+            }
+            if !c.to_lowercase().all(|lower| {
+                let same = next == Some(&lower);
+                next = wanted.next();
+                same
+            }) {
+                end = start;
+                break;
+            }
+            end += c.len_utf8();
+        }
+        if next.is_none() && end > start {
+            found.push(start..end);
+            from = end;
+        }
+    }
+    found
+}
+
+/// The look shared by everything that floats over a page.
+pub fn panel() -> gpui::Div {
+    div()
+        .occlude()
+        .p_1()
+        .rounded_lg()
+        .bg(theme::paper())
+        .border_1()
+        .border_color(theme::separator())
+        .shadow_lg()
+        .text_size(px(13.))
+        .text_color(theme::label())
+}
+
+pub fn floating(place: Point<Pixels>, content: AnyElement) -> AnyElement {
+    gpui::deferred(
+        gpui::anchored()
+            .position(place)
+            .snap_to_window_with_margin(px(8.))
+            .child(content),
+    )
+    .with_priority(1)
+    .into_any_element()
+}
+
+impl EntityInputHandler for Editor {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.block().text.as_str();
+        let bytes = from_utf16(text, range.start)..from_utf16(text, range.end);
+        *actual = Some(to_utf16(text, bytes.start)..to_utf16(text, bytes.end));
+        text.get(bytes).map(str::to_owned)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        // An input method sees one block at a time, the one with the caret.
+        let selection = self.document.selection;
+        let head = selection.head;
+        let anchor = if selection.anchor.block == head.block {
+            selection.anchor.at
+        } else {
+            head.at
+        };
+        let text = self.block().text.as_str();
+        Some(UTF16Selection {
+            range: to_utf16(text, anchor.min(head.at))..to_utf16(text, anchor.max(head.at)),
+            reversed: head.at < anchor,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let text = self.block().text.as_str();
+        let marked = self.marked.as_ref()?;
+        Some(to_utf16(text, marked.start)..to_utf16(text, marked.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.marked = None;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goal = None;
+        let text = self.block().text.as_str();
+        let range = range
+            .map(|range| from_utf16(text, range.start)..from_utf16(text, range.end))
+            .or(self.marked.take());
+        match range {
+            Some(range) => self.document.replace(range, new),
+            None => self.document.insert(new),
+        }
+        if self.popup.is_some() {
+            self.narrow(cx);
+        } else {
+            self.open_popup(new);
+        }
+        self.close_link(new, cx);
+        self.touched(cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.document.selection;
+        if selection.start().block != selection.end().block {
+            self.document.erase(Unit::Character, false);
+        }
+        let selection = self.document.selection;
+        let text = self.block().text.as_str();
+        let range = range
+            .map(|range| from_utf16(text, range.start)..from_utf16(text, range.end))
+            .or(self.marked.clone())
+            .unwrap_or(selection.start().at..selection.end().at);
+        let start = range.start;
+        self.document.replace(range, new);
+        self.marked = (!new.is_empty()).then(|| start..start + new.len());
+        if let Some(selected) = selected {
+            let block = self.document.selection.head.block;
+            let anchor = start + from_utf16(new, selected.start);
+            let head = start + from_utf16(new, selected.end);
+            self.document.place(Pos::new(block, anchor), false);
+            self.document.place(Pos::new(block, head), true);
+        }
+        self.touched(cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let block = self.block();
+        let laid = self.laid.borrow();
+        let laid = laid.get(&block.id)?;
+        let origin = laid.point_of(from_utf16(block.text.as_str(), range.start));
+        Some(Bounds::new(origin, size(px(1.), laid.line_height)))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        place: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let block = self.block();
+        let laid = self.laid.borrow();
+        let at = laid.get(&block.id)?.offset_at(place);
+        Some(to_utf16(block.text.as_str(), at))
+    }
+}
+
+macro_rules! actions_on {
+    ($element:expr, $cx:expr, $($action:ident => $act:expr),* $(,)?) => {
+        $element$(.on_action($cx.listener(|editor: &mut Editor, _: &$action, window, cx| {
+            // Keys pressed in a field on the page are not for the page itself.
+            if !editor.focus.is_focused(window) {
+                return cx.propagate();
+            }
+            let act: fn(&mut Editor, &mut Context<Editor>) = $act;
+            act(editor, cx);
+        })))*
+    };
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.embed(window, cx);
+        self.bring_caret_into_view();
+        let focused = self.focus.is_focused(window);
+        let shown = visible(self.document.blocks());
+        let count = self.document.blocks().len();
+        // Blocks that are gone must not catch clicks where they used to be.
+        let live: std::collections::HashSet<BlockId> = self
+            .document
+            .blocks()
+            .iter()
+            .zip(&shown)
+            .filter_map(|(block, shown)| shown.then_some(block.id))
+            .collect();
+        self.laid.borrow_mut().retain(|id, _| live.contains(id));
+        self.rows.borrow_mut().retain(|id, _| live.contains(id));
+        let rows = self.draw(0..count, 0, &shown, focused, cx);
+        let popup = self.draw_popup(cx);
+        let bar = self.draw_bar(focused, cx);
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        let heading = |level| BlockKind::Heading {
+            level,
+            toggle: None,
+        };
+        let page = div()
+            .id("editor")
+            .relative()
+            .key_context("Editor")
+            .track_focus(&self.focus)
+            .w_full()
+            .min_h(px(320.))
+            .flex_1()
+            .pb(px(160.))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|editor, _, _, cx| {
+                    editor.selecting = false;
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(|editor, paths: &ExternalPaths, _, cx| {
+                editor.add_files(paths.paths().to_vec(), cx);
+            }))
+            .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(|editor, _: &AddLink, window, cx| {
+                if editor.focus.is_focused(window) {
+                    editor.open_link(window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|editor, event: &MouseDownEvent, window, cx| {
+                    window.focus(&editor.focus, cx);
+                    let pos = editor.pos_at(event.position);
+                    let selection = editor.document.selection;
+                    let within = selection.start() <= pos && pos <= selection.end();
+                    if selection.is_caret() || !within {
+                        editor.document.place(pos, false);
+                    }
+                    editor.popup = None;
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(move |editor, _: &Heading1, window, cx| {
+                if editor.focus.is_focused(window) {
+                    editor.turn(heading(1), cx);
+                }
+            }))
+            .on_action(cx.listener(move |editor, _: &Heading2, window, cx| {
+                if editor.focus.is_focused(window) {
+                    editor.turn(heading(2), cx);
+                }
+            }))
+            .on_action(cx.listener(move |editor, _: &Heading3, window, cx| {
+                if editor.focus.is_focused(window) {
+                    editor.turn(heading(3), cx);
+                }
+            }));
+        let page = actions_on!(page, cx,
+            Left => |e, cx| e.go(Unit::Character, false, false, cx),
+            Right => |e, cx| e.go(Unit::Character, true, false, cx),
+            SelectLeft => |e, cx| e.go(Unit::Character, false, true, cx),
+            SelectRight => |e, cx| e.go(Unit::Character, true, true, cx),
+            WordLeft => |e, cx| e.go(Unit::Word, false, false, cx),
+            WordRight => |e, cx| e.go(Unit::Word, true, false, cx),
+            SelectWordLeft => |e, cx| e.go(Unit::Word, false, true, cx),
+            SelectWordRight => |e, cx| e.go(Unit::Word, true, true, cx),
+            LineStart => |e, cx| e.go(Unit::Block, false, false, cx),
+            LineEnd => |e, cx| e.go(Unit::Block, true, false, cx),
+            SelectLineStart => |e, cx| e.go(Unit::Block, false, true, cx),
+            SelectLineEnd => |e, cx| e.go(Unit::Block, true, true, cx),
+            Up => |e, cx| e.vertical(false, false, cx),
+            Down => |e, cx| e.vertical(true, false, cx),
+            SelectUp => |e, cx| e.vertical(false, true, cx),
+            SelectDown => |e, cx| e.vertical(true, true, cx),
+            PageStart => |e, cx| e.page_edge(false, false, cx),
+            PageEnd => |e, cx| e.page_edge(true, false, cx),
+            SelectPageStart => |e, cx| e.page_edge(false, true, cx),
+            SelectPageEnd => |e, cx| e.page_edge(true, true, cx),
+            Backspace => |e, cx| e.erase(Unit::Character, false, cx),
+            Delete => |e, cx| e.erase(Unit::Character, true, cx),
+            DeleteWord => |e, cx| e.erase(Unit::Word, false, cx),
+            DeleteToStart => |e, cx| e.erase(Unit::Block, false, cx),
+        );
+        let page = actions_on!(page, cx,
+            SoftEnter => |e, cx| { e.document.insert_plain("\n"); e.touched(cx) },
+            Tab => |e, cx| e.tab(true, cx),
+            BackTab => |e, cx| e.tab(false, cx),
+            Escape => |e, cx| e.escape(cx),
+            SelectAll => |e, cx| { e.document.select_all(); cx.notify() },
+            Copy => |e, cx| e.copy(cx),
+            Cut => |e, cx| e.cut(cx),
+            Paste => |e, cx| e.paste(false, cx),
+            PastePlain => |e, cx| e.paste(true, cx),
+            Undo => |e, cx| { e.document.undo(); e.touched(cx) },
+            Redo => |e, cx| { e.document.redo(); e.touched(cx) },
+            ToggleDone => |e, cx| e.toggle_done(cx),
+            Bold => |e, cx| e.style(|s| &mut s.bold, cx),
+            Italic => |e, cx| e.style(|s| &mut s.italic, cx),
+            Underline => |e, cx| e.style(|s| &mut s.underline, cx),
+            Strikethrough => |e, cx| e.style(|s| &mut s.strike, cx),
+            InlineCode => |e, cx| e.style(|s| &mut s.code, cx),
+            InlineEquation => |e, cx| e.style(|s| &mut s.math, cx),
+            PlainText => |e, cx| { e.document.turn_into(BlockKind::Paragraph); e.touched(cx) },
+            TodoList => |e, cx| e.turn(BlockKind::Todo { checked: false }, cx),
+            BulletList => |e, cx| e.turn(BlockKind::Bullet, cx),
+            NumberedList => |e, cx| e.turn(BlockKind::Numbered, cx),
+            ToggleList => |e, cx| e.turn(BlockKind::Toggle { open: true }, cx),
+            QuoteBlock => |e, cx| e.turn(BlockKind::Quote, cx),
+            CalloutBlock => |e, cx| e.turn(BlockKind::Callout { icon: "💡".into() }, cx),
+            CodeBlock => |e, cx| e.turn(BlockKind::Code { language: String::new() }, cx),
+            MoveUp => |e, cx| { e.document.move_blocks(false); e.touched(cx) },
+            MoveDown => |e, cx| { e.document.move_blocks(true); e.touched(cx) },
+            Duplicate => |e, cx| { e.document.duplicate(); e.touched(cx) },
+        );
+        let find = self.draw_find(cx);
+        let menus = cx.entity();
+        let page = page
+            .children(rows)
+            .children(popup)
+            .children(bar)
+            .children(find)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let handler = ElementInputHandler::new(bounds, entity);
+                        window.handle_input(&focus, handler, cx);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+        menu_on(
+            "page-menu",
+            page,
+            move |cx| {
+                let editor = menus.read(cx);
+                let menu = Menu::new()
+                    .item("Cut", "scissors", BlockAct::Cut)
+                    .item("Copy", "doc.on.doc", BlockAct::Copy)
+                    .item("Paste", "doc.on.clipboard", BlockAct::Paste)
+                    .separator();
+                let blocks = block_menu(Some(editor.block()));
+                Menu {
+                    entries: menu.entries.into_iter().chain(blocks.entries).collect(),
+                    picks: menu.picks.into_iter().chain(blocks.picks).collect(),
+                }
+            },
+            cx.listener(|editor, act: &BlockAct, _, cx| editor.act(act.clone(), cx)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_rows_pick_what_they_say() {
+        fn titles(entries: &[MenuEntry], out: &mut Vec<Option<String>>) {
+            for entry in entries {
+                match entry {
+                    MenuEntry::Item { title, submenu, .. } => {
+                        out.push(submenu.is_empty().then(|| title.clone()));
+                        titles(submenu, out);
+                    }
+                    _ => out.push(None),
+                }
+            }
+        }
+        let menu = block_menu(Some(&Block::paragraph("two")));
+        let mut rows = Vec::new();
+        titles(&menu.entries, &mut rows);
+        assert_eq!(rows.len(), menu.picks.len());
+        for (row, pick) in rows.iter().zip(&menu.picks) {
+            assert_eq!(row.is_some(), pick.is_some(), "{row:?}");
+        }
+        let picked = |title: &str| {
+            let at = rows.iter().position(|row| row.as_deref() == Some(title));
+            menu.picks[at.unwrap()].clone().unwrap()
+        };
+        assert!(matches!(
+            picked("Heading 1"),
+            BlockAct::Turn(BlockKind::Heading { level: 1, .. })
+        ));
+        assert!(matches!(picked("Duplicate"), BlockAct::Duplicate));
+        assert!(matches!(picked("Move Up"), BlockAct::Up));
+        assert!(matches!(picked("Delete"), BlockAct::Delete));
+    }
+
+    #[test]
+    fn finding_minds_neither_case_nor_accents_width() {
+        assert_eq!(find_in("Écrire, écrire", "éCR"), [0..4, 9..13]);
+        assert_eq!(find_in("aaaa", "aa"), [0..2, 2..4]);
+        assert!(find_in("abc", "").is_empty());
+        assert!(find_in("ab", "abc").is_empty());
+    }
+
+    #[test]
+    fn list_numbers() {
+        assert_eq!([letters(1), letters(26), letters(27)], ["a", "z", "aa"]);
+        assert_eq!([roman(4), roman(9), roman(1994)], ["iv", "ix", "mcmxciv"]);
+    }
+
+    #[test]
+    fn matching_prefers_whole_words() {
+        assert_eq!(matches("Heading 1", "head"), Some(0));
+        assert_eq!(matches("Heading 1", "h1"), Some(1000));
+        assert_eq!(matches("Heading 1", "xyz"), None);
+    }
+}
