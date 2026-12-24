@@ -45,6 +45,21 @@ impl Color {
         }
     }
 
+    /// What people read, where `name` is what files say.
+    pub fn label(self) -> &'static str {
+        match self {
+            Color::Gray => "Grey",
+            Color::Brown => "Brown",
+            Color::Orange => "Orange",
+            Color::Yellow => "Yellow",
+            Color::Green => "Green",
+            Color::Blue => "Blue",
+            Color::Purple => "Purple",
+            Color::Pink => "Pink",
+            Color::Red => "Red",
+        }
+    }
+
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|color| color.name() == name)
     }

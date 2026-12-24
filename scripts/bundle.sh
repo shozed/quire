@@ -29,7 +29,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDevelopmentRegion</key><string>en_GB</string>
+	<key>CFBundleLocalizations</key><array><string>en_GB</string></array>
 	<key>CFBundleExecutable</key><string>Quire</string>
 	<key>CFBundleIconFile</key><string>Quire</string>
 	<key>CFBundleIdentifier</key><string>app.quire.Quire</string>

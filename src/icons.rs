@@ -17,13 +17,28 @@ const ALSO: &[(&str, &str)] = &[
     ("🎓", "study university school"),
     ("💪", "gym fitness sport"),
     ("💰", "finance budget"),
-    ("✈️", "travel trip"),
+    ("✈️", "aeroplane travel trip"),
     ("🧳", "travel trip"),
     ("🏠", "home"),
     ("💼", "work job"),
     ("🎉", "party celebration"),
     ("🍝", "food pasta recipe"),
     ("🛒", "shopping groceries"),
+    // What British English calls them.
+    ("⚽️", "football"),
+    ("🏖", "holiday"),
+    ("🧮", "maths"),
+    ("🗑", "bin rubbish"),
+    ("🔦", "torch"),
+    ("🚚", "lorry"),
+    ("⛽️", "petrol"),
+    ("🚇", "underground tube"),
+    ("🍟", "chips"),
+    ("🍪", "biscuit"),
+    ("🍬", "sweets"),
+    ("🍆", "aubergine"),
+    ("🌽", "sweetcorn"),
+    ("👖", "trousers"),
 ];
 
 const MOST: usize = 100;
@@ -82,6 +97,13 @@ mod tests {
         }
         for text in ["g", "1", "goal", "ab"] {
             assert!(find(text).iter().all(|icon| emojis::get(icon).is_some()), "{text}");
+        }
+    }
+
+    #[test]
+    fn british_words_find_emoji_too() {
+        for (word, icon) in [("aeroplane", "✈️"), ("football", "⚽️"), ("lorry", "🚚")] {
+            assert!(find(word).contains(&find(icon)[0]), "{word}");
         }
     }
 

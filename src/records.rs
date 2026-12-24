@@ -1256,7 +1256,7 @@ impl Records {
             }
             Act::TrashRow(id) => {
                 self.library.update(cx, |library, cx| {
-                    library.attempt("move the page to the trash", cx, |workspace| {
+                    library.attempt("move the page to the bin", cx, |workspace| {
                         workspace.move_to_trash(&id)
                     });
                 });
@@ -1458,7 +1458,7 @@ impl Records {
             Act::ColorChoice(property, name, color)
         });
         Menu::new()
-            .submenu("Color", "paintpalette", colors)
+            .submenu("Colour", "paintpalette", colors)
             .item("Rename…", "pencil", act(Act::RenameChoice))
             .item("Move Up", "arrow.up", act(Act::RaiseChoice))
             .separator()
@@ -1477,7 +1477,7 @@ impl Records {
         let formats = [
             ("Plain", NumberFormat::Plain),
             ("With Commas", NumberFormat::Commas),
-            ("Percent", NumberFormat::Percent),
+            ("Percentage", NumberFormat::Percent),
             ("Euro", NumberFormat::Euro),
             ("Dollar", NumberFormat::Dollar),
             ("Pound", NumberFormat::Pound),
@@ -1647,7 +1647,7 @@ impl Records {
             .item("Duplicate", "plus.square.on.square", Act::CopyRow(id.to_owned()))
             .item("Copy Link", "link", Act::LinkRow(id.to_owned()))
             .separator()
-            .item("Move to Trash", "trash", Act::TrashRow(id.to_owned()))
+            .item("Move to Bin", "trash", Act::TrashRow(id.to_owned()))
     }
 
     fn rule_menu(&self, index: usize, cx: &App) -> Menu<Act> {

@@ -16,7 +16,9 @@ use crate::tex::Drawn;
 use crate::theme;
 
 const MONO: &str = "Menlo";
-const SERIF: &str = "New York";
+/// New York. The system has it for all apps, but under its own name it is only there for those who have
+/// installed it themselves.
+const SERIF: &str = ".AppleSystemUIFontSerif";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Face {

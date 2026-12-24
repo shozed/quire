@@ -22,7 +22,8 @@ use native_gpui::{
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSEvent, NSEventModifierFlags, NSImage, NSMenuToolbarItem, NSSegmentedControl, NSView,
+    NSEvent, NSEventModifierFlags, NSImage, NSMenuToolbarItem, NSSegmentedControl,
+    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSView,
 };
 use objc2_foundation::NSString;
 use quire_core::date::Stamp;
@@ -138,9 +139,9 @@ fn page_menu(node: Option<&Node>, favorite: bool, whole: bool) -> Menu<Act> {
     let database = node.is_some_and(Node::is_database);
     let look = node.map(|node| node.look.clone()).unwrap_or_default();
     let star = if favorite {
-        ("Remove from Favorites", "star.slash")
+        ("Remove from Favourites", "star.slash")
     } else {
-        ("Add to Favorites", "star")
+        ("Add to Favourites", "star")
     };
     let export = Menu::new()
         .item(
@@ -172,16 +173,15 @@ fn page_menu(node: Option<&Node>, favorite: bool, whole: bool) -> Menu<Act> {
         })
         .item(star.0, star.1, Act::Favorite)
         .when(whole, |menu| {
-            menu.item("Change Icon…", "face.smiling", Act::Icon)
-                .when(!database, |menu| {
-                    let small = MenuEntry::item("Small Text").checked(look.small_text);
-                    let wide = MenuEntry::item("Full Width").checked(look.full_width);
-                    menu.separator()
-                        .submenu("Font", "textformat", fonts)
-                        .entry(small, Act::SmallText)
-                        .entry(wide, Act::FullWidth)
-                })
-                .separator()
+            menu.when(!database, |menu| {
+                let small = MenuEntry::item("Small Text").checked(look.small_text);
+                let wide = MenuEntry::item("Full Width").checked(look.full_width);
+                menu.separator()
+                    .submenu("Font", "textformat", fonts)
+                    .entry(small, Act::SmallText)
+                    .entry(wide, Act::FullWidth)
+            })
+            .separator()
         })
         .item("Duplicate", "plus.square.on.square", Act::Duplicate)
         .item("Move To…", "arrow.turn.down.right", Act::Move)
@@ -191,7 +191,7 @@ fn page_menu(node: Option<&Node>, favorite: bool, whole: bool) -> Menu<Act> {
             menu.submenu("Export", "square.and.arrow.up", export)
         })
         .separator()
-        .item("Move to Trash", "trash", Act::Trash)
+        .item("Move to Bin", "trash", Act::Trash)
 }
 
 /// A number that changes when anything in the folder does.
@@ -602,7 +602,7 @@ impl Shell {
                 _ => Icon::Symbol("plus.square.dashed"),
             };
             let title = match place {
-                Place::Trash => "Trash".to_owned(),
+                Place::Trash => "Bin".to_owned(),
                 _ => node.map_or("New Tab", Node::title).to_owned(),
             };
             Face { key: tab.key, icon, title }
@@ -701,7 +701,7 @@ impl Shell {
             Act::NewDatabase => self.create(Some(id.to_owned()), "", true, window, cx),
             Act::Favorite => {
                 let on = !library.read(cx).workspace.is_favorite(id);
-                self.attempt("change the favorites", cx, |workspace| {
+                self.attempt("change the favourites", cx, |workspace| {
                     workspace.set_favorite(id, on)
                 });
             }
@@ -739,7 +739,7 @@ impl Shell {
                     self.page = None;
                     self.tabs.here_mut().place = Place::Nothing;
                 }
-                let done = self.attempt("move the page to the trash", cx, |workspace| {
+                let done = self.attempt("move the page to the bin", cx, |workspace| {
                     workspace.move_to_trash(id)
                 });
                 if inside {
@@ -1133,6 +1133,7 @@ impl Shell {
             // Groups open by hand below, so that pages do not all unfold with them.
             expand_groups: false,
             content_min_thickness: px(460.),
+            collapsed: self.settings.hidden,
             ..SidebarOptions::default()
         };
         emblem::install();
@@ -1235,13 +1236,13 @@ impl Shell {
         let mut items = Vec::new();
         if !favorites.is_empty() {
             items.push(
-                sidebar_group("group:favorites", "Favorites")
+                sidebar_group("group:favorites", "Favourites")
                     .children(favorites.into_iter().map(|node| row(node, FAVORITE))),
             );
         }
         let pages = workspace.children(None).map(|node| tree(workspace, node));
         items.push(sidebar_group(PAGES, "Pages").children(pages.collect::<Vec<_>>()));
-        let trash = sidebar_item(TRASH, "Trash").symbol("trash");
+        let trash = sidebar_item(TRASH, "Bin").symbol("trash");
         items.push(sidebar_group("group:more", "More").child(trash));
         let had_favorites = sidebar.is_expanded("group:favorites");
         sidebar.update(&items);
@@ -1256,6 +1257,15 @@ impl Shell {
         sidebar.set_selected(selected);
     }
 
+    /// The toolbar's menu, for the page that is open.
+    fn menu_here(&self, cx: &App) -> Menu<Act> {
+        let id = self.current().unwrap_or_default();
+        let workspace = self.library.as_ref().map(|library| &library.read(cx).workspace);
+        let node = workspace.and_then(|workspace| workspace.node(&id));
+        let favorite = workspace.is_some_and(|workspace| workspace.is_favorite(&id));
+        page_menu(node, favorite, true)
+    }
+
     fn fill_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shell = cx.entity();
         let run = |act: fn(&mut Shell, &mut Window, &mut Context<Shell>)| {
@@ -1267,14 +1277,7 @@ impl Shell {
         let stepper = shell.clone();
         let menus = shell.clone();
         let picks = shell.clone();
-        let build = move |cx: &App| {
-            let shell = menus.read(cx);
-            let id = shell.current().unwrap_or_default();
-            let workspace = shell.library.as_ref().map(|library| &library.read(cx).workspace);
-            let node = workspace.and_then(|workspace| workspace.node(&id));
-            let favorite = workspace.is_some_and(|workspace| workspace.is_favorite(&id));
-            page_menu(node, favorite, true)
-        };
+        let build = move |cx: &App| menus.read(cx).menu_here(cx);
         let shown = build.clone();
         let has_page = self.current().is_some();
         let tab = self.tabs.here();
@@ -1287,7 +1290,14 @@ impl Shell {
         if onward || !made {
             steps.push(ToolbarSegment::new("chevron.right", "Forward").enabled(onward));
         }
+        // The system's own, which knows its picture, its place and what to do. Only its name counts.
+        let (toggle, edge) = unsafe {
+            (NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier)
+        };
         let items = [
+            ToolbarItem::flexible_space(),
+            ToolbarItem::symbol(toggle.to_string(), "sidebar.leading", "Sidebar"),
+            ToolbarItem::separator(edge.to_string(), 0),
             ToolbarItem::group(STEPS, "Back and Forward", steps, 0)
             .selection(ToolbarSelection::Momentary)
             .on_select(move |index, window, cx| {
@@ -1310,7 +1320,8 @@ impl Shell {
                 .on_click(run(|shell, window, cx| {
                     shell.create(None, "", false, window, cx);
                 })),
-            ToolbarItem::menu("page", "ellipsis", "Page Options", [])
+            // Never without rows, as AppKit then keeps the first that it gets for a title.
+            ToolbarItem::menu("page", "ellipsis", "Page Options", self.menu_here(cx).entries)
                 .tool_tip("Page options")
                 .enabled(has_page)
                 .entries_on_open(move |_, cx| shown(cx).entries)
@@ -1421,10 +1432,10 @@ impl Shell {
                                 div()
                                     .text_size(px(34.))
                                     .font_weight(FontWeight::BOLD)
-                                    .child("Trash"),
+                                    .child("Bin"),
                             )
                             .when(!empty, |head| {
-                                head.child(native_button("empty", "Empty Trash…").on_click(
+                                head.child(native_button("empty", "Empty Bin…").on_click(
                                     cx.listener(|shell, _, window, cx| {
                                         let all = shell.library.as_ref().map(|library| {
                                             let trash = library.read(cx).workspace.trash();
@@ -1581,7 +1592,7 @@ impl Shell {
                 .node(id)
                 .map_or("Quire", Node::title)
                 .to_owned(),
-            (Place::Trash, _) => "Trash".into(),
+            (Place::Trash, _) => "Bin".into(),
             _ => "Quire".into(),
         }
     }
@@ -1661,6 +1672,11 @@ impl Render for Shell {
                 }
                 Some(_) => {}
             }
+        }
+        let hidden = self.sidebar.as_ref().is_some_and(NativeSidebar::is_collapsed);
+        if self.sidebar.is_some() && self.settings.hidden != hidden {
+            self.settings.hidden = hidden;
+            self.settings.save();
         }
         let stale = std::mem::take(&mut self.stale);
         if let Some(library) = self.library.clone() {
@@ -1767,7 +1783,7 @@ impl Render for Shell {
         );
         let text_under = match (&self.tabs.here().place, &self.page) {
             (Place::Page(_), Some(page)) => page.read(cx).is_text_under(cx),
-            // The Trash has but a little room above its title.
+            // The Bin has but a little room above its title.
             _ => self.trash_scroll.offset().y <= px(-16.),
         };
         let bar = self.library.is_some().then(|| {

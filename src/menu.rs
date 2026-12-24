@@ -88,20 +88,13 @@ impl<T> Menu<T> {
     }
 }
 
-pub fn title_case(name: &str) -> String {
-    let mut letters = name.chars();
-    letters.next().map_or(String::new(), |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
-}
-
 /// Every colour, and none.
 pub fn colors<T>(current: Option<Color>, pick: impl Fn(Option<Color>) -> T) -> Menu<T> {
     let none = MenuEntry::item("Default").checked(current.is_none());
     Menu::new()
         .entry(none, pick(None))
         .each(Color::ALL, |menu, color| {
-            let entry = MenuEntry::item(title_case(color.name()))
+            let entry = MenuEntry::item(color.label())
                 .dot(theme::dot(color))
                 .checked(current == Some(color));
             menu.entry(entry, pick(Some(color)))

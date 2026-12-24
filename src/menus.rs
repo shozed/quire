@@ -1,8 +1,15 @@
 //! The menu bar.
 
 use native_gpui::{MenuCommand as Command, MenuSection, TextCommand, add_menu, extend_menu, set_menu};
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
+use objc2_foundation::NSString;
 
 use crate::keys::*;
+
+/// Rows that NativeGPUI brings with American spelling.
+const SPELLINGS: [(&str, &str); 2] =
+    [("Customize Toolbar…", "Customise Toolbar…"), ("Minimize", "Minimise")];
 
 pub fn install() {
     set_menu(
@@ -88,7 +95,7 @@ pub fn install() {
             Command::new("Back", Back).key("cmd-["),
             Command::new("Forward", Forward).key("cmd-]"),
             Command::separator(),
-            Command::new("Add to or Remove from Favorites", ToggleFavorite),
+            Command::new("Add to or Remove from Favourites", ToggleFavorite),
             Command::new("Change Icon…", EditIcon),
             Command::submenu(
                 "Font",
@@ -105,7 +112,7 @@ pub fn install() {
             Command::new("Move To…", MovePage).key("cmd-shift-p"),
             Command::new("Copy Link", CopyPageLink).key("cmd-shift-l"),
             Command::separator(),
-            Command::new("Move to Trash", MoveToTrash),
+            Command::new("Move to Bin", MoveToTrash),
         ],
     );
     extend_menu(
@@ -115,7 +122,24 @@ pub fn install() {
             Command::new("Show Next Tab", NextTab).key("ctrl-tab"),
             Command::new("Show Previous Tab", PreviousTab).key("ctrl-shift-tab"),
             Command::separator(),
-            Command::new("Show Trash", ShowTrash),
+            Command::new("Show Bin", ShowTrash),
         ],
     );
+    respell();
+}
+
+fn respell() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else {
+        return;
+    };
+    for menu in bar.itemArray().iter().filter_map(|item| item.submenu()) {
+        for (american, british) in SPELLINGS {
+            if let Some(row) = menu.itemWithTitle(&NSString::from_str(american)) {
+                row.setTitle(&NSString::from_str(british));
+            }
+        }
+    }
 }

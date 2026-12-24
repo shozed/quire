@@ -66,7 +66,7 @@ impl NumberFormat {
         match self {
             Self::Plain => "Number",
             Self::Commas => "Number with Commas",
-            Self::Percent => "Percent",
+            Self::Percent => "Percentage",
             Self::Euro => "Euro",
             Self::Dollar => "US Dollar",
             Self::Pound => "Pound",
@@ -541,7 +541,7 @@ impl Calculation {
             Self::Empty => "Empty",
             Self::Filled => "Filled",
             Self::Unique => "Unique",
-            Self::PercentFilled => "Percent Filled",
+            Self::PercentFilled => "Percentage Filled",
             Self::Sum => "Sum",
             Self::Average => "Average",
             Self::Median => "Median",

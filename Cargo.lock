@@ -3737,7 +3737,7 @@ dependencies = [
 
 [[package]]
 name = "quire"
-version = "2027.1.5"
+version = "2027.1.6"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -3760,7 +3760,7 @@ dependencies = [
 
 [[package]]
 name = "quire-core"
-version = "2027.1.5"
+version = "2027.1.6"
 dependencies = [
  "chrono",
  "serde",

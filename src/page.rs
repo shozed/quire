@@ -21,7 +21,7 @@ use crate::field::{Field, FieldEvent};
 use crate::icons;
 use crate::library::{Library, Reloaded};
 use crate::line::{Face, Look};
-use crate::menu::{Menu, menu_on, title_case};
+use crate::menu::{Menu, menu_on};
 use crate::records::{Records, RecordsEvent};
 use crate::theme;
 
@@ -480,7 +480,7 @@ impl PageView {
                     .item("Choose Picture…", "photo", Cover::Choose)
                     .separator()
                     .each(Color::ALL, |menu, color| {
-                        let entry = MenuEntry::item(title_case(color.name())).dot(theme::dot(color));
+                        let entry = MenuEntry::item(color.label()).dot(theme::dot(color));
                         menu.entry(entry, Cover::Color(color))
                     })
                     .when(current.is_some(), |menu| {

@@ -15,6 +15,8 @@ pub struct Settings {
     pub tab: usize,
     /// Pages unfolded in the sidebar.
     pub expanded: Vec<String>,
+    /// Whether the sidebar has been hidden.
+    pub hidden: bool,
     /// Set for a folder given on the command line, which is not to be remembered.
     pub fleeting: bool,
 }
@@ -58,6 +60,7 @@ impl Settings {
             tabs: list("tabs"),
             tab: json["tab"].as_u64().unwrap_or_default() as usize,
             expanded: list("expanded"),
+            hidden: json["hidden"].as_bool().unwrap_or_default(),
             fleeting: false,
         }
     }
@@ -76,6 +79,7 @@ impl Settings {
             "tabs": self.tabs,
             "tab": self.tab,
             "expanded": self.expanded,
+            "hidden": self.hidden,
         });
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder).ok();

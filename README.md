@@ -32,7 +32,7 @@ You choose the folder on first launch, and can change it with File > Choose Fold
 | `Name.base` | A database: its properties and views |
 | `Name/*.md` | The rows of that database, each a page |
 | `Attachments/` | Pictures and files |
-| `.quire/` | The order of pages, favorites and the trash |
+| `.quire/` | The order of pages, favourites and the bin |
 
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
@@ -75,7 +75,7 @@ The folder is also an Obsidian vault, and a vault can be opened in Quire. Both c
 - Databases are [Bases](https://help.obsidian.md/bases): columns, filters, sorting, groups, totals,
   formulas and rollups work in both, and changes made in either show in the other. Boards need an
   Obsidian that has the Kanban view; checked against 1.16.2.
-- What Obsidian has no place for is kept under `quire:` in the `.base` file: colors of options,
+- What Obsidian has no place for is kept under `quire:` in the `.base` file: colours of options,
   the calendar and timeline (tables in Obsidian), the order of rows set by hand, the default view
   (Obsidian opens the first).
 

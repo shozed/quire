@@ -26,7 +26,7 @@ use crate::field::{Field, FieldEvent, from_utf16, to_utf16};
 use crate::keys::*;
 use crate::library::Library;
 use crate::line::{Face, Laid, Look, Math, text_line};
-use crate::menu::{Menu, colors, menu_on, plain_menu_on, title_case};
+use crate::menu::{Menu, colors, menu_on, plain_menu_on};
 use crate::records::{Records, RecordsEvent};
 use crate::tex::{self, Problem, Shown, Tones};
 use crate::theme;
@@ -2810,10 +2810,10 @@ fn color_choices(query: &str) -> Vec<Choice> {
     let mut out = Vec::new();
     for color in Color::ALL {
         for background in [false, true] {
-            let name = title_case(color.name());
+            let name = color.label();
             out.push(Choice {
                 symbol: if background { "highlighter" } else { "paintpalette" }.into(),
-                title: if background { format!("{name} Background") } else { name }.into(),
+                title: if background { format!("{name} Background") } else { name.to_owned() }.into(),
                 detail: SharedString::default(),
                 pick: Pick::Color(Some(color), background),
             });
@@ -2841,7 +2841,7 @@ enum BlockAct {
 /// Text and background colours; the flag says which.
 fn color_menu() -> Menu<(Option<Color>, bool)> {
     Menu::new()
-        .submenu("Text Color", "paintpalette", colors(None, |color| (color, false)))
+        .submenu("Text Colour", "paintpalette", colors(None, |color| (color, false)))
         .submenu("Background", "highlighter", colors(None, |color| (color, true)))
 }
 

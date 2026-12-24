@@ -350,7 +350,7 @@ impl Library {
                             library.calendars.sent.remove(&key);
                             library.save_calendars();
                             library.trouble = Some(
-                                "A calendar made by Quire is no longer in Apple Calendar, so its view is not shown there anymore.".into(),
+                                "A calendar made by Quire is no longer in Apple Calendar, so its view is not shown there any more.".into(),
                             );
                             cx.notify();
                         }
