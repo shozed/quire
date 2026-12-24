@@ -29,6 +29,7 @@ objc2-foundation = "0.3.2"
 objc2-event-kit = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"
+objc2-quartz-core = "0.3.2"
 # The version GPUI has, for handing it pictures.
 image = { version = "0.25", default-features = false }
 

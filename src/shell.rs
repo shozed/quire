@@ -16,7 +16,7 @@ use native_gpui::sidebar::{
 use native_gpui::tokens::SystemColor;
 use native_gpui::{
     MenuEntry, ToolbarItem, ToolbarSegment, ToolbarSelection, ToolbarStyle,
-    chrome_host, native_button, native_root, scroll_edge_effect, set_toolbar,
+    chrome_host, native_button, native_root, set_toolbar,
     toolbar_item_view,
 };
 use objc2::MainThreadMarker;
@@ -30,6 +30,7 @@ use quire_core::store::{Node, Typeface, Workspace};
 
 use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
+use crate::emblem;
 use crate::field::{Field, FieldEvent};
 use crate::keys::*;
 use crate::library::Library;
@@ -1134,6 +1135,7 @@ impl Shell {
             content_min_thickness: px(460.),
             ..SidebarOptions::default()
         };
+        emblem::install();
         let sidebar = NativeSidebar::install(window, cx, options);
         sidebar.on_select(cx.listener(|shell, id: &Option<SharedString>, window, cx| {
             let place = match id.as_deref() {
@@ -1210,12 +1212,10 @@ impl Shell {
                 "doc.text"
             };
             let id = format!("{prefix}{}", node.row.id);
+            let item = sidebar_item(id, node.title().to_owned());
             match &node.look.icon {
-                // The sidebar draws only symbols, so an emoji goes with the title in its place.
-                Some(icon) if !icon.contains('/') => {
-                    sidebar_item(id, format!("{icon}  {}", node.title()))
-                }
-                _ => sidebar_item(id, node.title().to_owned()).symbol(symbol),
+                Some(icon) if !icon.contains('/') => item.symbol(emblem::name(icon)),
+                _ => item.symbol(symbol),
             }
         }
         fn tree(workspace: &Workspace, node: &Node) -> SidebarItem {
@@ -1685,10 +1685,6 @@ impl Render for Shell {
             }
             _ => div().into_any_element(),
         };
-        let scrolled = self
-            .page
-            .as_ref()
-            .map_or(px(0.), |page| -page.read(cx).scroll.offset().y);
         let palette = self.draw_palette(cx);
         let trouble = self.draw_trouble(cx);
         let hint = self.draw_hint(left, top, cx);
@@ -1769,14 +1765,6 @@ impl Render for Shell {
             ExportMarkdown => Act::Markdown,
             ExportHtml => Act::Html,
         );
-        // What fades text under the toolbar would hide the top of a cover.
-        let covered = self.page.as_ref().is_some_and(|page| page.read(cx).covers_top(cx));
-        let band = (self.library.is_some() && !covered).then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .child(scroll_edge_effect("band").scrolled(scrolled.max(px(0.))))
-        });
         let text_under = match (&self.tabs.here().place, &self.page) {
             (Place::Page(_), Some(page)) => page.read(cx).is_text_under(cx),
             // The Trash has but a little room above its title.
@@ -1801,7 +1789,6 @@ impl Render for Shell {
                     .left(left)
                     .overflow_hidden()
                     .child(content)
-                    .children(band)
                     .children(bar)
                     .children(palette)
                     .children(hint)

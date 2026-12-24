@@ -570,11 +570,6 @@ impl PageView {
         node.is_some_and(|node| node.look.cover.is_some())
     }
 
-    /// Whether the cover still reaches behind the toolbar.
-    pub fn covers_top(&self, cx: &gpui::App) -> bool {
-        self.has_cover(cx) && !self.is_text_under(cx)
-    }
-
     /// Whether the page has gone under the toolbar as far as the end of its cover or, if it has none,
     /// of its icon.
     pub fn is_text_under(&self, cx: &gpui::App) -> bool {

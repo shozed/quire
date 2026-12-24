@@ -3,6 +3,7 @@
 mod bounce;
 mod calendar;
 mod editor;
+mod emblem;
 mod field;
 mod icons;
 mod keys;
