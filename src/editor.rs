@@ -2287,7 +2287,7 @@ impl Editor {
             Some(Side::After) => Some(line.top_0().bottom_0().right(px(-6.)).w(px(3.))),
             None => None,
         };
-        let height = self.look(block, cx).line_height;
+        let beside = self.first_line(index, focused, cx);
         div()
             .id(("block", id.0))
             .group(group.clone())
@@ -2318,7 +2318,7 @@ impl Editor {
                     .when_some(block.background.filter(|_| !boxed), |row, color| {
                         row.rounded_md().px_1().bg(theme::wash(color))
                     })
-                    .child(self.handle(id, group, height, cx))
+                    .child(self.handle(id, group, beside, cx))
                     .children(self.marker(index, cx))
                     .child(div().flex_1().min_w_0().child(self.body(index, focused, cx))),
             )
@@ -2336,12 +2336,39 @@ impl Editor {
             .into_any_element()
     }
 
+    /// Where the first line of a block is, for the handle to be beside it: how far down it starts, and
+    /// how high it is. Without one, the handle belongs in the middle of the block.
+    fn first_line(&self, index: usize, focused: bool, cx: &App) -> Option<(f32, Pixels)> {
+        let block = &self.document.blocks()[index];
+        let height = self.look(block, cx).line_height;
+        Some(match &block.kind {
+            BlockKind::Divider | BlockKind::File { .. } | BlockKind::Page { .. } => return None,
+            // The title over the records.
+            BlockKind::Database { .. } if self.embeds.contains_key(&block.id) => (7., px(24.)),
+            BlockKind::Database { .. } => return None,
+            BlockKind::Equation => {
+                let selection = self.document.selection;
+                let (start, end) = (selection.start().block, selection.end().block);
+                if !focused || self.cell.is_some() || start != index || end != index {
+                    return None;
+                }
+                (21., height)
+            }
+            BlockKind::Callout { .. } => (16., height),
+            // The line with the language.
+            BlockKind::Code { .. } => (8., px(18.)),
+            BlockKind::Bookmark { .. } => (13., height),
+            BlockKind::Table(_) => (7., px(21.)),
+            _ => (0., height),
+        })
+    }
+
     /// The grip that shows beside a block under the pointer: drag to move it, click for its menu.
     fn handle(
         &self,
         id: BlockId,
         group: SharedString,
-        height: Pixels,
+        beside: Option<(f32, Pixels)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text = self
@@ -2368,8 +2395,10 @@ impl Editor {
         div()
             .absolute()
             .left(-GRIP)
-            .top(px(2.))
-            .h(height)
+            .map(|handle| match beside {
+                Some((down, height)) => handle.top(px(2. + down)).h(height),
+                None => handle.top_0().bottom_0(),
+            })
             .flex()
             .items_center()
             .invisible()
