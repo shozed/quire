@@ -1,7 +1,10 @@
-//! The bar that shows behind the toolbar while the pointer is there, so that there is something to
-//! see where the window is taken hold of. Otherwise the page runs on to the top of the window.
+//! The bar behind the toolbar. It shows once the text of a page goes under it, so that the toolbar can
+//! be read, and while the pointer is there, so that there is something to see where the window is
+//! taken hold of. Otherwise the page runs on to the top of the window.
 //!
 //! An AppKit view, as it has to blur what GPUI draws, and as the toolbar takes the pointer's events.
+
+use std::cell::Cell;
 
 use gpui::{IntoElement, Styled, canvas};
 use native_gpui::{Layer, NativeHost};
@@ -23,14 +26,17 @@ const FADE: f64 = 0.18;
 /// How far it blurs, in points: little enough to tell what goes under it, as in Music.
 const RADIUS: f64 = 4.;
 
-/// Lies over what it is to blur, as large as the toolbar.
-pub fn top_bar() -> impl IntoElement {
+/// Lies over what it is to blur, as large as the toolbar. With `text_under`, it shows also while the
+/// pointer is elsewhere.
+pub fn top_bar(text_under: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        |bounds, _, window, cx| {
+        move |bounds, _, window, cx| {
             let mask = window.content_mask().bounds;
             let host = NativeHost::get(window, cx);
-            host.place(KEY, Layer::Above, bounds, mask, |mtm, _| TopBar::new(mtm));
+            let bar = host.place(KEY, Layer::Above, bounds, mask, |mtm, _| TopBar::new(mtm));
+            bar.ivars().text_under.set(text_under);
+            bar.show();
         },
     )
     .size_full()
@@ -38,6 +44,9 @@ pub fn top_bar() -> impl IntoElement {
 
 struct Ivars {
     blur: Retained<Blur>,
+    hovered: Cell<bool>,
+    text_under: Cell<bool>,
+    shown: Cell<bool>,
 }
 
 define_class!(
@@ -61,12 +70,14 @@ define_class!(
 
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _: &NSEvent) {
-            self.fade_to(1.);
+            self.ivars().hovered.set(true);
+            self.show();
         }
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _: &NSEvent) {
-            self.fade_to(0.);
+            self.ivars().hovered.set(false);
+            self.show();
         }
     }
 );
@@ -126,7 +137,12 @@ impl TopBar {
         blur.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        let this = Self::alloc(mtm).set_ivars(Ivars { blur });
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            blur,
+            hovered: Cell::new(false),
+            text_under: Cell::new(false),
+            shown: Cell::new(false),
+        });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         this.ivars().blur.setFrame(this.bounds());
         this.addSubview(&this.ivars().blur);
@@ -147,10 +163,16 @@ impl TopBar {
         this
     }
 
-    fn fade_to(&self, alpha: f64) {
+    /// Has it come or go, if it is to.
+    fn show(&self) {
+        let own = self.ivars();
+        let shown = own.hovered.get() || own.text_under.get();
+        if own.shown.replace(shown) == shown {
+            return;
+        }
         NSAnimationContext::beginGrouping();
         NSAnimationContext::currentContext().setDuration(FADE);
-        self.ivars().blur.animator().setAlphaValue(alpha);
+        own.blur.animator().setAlphaValue(if shown { 1. } else { 0. });
         NSAnimationContext::endGrouping();
     }
 }

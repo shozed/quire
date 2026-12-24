@@ -1,5 +1,6 @@
 //! Quire: pages and databases in a folder of your own.
 
+mod bounce;
 mod calendar;
 mod editor;
 mod field;

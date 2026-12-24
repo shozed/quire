@@ -1,18 +1,21 @@
 //! One page: its cover, icon, title and properties, and below them its text or its records.
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, CursorStyle, Entity, EventEmitter, Focusable, FontWeight, MouseButton,
-    ObjectFit, Pixels, Render, ScrollHandle, SharedString, Task, Window, div, img, prelude::*, px,
-    relative,
+    ObjectFit, Pixels, Render, ScrollHandle, SharedString, Task, Window, canvas, div, img, prelude::*,
+    px, relative,
 };
 use native_gpui::tokens::SystemColor;
 use native_gpui::{MenuEntry, native_scroll_bars};
 use quire_core::Color;
 use quire_core::store::Typeface;
 
+use crate::bounce::Bounce;
 use crate::editor::{Editor, EditorEvent, panel};
 use crate::field::{Field, FieldEvent};
 use crate::icons;
@@ -45,8 +48,12 @@ pub struct PageView {
     /// The properties of a page that is in a database.
     properties: Option<Entity<Records>>,
     pub scroll: ScrollHandle,
+    bounce: Bounce,
     /// Room for the toolbar, which the page scrolls under.
     pub top: Pixels,
+    /// Where the icon ends, or what else is above the title, from the top of the page. Known once it
+    /// has been drawn.
+    head_end: Rc<Cell<Option<Pixels>>>,
     icons: Option<(Entity<Field>, gpui::Subscription)>,
     /// Ids, icons and titles of the pages that link here.
     backlinks: Vec<(String, Option<String>, SharedString)>,
@@ -164,7 +171,9 @@ impl PageView {
             records,
             properties,
             scroll,
+            bounce: Bounce::default(),
             top: px(52.),
+            head_end: Rc::default(),
             icons: None,
             backlinks: Vec::new(),
             rename: None,
@@ -556,16 +565,44 @@ pub fn below(content: AnyElement) -> AnyElement {
 }
 
 impl PageView {
+    fn has_cover(&self, cx: &gpui::App) -> bool {
+        let node = self.library.read(cx).workspace.node(&self.id);
+        node.is_some_and(|node| node.look.cover.is_some())
+    }
+
     /// Whether the cover still reaches behind the toolbar.
     pub fn covers_top(&self, cx: &gpui::App) -> bool {
-        let node = self.library.read(cx).workspace.node(&self.id);
-        let covered = node.is_some_and(|node| node.look.cover.is_some());
-        covered && -self.scroll.offset().y < COVER - self.top
+        self.has_cover(cx) && !self.is_text_under(cx)
+    }
+
+    /// Whether the page has gone under the toolbar as far as the end of its cover or, if it has none,
+    /// of its icon.
+    pub fn is_text_under(&self, cx: &gpui::App) -> bool {
+        let end = if self.has_cover(cx) { Some(COVER) } else { self.head_end.get() };
+        end.is_some_and(|end| end + self.scroll.offset().y <= self.top)
+    }
+
+    /// Lies over what is above the title, to find out where it ends.
+    fn measure_head(&self, moved: Pixels) -> impl IntoElement + use<> {
+        let (head_end, scroll) = (self.head_end.clone(), self.scroll.clone());
+        canvas(
+            move |bounds, window, _| {
+                let end = bounds.bottom() - scroll.bounds().top() - scroll.offset().y - moved;
+                let end = end.round();
+                if head_end.replace(Some(end)) != Some(end) {
+                    // The toolbar's bar has been drawn already, without knowing.
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 }
 
 impl Render for PageView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (look, root) = {
             let workspace = &self.library.read(cx).workspace;
             let look = workspace
@@ -582,8 +619,14 @@ impl Render for PageView {
         self.title.update(cx, |field, _| field.set_look(title));
 
         let wide = look.full_width || self.records.is_some();
+        let stretch = self.bounce.stretch(self.scroll.bounds().size.height, window);
+        // Pulled down, a cover grows, as there would be a gap above it.
+        let (taller, moved) = match look.cover {
+            Some(_) => (stretch.max(px(0.)), stretch.min(px(0.))),
+            None => (px(0.), stretch),
+        };
         let cover = look.cover.as_deref().map(|cover| {
-            let band = div().flex_none().w_full().h(COVER).overflow_hidden();
+            let band = div().flex_none().w_full().h(COVER + taller).overflow_hidden();
             let band = match cover.strip_prefix("color:").and_then(Color::parse) {
                 Some(color) => band.bg(gpui::linear_gradient(
                     120.,
@@ -630,9 +673,16 @@ impl Render for PageView {
                 let button = quiet("Add Cover", "photo").into_any_element();
                 row.child(self.cover_menu("add-cover", button, cx))
             });
+        let measure = self.measure_head(moved);
+        let (on_icon, on_row) = match look.icon {
+            Some(_) => (Some(measure), None),
+            None => (None, Some(measure)),
+        };
         let shown = look.icon.as_deref().map(|own| {
             div()
                 .id("page-icon")
+                .relative()
+                .children(on_icon)
                 .w(px(64.))
                 .when(has_cover, |icon| icon.mt(px(-52.)))
                 .cursor(CursorStyle::PointingHand)
@@ -663,6 +713,7 @@ impl Render for PageView {
             .child(
                 div()
                     .relative()
+                    .children(on_row)
                     .children(shown)
                     .child(extras)
                     .children(icons),
@@ -719,6 +770,8 @@ impl Render for PageView {
         });
         let side = px(if self.records.is_some() { 32. } else { 72. });
         let column = div()
+            .relative()
+            .top(moved)
             .w_full()
             .when(!wide, |column| column.max_w(px(860.)))
             .mx_auto()
@@ -746,7 +799,12 @@ impl Render for PageView {
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll)
                     .when(!has_cover, |page| page.pt(self.top))
-                    .children(cover)
+                    .on_scroll_wheel(cx.listener(|page, event, _, cx| {
+                        if page.bounce.wheel(event, &page.scroll) {
+                            cx.notify();
+                        }
+                    }))
+                    .children(cover.map(|cover| div().relative().top(moved).flex_none().child(cover)))
                     .child(column),
             )
             .child(

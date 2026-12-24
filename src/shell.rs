@@ -28,6 +28,7 @@ use objc2_foundation::NSString;
 use quire_core::date::Stamp;
 use quire_core::store::{Node, Typeface, Workspace};
 
+use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
 use crate::field::{Field, FieldEvent};
 use crate::keys::*;
@@ -110,6 +111,8 @@ pub struct Shell {
     /// Ids of the favourites, where the sidebar's menus can see them.
     favorites: Rc<RefCell<Vec<String>>>,
     page: Option<Entity<PageView>>,
+    trash_scroll: ScrollHandle,
+    trash_bounce: Bounce,
     tabs: Tabs,
     tab_bar: Option<Retained<TabBar>>,
     hint: Option<Hint>,
@@ -228,6 +231,8 @@ impl Shell {
             sidebar: None,
             favorites: Rc::default(),
             page: None,
+            trash_scroll: ScrollHandle::new(),
+            trash_bounce: Bounce::default(),
             tabs: Tabs::new([], 0),
             tab_bar: None,
             hint: None,
@@ -1322,7 +1327,9 @@ impl Shell {
 
     // ------------------------------------------------------------ the rest of the window
 
-    fn draw_trash(&self, top: Pixels, cx: &Context<Self>) -> AnyElement {
+    fn draw_trash(&mut self, top: Pixels, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let height = self.trash_scroll.bounds().size.height;
+        let stretch = self.trash_bounce.stretch(height, window);
         let Some(library) = &self.library else {
             return div().into_any_element();
         };
@@ -1387,9 +1394,17 @@ impl Shell {
             .id("trash")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.trash_scroll)
+            .on_scroll_wheel(cx.listener(|shell, event, _, cx| {
+                if shell.trash_bounce.wheel(event, &shell.trash_scroll) {
+                    cx.notify();
+                }
+            }))
             .pt(top)
             .child(
                 div()
+                    .relative()
+                    .top(stretch)
                     .max_w(px(860.))
                     .mx_auto()
                     .px(px(72.))
@@ -1663,7 +1678,7 @@ impl Render for Shell {
         }
         let content = match (&self.library, &self.tabs.here().place, &self.page) {
             (None, _, _) => self.draw_welcome(cx),
-            (_, Place::Trash, _) => self.draw_trash(top, cx),
+            (_, Place::Trash, _) => self.draw_trash(top, window, cx),
             (_, Place::Page(_), Some(page)) => {
                 page.update(cx, |page, _| page.top = top);
                 page.clone().into_any_element()
@@ -1762,6 +1777,11 @@ impl Render for Shell {
                 .inset_0()
                 .child(scroll_edge_effect("band").scrolled(scrolled.max(px(0.))))
         });
+        let text_under = match (&self.tabs.here().place, &self.page) {
+            (Place::Page(_), Some(page)) => page.read(cx).is_text_under(cx),
+            // The Trash has but a little room above its title.
+            _ => self.trash_scroll.offset().y <= px(-16.),
+        };
         let bar = self.library.is_some().then(|| {
             div()
                 .absolute()
@@ -1769,7 +1789,7 @@ impl Render for Shell {
                 .left_0()
                 .right_0()
                 .h(top)
-                .child(top_bar())
+                .child(top_bar(text_under))
         });
         native_root(
             root.child(
