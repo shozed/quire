@@ -1445,7 +1445,19 @@ impl Workspace {
     }
 
     pub fn add_database(&mut self, parent: Option<&str>, title: &str) -> io::Result<String> {
+        self.may_hold_database(parent)?;
         self.add(parent, title, Some(Database::default()), String::new())
+    }
+
+    /// What is in a database are its rows, and a database is none.
+    fn may_hold_database(&self, parent: Option<&str>) -> io::Result<()> {
+        if parent.is_some_and(|parent| self.database(parent).is_some()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a database cannot go inside another",
+            ));
+        }
+        Ok(())
     }
 
     /// Copies a page and all in it, to just below it.
@@ -1597,6 +1609,9 @@ impl Workspace {
         let old = node.parent.clone();
         let mut index = index;
         if old.as_deref() != parent {
+            if node.is_database() {
+                self.may_hold_database(parent)?;
+            }
             let folder = self.folder_of(parent)?;
             let stem = self.free_stem(&folder, node.title(), None);
             let (moved, mut names) = self.whereabouts(id);
@@ -2159,6 +2174,30 @@ mod tests {
         assert_eq!(node.parent.as_deref(), Some(plans.as_str()));
         assert_eq!(again.blocks(&trip)[0].text.as_str(), "Pack");
         assert_eq!(titles(again.ancestors(&trip).into_iter()), ["Plans"]);
+    }
+
+    #[test]
+    fn databases_go_into_pages_but_not_into_databases() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let page = workspace.add_page(None, "Page").unwrap();
+        let one = workspace.add_database(None, "One").unwrap();
+        let two = workspace.add_database(None, "Two").unwrap();
+        assert!(workspace.move_to(&two, Some(&one), 0).is_err());
+        assert!(workspace.add_database(Some(&one), "Three").is_err());
+        assert_eq!(folder.files(), ["One.base", "Page.md", "Two.base"]);
+        workspace.move_to(&two, Some(&page), 0).unwrap();
+        assert_eq!(folder.files(), ["One.base", "Page.md", "Page/Two.base"]);
+        // One that is in there already, from elsewhere, comes out again.
+        drop(workspace);
+        fs::create_dir_all(folder.0.join("One")).unwrap();
+        fs::rename(folder.0.join("Page/Two.base"), folder.0.join("One/Two.base")).unwrap();
+        let mut workspace = folder.open();
+        let two = workspace.nodes().find(|node| node.title() == "Two").unwrap().row.id.clone();
+        let one = workspace.node(&two).unwrap().parent.clone().unwrap();
+        assert_eq!(workspace.node(&one).unwrap().title(), "One");
+        workspace.move_to(&two, None, 0).unwrap();
+        assert_eq!(folder.files(), ["One.base", "Page.md", "Two.base"]);
     }
 
     #[test]

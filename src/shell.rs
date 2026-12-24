@@ -37,6 +37,7 @@ use crate::keys::*;
 use crate::library::Library;
 use crate::line::Look;
 use crate::menu::Menu;
+use crate::nesting::{self, Nested, Row};
 use crate::page::{PageEvent, PageView, small_icon};
 use crate::settings::Settings;
 use crate::tab_bar::{Face, Icon, Shown, TabBar, TabEvent};
@@ -112,6 +113,8 @@ pub struct Shell {
     sidebar: Option<NativeSidebar>,
     /// Ids of the favourites, where the sidebar's menus can see them.
     favorites: Rc<RefCell<Vec<String>>>,
+    /// And those of databases.
+    databases: Rc<RefCell<Vec<String>>>,
     page: Option<Entity<PageView>>,
     trash_scroll: ScrollHandle,
     trash_bounce: Bounce,
@@ -135,8 +138,7 @@ impl Focusable for Shell {
 }
 
 /// `whole` for the toolbar's menu, which has what is about the page itself too.
-fn page_menu(node: Option<&Node>, favorite: bool, whole: bool) -> Menu<Act> {
-    let database = node.is_some_and(Node::is_database);
+fn page_menu(node: Option<&Node>, database: bool, favorite: bool, whole: bool) -> Menu<Act> {
     let look = node.map(|node| node.look.clone()).unwrap_or_default();
     let star = if favorite {
         ("Remove from Favourites", "star.slash")
@@ -166,9 +168,11 @@ fn page_menu(node: Option<&Node>, favorite: bool, whole: bool) -> Menu<Act> {
             menu.item("Open in New Tab", "macwindow.badge.plus", Act::NewTab)
                 .separator()
         })
-        .when(!whole && !database, |menu| {
+        .when(!whole, |menu| {
             menu.item("New Page Inside", "doc.badge.plus", Act::NewPage)
-                .item("New Database Inside", "tablecells", Act::NewDatabase)
+                .when(!database, |menu| {
+                    menu.item("New Database Inside", "tablecells", Act::NewDatabase)
+                })
                 .separator()
         })
         .item(star.0, star.1, Act::Favorite)
@@ -231,6 +235,7 @@ impl Shell {
             library: None,
             sidebar: None,
             favorites: Rc::default(),
+            databases: Rc::default(),
             page: None,
             trash_scroll: ScrollHandle::new(),
             trash_bounce: Bounce::default(),
@@ -929,9 +934,11 @@ impl Shell {
             }
         };
         if let Some(moving) = &palette.moving {
+            let database = workspace.node(moving).is_some_and(Node::is_database);
             let mut list: Vec<(usize, &Node)> = workspace
                 .nodes()
                 .filter(|node| !workspace.is_inside(&node.row.id, moving))
+                .filter(|node| !(database && node.is_database()))
                 .filter_map(|node| Some((matches(node.title(), &query)?, node)))
                 .collect();
             list.sort_by_key(|(score, node)| (*score, node.title().to_lowercase()));
@@ -1147,14 +1154,15 @@ impl Shell {
             };
             shell.follow(place, window, cx);
         }));
-        let favorites = self.favorites.clone();
+        let (favorites, databases) = (self.favorites.clone(), self.databases.clone());
         let menu = move |id: &str| {
             let id = id.strip_prefix(FAVORITE).unwrap_or(id);
             if id.contains(':') {
                 return Menu::new();
             }
             let favorite = favorites.borrow().iter().any(|favorite| favorite == id);
-            page_menu(None, favorite, false)
+            let database = databases.borrow().iter().any(|database| database == id);
+            page_menu(None, database, favorite, false)
         };
         let shown = menu.clone();
         let entity = cx.entity();
@@ -1193,6 +1201,16 @@ impl Shell {
             }
             shell.settings.save();
         }));
+        let shell = cx.weak_entity();
+        let app = window.to_async(cx);
+        nesting::install(PAGES, move |nested| {
+            // AppKit is in the middle of the drop.
+            let shell = shell.clone();
+            app.spawn(async move |cx| {
+                shell.update(cx, |shell, cx| shell.nest(&nested, cx)).ok();
+            })
+            .detach();
+        });
         self.sidebar = Some(sidebar);
         self.fill_sidebar(cx);
         if let Some(sidebar) = &self.sidebar {
@@ -1203,6 +1221,37 @@ impl Shell {
                 sidebar.set_expanded(&id, true);
             }
         }
+    }
+
+    /// Puts a page into another, and shows it there.
+    fn nest(&mut self, nested: &Nested, cx: &mut Context<Self>) {
+        let parent = Some(nested.parent.as_str()).filter(|parent| *parent != PAGES);
+        let index = nested.index.unwrap_or(usize::MAX);
+        let moved = self.attempt("move the page", cx, |workspace| {
+            workspace.move_to(&nested.id, parent, index)?;
+            // Those in it that were open close with it, and are opened again from the outermost.
+            let inside = workspace.nodes().map(|node| node.row.id.clone());
+            let mut inside: Vec<_> =
+                inside.filter(|id| workspace.is_inside(id, &nested.id)).collect();
+            inside.sort_by_key(|id| workspace.ancestors(id).len());
+            Ok(inside)
+        });
+        self.fill_sidebar(cx);
+        let (Some(moved), Some(sidebar)) = (moved, &self.sidebar) else {
+            return cx.notify();
+        };
+        let expanded = &mut self.settings.expanded;
+        if let Some(parent) = parent {
+            sidebar.set_expanded(parent, true);
+            if sidebar.is_expanded(parent) && !expanded.iter().any(|id| id == parent) {
+                expanded.push(parent.to_owned());
+                self.settings.save();
+            }
+        }
+        for id in moved.iter().filter(|id| self.settings.expanded.contains(id)) {
+            sidebar.set_expanded(id, true);
+        }
+        cx.notify();
     }
 
     fn fill_sidebar(&self, cx: &App) {
@@ -1219,19 +1268,30 @@ impl Shell {
                 _ => item.symbol(symbol),
             }
         }
+        fn inner<'a>(
+            workspace: &'a Workspace,
+            node: &'a Node,
+        ) -> impl Iterator<Item = &'a Node> {
+            // A database can have thousands of rows, which are better seen in it. Another database
+            // is not seen there. It should not be in one, but its file can have been put there.
+            let all = !node.is_database();
+            workspace.children(Some(&node.row.id)).filter(move |child| all || child.is_database())
+        }
         fn tree(workspace: &Workspace, node: &Node) -> SidebarItem {
-            let inner = workspace
-                .children(Some(&node.row.id))
-                // A database can have thousands of rows, which are better seen in it.
-                .filter(|_| !node.is_database())
-                .map(|child| tree(workspace, child));
+            let inner = inner(workspace, node).map(|child| tree(workspace, child));
             row(node, "").children(inner.collect::<Vec<_>>())
+        }
+        fn nest(workspace: &Workspace, node: &Node) -> Row {
+            let inner = inner(workspace, node).map(|child| nest(workspace, child));
+            Row { database: node.is_database(), ..Row::new(&node.row.id, inner) }
         }
         let (Some(sidebar), Some(library)) = (&self.sidebar, &self.library) else {
             return;
         };
         let workspace = &library.read(cx).workspace;
         let favorites: Vec<&Node> = workspace.favorites().collect();
+        let databases = workspace.nodes().filter(|node| node.is_database());
+        *self.databases.borrow_mut() = databases.map(|node| node.row.id.clone()).collect();
         *self.favorites.borrow_mut() = favorites.iter().map(|node| node.row.id.clone()).collect();
         let mut items = Vec::new();
         if !favorites.is_empty() {
@@ -1244,6 +1304,22 @@ impl Shell {
         items.push(sidebar_group(PAGES, "Pages").children(pages.collect::<Vec<_>>()));
         let trash = sidebar_item(TRASH, "Bin").symbol("trash");
         items.push(sidebar_group("group:more", "More").child(trash));
+        let pages = workspace.children(None).map(|node| nest(workspace, node));
+        let mut rows = vec![Row::new(PAGES, pages), Row::new("group:more", [])];
+        if !self.favorites.borrow().is_empty() {
+            rows.insert(0, Row::new("group:favorites", []));
+        }
+        if nesting::fill(rows) {
+            let sidebar = sidebar.clone();
+            cx.spawn(async move |_| {
+                let selected = sidebar.selected();
+                if let Some(window) = sidebar.window_frame_window() {
+                    nesting::reload(&window);
+                }
+                sidebar.set_selected(selected.as_deref());
+            })
+            .detach();
+        }
         let had_favorites = sidebar.is_expanded("group:favorites");
         sidebar.update(&items);
         if !had_favorites {
@@ -1263,7 +1339,7 @@ impl Shell {
         let workspace = self.library.as_ref().map(|library| &library.read(cx).workspace);
         let node = workspace.and_then(|workspace| workspace.node(&id));
         let favorite = workspace.is_some_and(|workspace| workspace.is_favorite(&id));
-        page_menu(node, favorite, true)
+        page_menu(node, node.is_some_and(Node::is_database), favorite, true)
     }
 
     fn fill_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
