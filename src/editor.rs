@@ -19,14 +19,17 @@ use native_gpui::MenuEntry;
 use quire_core::block::{Table, ordinal, parent, subtree, visible};
 use quire_core::date::Stamp;
 use quire_core::edit::{Document, Pos, Unit};
+use quire_core::marks::Mark;
 use quire_core::store::Typeface;
 use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, markdown};
 
 use crate::field::{Field, FieldEvent, from_utf16, to_utf16};
+use crate::ink::{Icon, icon_of};
 use crate::keys::*;
 use crate::library::Library;
 use crate::line::{Face, Laid, Look, Math, text_line};
 use crate::menu::{Menu, colors, menu_on, plain_menu_on};
+use crate::pick_list::{Dress, List, ListEvent, Row, pick_list};
 use crate::records::{Records, RecordsEvent};
 use crate::tex::{self, Problem, Shown, Tones};
 use crate::theme;
@@ -105,8 +108,9 @@ enum Pick {
 
 #[derive(Clone)]
 struct Choice {
-    symbol: SharedString,
+    icon: Icon,
     title: SharedString,
+    /// What its shortcut is, or which day.
     detail: SharedString,
     pick: Pick,
 }
@@ -145,6 +149,10 @@ pub struct Editor {
     laid: Rc<RefCell<HashMap<BlockId, Laid>>>,
     rows: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     selecting: bool,
+    /// Where the first of a row of clicks went. The marks it brings up move the text under the next.
+    pressed: Pos,
+    /// The Markdown marks on show, and the block that they are in.
+    marks: Option<(BlockId, Vec<Mark>)>,
     /// The x a run of ups and downs aims for.
     goal: Option<Pixels>,
     popup: Option<Popup>,
@@ -174,74 +182,76 @@ impl Focusable for Editor {
 }
 
 fn choices() -> Vec<Choice> {
-    let heading = |level| BlockKind::Heading {
-        level,
-        toggle: None,
+    let heading = |letters, title: &'static str, detail: &'static str, level| Choice {
+        icon: Icon::Letters(letters),
+        title: title.into(),
+        detail: detail.into(),
+        pick: Pick::Kind(BlockKind::Heading { level, toggle: None }),
     };
     let kind = |symbol: &'static str, title: &'static str, detail: &'static str, kind| Choice {
-        symbol: symbol.into(),
+        icon: Icon::Symbol(symbol),
         title: title.into(),
         detail: detail.into(),
         pick: Pick::Kind(kind),
     };
-    let other = |symbol: &'static str, title: &'static str, detail: &'static str, pick| Choice {
-        symbol: symbol.into(),
+    let other = |symbol, title: &'static str, pick| Choice {
+        icon: Icon::Symbol(symbol),
         title: title.into(),
-        detail: detail.into(),
+        detail: SharedString::default(),
         pick,
     };
     vec![
-        kind("text.alignleft", "Text", "Plain writing", BlockKind::Paragraph),
-        kind("textformat.size.larger", "Heading 1", "Large section heading", heading(1)),
-        kind("textformat.size", "Heading 2", "Medium section heading", heading(2)),
-        kind("textformat.size.smaller", "Heading 3", "Small section heading", heading(3)),
+        kind("text.alignleft", "Text", "⌥⌘0", BlockKind::Paragraph),
+        heading("H1", "Heading 1", "⌥⌘1", 1),
+        heading("H2", "Heading 2", "⌥⌘2", 2),
+        heading("H3", "Heading 3", "⌥⌘3", 3),
         kind(
             "checkmark.square",
             "To-do List",
-            "Things to tick off",
+            "⌥⌘4",
             BlockKind::Todo { checked: false },
         ),
-        kind("list.bullet", "Bulleted List", "A simple list", BlockKind::Bullet),
-        kind("list.number", "Numbered List", "A list in order", BlockKind::Numbered),
+        kind("list.bullet", "Bulleted List", "⌥⌘5", BlockKind::Bullet),
+        kind("list.number", "Numbered List", "⌥⌘6", BlockKind::Numbered),
         kind(
             "chevron.right.circle",
             "Toggle List",
-            "Hides what is inside",
+            "⌥⌘7",
             BlockKind::Toggle { open: true },
         ),
         kind(
             "chevron.right.square",
             "Toggle Heading",
-            "A heading that folds",
+            "",
             BlockKind::Heading {
                 level: 2,
                 toggle: Some(true),
             },
         ),
-        kind("text.quote", "Quote", "Someone else's words", BlockKind::Quote),
+        kind("text.quote", "Quote", "", BlockKind::Quote),
         kind(
             "exclamationmark.bubble",
             "Callout",
-            "Writing that stands out",
+            "",
             BlockKind::Callout { icon: "💡".into() },
         ),
         kind(
             "curlybraces",
             "Code",
-            "A piece of source code",
+            "⌥⌘8",
             BlockKind::Code {
                 language: String::new(),
             },
         ),
-        kind("function", "Equation", "A formula on its own line", BlockKind::Equation),
-        kind("minus", "Divider", "A line between sections", BlockKind::Divider),
-        kind("tablecells", "Table", "Rows and columns of text", BlockKind::Table(Table::new(3, 3))),
-        kind("rectangle.split.2x1", "Columns", "Writing side by side", BlockKind::Columns),
-        kind("list.bullet.indent", "Table of Contents", "Links to the headings", BlockKind::Contents),
-        other("photo", "Image", "A picture from a file", Pick::Image),
-        other("paperclip", "File", "Any other file", Pick::File),
-        other("doc.badge.plus", "Page", "A page inside this one", Pick::Subpage),
-        other("tablecells.badge.ellipsis", "Database", "Pages with properties", Pick::Database),
+        kind("function", "Equation", "", BlockKind::Equation),
+        kind("minus", "Divider", "", BlockKind::Divider),
+        kind("tablecells", "Table", "", BlockKind::Table(Table::new(3, 3))),
+        kind("rectangle.split.2x1", "Columns", "", BlockKind::Columns),
+        kind("list.bullet.indent", "Table of Contents", "", BlockKind::Contents),
+        other("photo", "Image", Pick::Image),
+        other("paperclip", "File", Pick::File),
+        other("doc.badge.plus", "Page", Pick::Subpage),
+        other("tablecells.badge.ellipsis", "Database", Pick::Database),
     ]
 }
 
@@ -296,6 +306,8 @@ impl Editor {
             laid: Rc::default(),
             rows: Rc::default(),
             selecting: false,
+            pressed: Pos::default(),
+            marks: None,
             goal: None,
             popup: None,
             cell: None,
@@ -352,6 +364,7 @@ impl Editor {
 
     /// To be called after anything that may have changed the page or moved the caret.
     fn touched(&mut self, cx: &mut Context<Self>) {
+        self.selecting = false;
         self.schedule_save(cx);
         self.reveal = true;
         self.wake(cx);
@@ -442,6 +455,9 @@ impl Editor {
         self.cell = None;
         self.goal = None;
         let mut pos = self.pos_at(event.position);
+        if event.click_count > 1 {
+            pos = self.pressed;
+        }
         let (hit, end_of_hit) = {
             let block = &self.document.blocks()[pos.block];
             (block.id, block.text.len())
@@ -458,6 +474,7 @@ impl Editor {
                 equation
             }
         };
+        self.pressed = pos;
         // Below the last block, a click starts a new line there.
         let end = self.document.blocks().len() - 1;
         let past = self
@@ -504,7 +521,7 @@ impl Editor {
         }
         if event.pressed_button != Some(MouseButton::Left) {
             self.selecting = false;
-            return;
+            return cx.notify();
         }
         self.document.place(self.pos_at(event.position), true);
         let view = self.scroll.bounds();
@@ -836,7 +853,7 @@ impl Editor {
                 if let Some(score) = matches(title, &query) {
                     let date = today.date + chrono::Duration::days(days);
                     let choice = Choice {
-                        symbol: "calendar".into(),
+                        icon: Icon::Symbol("calendar"),
                         title: title.into(),
                         detail: date.format("%-d %B %Y").to_string().into(),
                         pick: Pick::Date(Stamp::day(date)),
@@ -844,13 +861,14 @@ impl Editor {
                     found.push((score, choice));
                 }
             }
-            for node in self.library.read(cx).workspace.nodes() {
+            let workspace = &self.library.read(cx).workspace;
+            for node in workspace.nodes() {
                 if node.row.id == self.page {
                     continue;
                 }
                 if let Some(score) = matches(node.title(), &query) {
                     let choice = Choice {
-                        symbol: if node.is_database() { "tablecells" } else { "doc.text" }.into(),
+                        icon: icon_of(node, workspace),
                         title: node.title().to_owned().into(),
                         detail: SharedString::default(),
                         pick: Pick::Page {
@@ -1498,6 +1516,24 @@ impl Editor {
         look
     }
 
+    // ------------------------------------------------------------ marks
+
+    /// Brings up the marks around where the caret is now, but not while the button is held, or
+    /// what is being selected would move away from under the pointer.
+    fn show_marks(&mut self, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting {
+            return;
+        }
+        let marks = (focused && self.cell.is_none())
+            .then(|| (self.block().id, self.document.marks()))
+            .filter(|(_, marks)| !marks.is_empty());
+        if self.marks != marks {
+            self.marks = marks;
+            // What floats beside the text is placed by where that was when last drawn.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+    }
+
     // ------------------------------------------------------------ equations
 
     /// The equation in a line of text that the caret is in, or at an end of.
@@ -1707,8 +1743,14 @@ impl Editor {
         let id = block.id;
         let look = self.look(block, cx);
         let math = self.math(&block.text, &look, self.math_at_caret(index, focused), cx);
+        let marks = self.marks.as_ref().filter(|(within, _)| *within == id);
+        let marks = marks.map(|(_, marks)| marks.clone()).unwrap_or_default();
+        let head = selection.head;
+        let passed = (selection.is_caret() && head.block == index)
+            .then(|| (head.at, self.document.marks_passed()));
         text_line(block.text.clone(), look)
             .math(math)
+            .marks(marks, passed)
             .placeholder(self.placeholder(index, focused))
             .selected(selected)
             .caret(has_caret.then_some(selection.head.at))
@@ -2463,80 +2505,60 @@ impl Editor {
         out
     }
 
-    fn draw_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn draw_popup(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        /// Between the list and the line it belongs to.
+        const GAP: Pixels = px(4.);
+        /// What is left free above it, for the toolbar, and below it.
+        const TOP: Pixels = px(60.);
+        const BOTTOM: Pixels = px(12.);
+        const MOST: Pixels = px(360.);
         let popup = self.popup.as_ref()?;
-        let list = self.popup_choices(cx);
         let laid = self.laid.borrow();
         let block = self.document.blocks().get(popup.from.block)?;
         let line = laid.get(&block.id)?;
-        let place = line.point_of(popup.from.at) + point(px(0.), line.line_height + px(4.));
-        let none = list.is_empty();
-        let panel = panel()
-            .id("popup")
-            .w(px(300.))
-            .max_h(px(340.))
-            .overflow_y_scroll()
-            .children(list.into_iter().enumerate().map(|(index, choice)| {
-                let chosen = index == popup.index;
-                let color = if chosen {
-                    SystemColor::AlternateSelectedControlText
-                } else {
-                    SystemColor::SecondaryLabel
-                };
-                let pick = choice.pick.clone();
-                div()
-                    .id(("choice", index))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py(px(4.))
-                    .rounded_md()
-                    .when(chosen, |row| {
-                        row.bg(theme::accent()).text_color(gpui::white())
-                    })
-                    .child(div().w(px(20.)).child(theme::symbol(&choice.symbol, px(14.), color)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(choice.title))
-                            .when(!choice.detail.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .when(!chosen, |text| text.text_color(theme::secondary()))
-                                        .truncate()
-                                        .child(choice.detail),
-                                )
-                            }),
-                    )
-                    .on_mouse_move(cx.listener(move |editor, _, _, cx| {
-                        if let Some(popup) = &mut editor.popup
-                            && popup.index != index
-                        {
-                            popup.index = index;
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |editor, _, window, cx| {
-                            cx.stop_propagation();
-                            editor.choose(pick.clone(), window, cx);
-                        }),
-                    )
-            }))
-            .when(none, |panel| {
-                panel.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_color(theme::secondary())
-                        .child("Nothing found"),
-                )
-            });
-        Some(floating(place, panel.into_any_element()))
+        let grouped = popup.trigger == '/' && self.query().is_some_and(|query| query.is_empty());
+        let rows = self.popup_choices(cx).into_iter().enumerate().map(|(index, choice)| Row {
+            icon: choice.icon,
+            title: choice.title.to_string(),
+            detail: choice.detail.to_string(),
+            below: String::new(),
+            apart: grouped && index > 0 && starts_group(&choice.pick),
+        });
+        let list = List {
+            dress: Dress::Menu,
+            rows: rows.collect(),
+            chosen: popup.index,
+            none: "Nothing found",
+        };
+        let start = line.point_of(popup.from.at);
+        let under = start.y + line.line_height + GAP;
+        let wants = px(list.height()).min(MOST);
+        let below = window.viewport_size().height - BOTTOM - under;
+        let above = start.y - GAP - TOP;
+        // As a menu does, it goes up where there is more room than below. However short it is, or it
+        // would change sides while it is narrowed.
+        let (top, height) = if MOST <= below || below >= above {
+            (under, wants.min(below.max(px(100.))))
+        } else {
+            let height = wants.min(above);
+            (start.y - GAP - height, height)
+        };
+        let place = point(start.x.round(), top.round());
+        let told = cx.listener(|editor, event: &ListEvent, window, cx| match *event {
+            ListEvent::Over(index) => {
+                if let Some(popup) = &mut editor.popup {
+                    popup.index = index;
+                    cx.notify();
+                }
+            }
+            ListEvent::Pick(index) => {
+                if let Some(choice) = editor.popup_choices(cx).into_iter().nth(index) {
+                    editor.choose(choice.pick, window, cx);
+                }
+            }
+        });
+        let list = div().occlude().w(px(270.)).h(height.round()).child(pick_list(list, told));
+        Some(floating(place, list.into_any_element()))
     }
 
     /// The bar over a selection, for styling it with the mouse.
@@ -2802,6 +2824,12 @@ fn roman(mut number: usize) -> String {
     out
 }
 
+/// Whether a group of the list starts with this.
+fn starts_group(pick: &Pick) -> bool {
+    use BlockKind::{Quote, Table, Todo};
+    matches!(pick, Pick::Kind(Todo { .. } | Quote | Table(_)) | Pick::Image | Pick::Subpage)
+}
+
 fn color_choices(query: &str) -> Vec<Choice> {
     // Colours would crowd the list, so they wait to be asked for.
     if query.len() < 2 {
@@ -2812,7 +2840,7 @@ fn color_choices(query: &str) -> Vec<Choice> {
         for background in [false, true] {
             let name = color.label();
             out.push(Choice {
-                symbol: if background { "highlighter" } else { "paintpalette" }.into(),
+                icon: Icon::Symbol(if background { "highlighter" } else { "paintpalette" }),
                 title: if background { format!("{name} Background") } else { name.to_owned() }.into(),
                 detail: SharedString::default(),
                 pick: Pick::Color(Some(color), background),
@@ -2848,7 +2876,11 @@ fn color_menu() -> Menu<(Option<Color>, bool)> {
 fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
     let kinds = choices().into_iter().fold(Menu::new(), |menu, choice| match choice.pick {
         Pick::Kind(kind) if kind.has_text() => {
-            menu.item(choice.title.to_string(), &choice.symbol, BlockAct::Turn(kind))
+            let symbol = match choice.icon {
+                Icon::Symbol(symbol) => symbol,
+                _ => "textformat.size",
+            };
+            menu.item(choice.title.to_string(), symbol, BlockAct::Turn(kind))
         }
         _ => menu,
     });
@@ -3099,6 +3131,7 @@ impl Render for Editor {
         self.embed(window, cx);
         self.bring_caret_into_view();
         let focused = self.focus.is_focused(window);
+        self.show_marks(focused, window, cx);
         let shown = visible(self.document.blocks());
         let count = self.document.blocks().len();
         // Blocks that are gone must not catch clicks where they used to be.
@@ -3112,7 +3145,7 @@ impl Render for Editor {
         self.laid.borrow_mut().retain(|id, _| live.contains(id));
         self.rows.borrow_mut().retain(|id, _| live.contains(id));
         let rows = self.draw(0..count, 0, &shown, focused, cx);
-        let popup = self.draw_popup(cx);
+        let popup = self.draw_popup(window, cx);
         let bar = self.draw_bar(focused, cx);
         let math = self.draw_math(focused, cx);
         let entity = cx.entity();

@@ -7,6 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::block::{Block, BlockId, BlockKind, normalize, parent, subtree, visible};
 use crate::markdown;
+use crate::marks::{self, Mark, Role};
 use crate::text::{Color, RichText, Style};
 
 /// Typing within this long of the last change is undone along with it.
@@ -291,6 +292,10 @@ impl Document {
 
     pub fn go(&mut self, unit: Unit, forward: bool, extend: bool) {
         let selection = self.selection;
+        let steps = !extend && selection.is_caret();
+        if steps && unit == Unit::Character && self.step_over_mark(forward) {
+            return;
+        }
         // An arrow with something selected goes to that end of it.
         let to = if !extend && !selection.is_caret() && unit == Unit::Character {
             if forward {
@@ -302,6 +307,116 @@ impl Document {
             self.step_from(selection.head, unit, forward)
         };
         self.place(to, extend);
+        // Whoever comes from the right has yet to pass the marks there; the edges of a line are
+        // outside all of them.
+        if steps && (unit == Unit::Block || (unit == Unit::Character && !forward)) {
+            let marks = self.marks_at_caret();
+            let first = headings(&marks);
+            if marks.len() > first {
+                let outside = unit == Unit::Block && !forward;
+                self.pass(&marks, if outside { first } else { marks.len() });
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ marks
+
+    /// The Markdown marks to show: those around what the caret is in, or a selection in one block.
+    pub fn marks(&self) -> Vec<Mark> {
+        let (start, end) = (self.selection.start(), self.selection.end());
+        if start.block != end.block {
+            return Vec::new();
+        }
+        marks::around(&self.blocks[start.block], start.at..=end.at)
+    }
+
+    fn marks_at_caret(&self) -> Vec<Mark> {
+        let at = self.selection.head.at;
+        self.marks().into_iter().filter(|mark| mark.at == at).collect()
+    }
+
+    /// The style of what is typed after so many of the marks at the caret.
+    fn style_past(&self, marks: &[Mark], count: usize) -> Style {
+        let Pos { block, at } = self.selection.head;
+        let mut style = self.blocks[block].text.typing_style(at);
+        if at == 0 {
+            // It is that of what comes next, which is in all of them.
+            for mark in marks {
+                if let Role::Opens(kind) = mark.role {
+                    *kind.flag(&mut style) = false;
+                }
+            }
+        }
+        marks[..count].iter().for_each(|mark| mark.pass(&mut style));
+        style
+    }
+
+    /// How many of the marks where the caret is come before it. What is typed there is in the
+    /// style of just that place, so the one says the other.
+    pub fn marks_passed(&self) -> usize {
+        self.passed(&self.marks_at_caret())
+    }
+
+    fn passed(&self, marks: &[Mark]) -> usize {
+        let first = headings(marks);
+        let typing = self.typing_style();
+        let same = |style: Style| {
+            marks.iter().all(|mark| match mark.role {
+                Role::Heading(_) => true,
+                Role::Opens(kind) | Role::Closes(kind) => kind.is_on(&style) == kind.is_on(&typing),
+            })
+        };
+        (first..=marks.len())
+            .find(|&count| same(self.style_past(marks, count)))
+            .unwrap_or(first)
+    }
+
+    fn pass(&mut self, marks: &[Mark], count: usize) {
+        self.pending = Some(self.style_past(marks, count));
+        self.last = None;
+    }
+
+    /// Moves the caret past the mark beside it, if there is one, which is no move in the text.
+    fn step_over_mark(&mut self, forward: bool) -> bool {
+        let marks = self.marks_at_caret();
+        let passed = self.passed(&marks);
+        let to = if forward {
+            Some(passed + 1).filter(|&to| to <= marks.len())
+        } else {
+            passed.checked_sub(1).filter(|&to| to >= headings(&marks))
+        };
+        if let Some(to) = to {
+            self.pass(&marks, to);
+        }
+        to.is_some()
+    }
+
+    /// Erases the mark beside the caret, and with it its partner and what the two do.
+    fn erase_mark(&mut self, forward: bool) -> bool {
+        let Pos { block, at } = self.selection.head;
+        // At the start of a line, Backspace is about the line.
+        if !forward && at == 0 {
+            return false;
+        }
+        let marks = self.marks_at_caret();
+        let passed = self.passed(&marks);
+        let mark = if forward { Some(passed) } else { passed.checked_sub(1) };
+        let Some(Role::Opens(kind) | Role::Closes(kind)) =
+            mark.and_then(|mark| marks.get(mark)).map(|mark| mark.role)
+        else {
+            return false;
+        };
+        let spans = kind.spans(&self.blocks[block].text);
+        let Some(span) = spans.into_iter().find(|span| span.start == at || span.end == at) else {
+            return false;
+        };
+        let mut style = self.typing_style();
+        *kind.flag(&mut style) = false;
+        self.remember(Change::Other);
+        self.blocks[block].text.update(span, |style| *kind.flag(style) = false);
+        // The caret stays where it is among the marks that are left.
+        self.pending = Some(style);
+        true
     }
 
     pub fn select_word(&mut self, pos: Pos) {
@@ -559,6 +674,9 @@ impl Document {
             self.remember(Change::Other);
             self.remove_selected();
             return self.settle();
+        }
+        if unit == Unit::Character && self.erase_mark(forward) {
+            return;
         }
         let pos = self.selection.head;
         if !forward && pos.at == 0 {
@@ -1107,6 +1225,11 @@ impl Document {
     }
 }
 
+/// How many of the marks at a place are the block's own, which the caret is always after.
+fn headings(marks: &[Mark]) -> usize {
+    marks.iter().filter(|mark| matches!(mark.role, Role::Heading(_))).count()
+}
+
 /// An equation without the marks around it, which often come along when one is pasted.
 pub fn unmarked(source: &str) -> &str {
     let inner = source.trim();
@@ -1390,6 +1513,69 @@ mod tests {
             typed(&mut document, money);
             assert!(document.blocks[0].text.runs().iter().all(|run| !run.style.math), "{money}");
         }
+    }
+
+    #[test]
+    fn arrows_step_in_and_out_of_marks() {
+        let go = |page: &mut Document, forward| page.go(Unit::Character, forward, false);
+        // From within, the end of the word comes first and then the marks.
+        let mut page = page("a **bold‸** word");
+        assert_eq!(page.marks_passed(), 0);
+        go(&mut page, true);
+        assert_eq!((page.selection.head.at, page.marks_passed()), (6, 1));
+        assert!(!page.typing_style().bold);
+        go(&mut page, true);
+        assert_eq!(page.selection.head.at, 7);
+        // And back, first outside of them.
+        go(&mut page, false);
+        assert_eq!((page.selection.head.at, page.marks_passed()), (6, 1));
+        typed(&mut page, "x");
+        assert_eq!(shows(&page).trim_end(), "a **bold**x‸ word");
+    }
+
+    #[test]
+    fn a_line_has_its_edges_outside_the_marks() {
+        let edge = |forward| move |page: &mut Document| {
+            page.go(Unit::Block, forward, false);
+            typed(page, "x");
+        };
+        check("**bo‸ld**", edge(true), "**bold**x‸");
+        check("**bo‸ld**", edge(false), "x‸**bold**");
+        // But a click there, or Return, goes on in the style of the word.
+        check("**‸bold**", |page| typed(page, "x"), "**x**‸**bold**");
+        let mut page = page("# **bo‸ld**");
+        page.go(Unit::Block, false, false);
+        assert_eq!(page.marks_passed(), 1);
+        page.go(Unit::Character, true, false);
+        assert_eq!((page.selection.head.at, page.marks_passed()), (0, 2));
+    }
+
+    #[test]
+    fn erasing_a_mark_takes_its_style_away() {
+        let back = |page: &mut Document| page.erase(Unit::Character, false);
+        check(
+            "a **bold‸** word",
+            |page| {
+                page.go(Unit::Character, true, false);
+                back(page);
+            },
+            "a bold‸ word",
+        );
+        check("a ‸**bold** word", |page| page.erase(Unit::Character, true), "a ‸bold word");
+        // One pair at a time, from where the caret is.
+        check(
+            "***both‸***",
+            |page| {
+                page.go(Unit::Block, true, false);
+                back(page);
+                assert_eq!(page.marks_passed(), 1);
+                back(page);
+            },
+            "both‸",
+        );
+        // Within the word nothing has changed, nor at the start of a line.
+        check("a **bold‸** word", back, "a **bol**‸ word");
+        check("one\n\n**‸two**", back, "one‸**two**");
     }
 
     #[test]

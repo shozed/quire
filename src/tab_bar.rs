@@ -4,7 +4,6 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, Weak};
@@ -13,17 +12,16 @@ use objc2::{available, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityElement, NSAccessibilityRadioButtonRole,
     NSAccessibilityTabGroupRole, NSAppearanceCustomization, NSAppearanceNameAqua,
-    NSAppearanceNameDarkAqua, NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSFont,
-    NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName, NSGlassEffectView,
-    NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringDrawing,
-    NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindingRule, NSWorkspace,
+    NSAppearanceNameDarkAqua, NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSGlassEffectView,
+    NSGraphicsContext, NSMenu, NSMenuItem, NSStringDrawing, NSTitlePosition, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindingRule, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize,
-    NSString, NSUserDefaults,
+    NSArray, NSNumber, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSString, NSUserDefaults,
 };
+
+use crate::ink::{Icon, Icons, attributes, contains, rect};
 
 /// As tall as the buttons beside it.
 const HEIGHT: f64 = 36.;
@@ -51,13 +49,6 @@ pub enum TabEvent {
     Move(usize, usize),
     /// The tab under the pointer, and where its middle is in the window.
     Hover(Option<(usize, f32)>),
-}
-
-#[derive(Clone, PartialEq)]
-pub enum Icon {
-    Symbol(&'static str),
-    Emoji(String),
-    Picture(PathBuf),
 }
 
 #[derive(Clone, PartialEq)]
@@ -135,7 +126,7 @@ pub struct Ivars {
     /// The tab under the pointer, and whether that is on the button that closes it.
     hover: Cell<Option<(usize, bool)>>,
     press: Cell<Option<Press>>,
-    pictures: RefCell<HashMap<PathBuf, Option<Retained<NSImage>>>>,
+    icons: Icons,
     tell: Box<dyn Fn(TabEvent)>,
 }
 
@@ -376,15 +367,6 @@ impl TabElement {
     }
 }
 
-fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
-    NSRect::new(NSPoint::new(x, y), NSSize::new(width.max(0.), height.max(0.)))
-}
-
-fn contains(rect: NSRect, point: NSPoint) -> bool {
-    (rect.origin.x..rect.origin.x + rect.size.width).contains(&point.x)
-        && (rect.origin.y..rect.origin.y + rect.size.height).contains(&point.y)
-}
-
 fn round(rect: NSRect) -> Retained<NSBezierPath> {
     let radius = rect.size.height / 2.;
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius)
@@ -418,7 +400,7 @@ impl TabBar {
             motion: RefCell::default(),
             hover: Cell::default(),
             press: Cell::default(),
-            pictures: RefCell::default(),
+            icons: Icons::default(),
             tell: Box::new(tell),
         });
         let this: Retained<Self> =
@@ -789,79 +771,13 @@ impl TabBar {
         } else {
             origin.x + left + (size.width - left - right - whole) / 2.
         };
-        self.draw_icon(&face.icon, rect(x, middle - ICON / 2., ICON, ICON), color);
+        let square = rect(x, middle - ICON / 2., ICON, ICON);
+        self.ivars().icons.draw(&face.icon, square, 13., color);
         if !narrow {
             let line = rect(x + ICON + GAP, middle - wants.height / 2., width, wants.height);
             unsafe { title.drawInRect_withAttributes(line, Some(&look)) };
         }
     }
-
-    fn draw_icon(&self, icon: &Icon, into: NSRect, color: &NSColor) {
-        let image = match icon {
-            Icon::Emoji(emoji) => {
-                let emoji = NSString::from_str(emoji);
-                let look = attributes(13., color);
-                let size = unsafe { emoji.sizeWithAttributes(Some(&look)) };
-                let x = into.origin.x + (ICON - size.width) / 2.;
-                let y = into.origin.y + (ICON - size.height) / 2.;
-                return unsafe { emoji.drawAtPoint_withAttributes(NSPoint::new(x, y), Some(&look)) };
-            }
-            Icon::Symbol(name) => symbol(name, color),
-            Icon::Picture(path) => {
-                let mut pictures = self.ivars().pictures.borrow_mut();
-                let load = || {
-                    let path = NSString::from_str(&path.to_string_lossy());
-                    NSImage::initWithContentsOfFile(NSImage::alloc(), &path)
-                };
-                pictures.entry(path.clone()).or_insert_with(load).clone()
-            }
-        };
-        let Some(image) = image else {
-            return;
-        };
-        let size = image.size();
-        // Symbols keep their size; pictures fill the square, with what does not fit cut off.
-        let scale = match icon {
-            Icon::Picture(_) => (ICON / size.width).max(ICON / size.height),
-            _ => (ICON / size.width).min(ICON / size.height).min(1.),
-        };
-        let (width, height) = (size.width * scale, size.height * scale);
-        let at = rect(
-            into.origin.x + (ICON - width) / 2.,
-            into.origin.y + (ICON - height) / 2.,
-            width,
-            height,
-        );
-        NSGraphicsContext::saveGraphicsState_class();
-        if matches!(icon, Icon::Picture(_)) {
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(into, 3., 3.).addClip();
-        }
-        image.drawInRect(at);
-        NSGraphicsContext::restoreGraphicsState_class();
-    }
-}
-
-fn attributes(size: f64, color: &NSColor) -> Retained<NSDictionary<NSString, AnyObject>> {
-    let style = NSMutableParagraphStyle::new();
-    style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    let font = NSFont::systemFontOfSize(size);
-    let keys = unsafe {
-        [
-            NSFontAttributeName,
-            NSForegroundColorAttributeName,
-            NSParagraphStyleAttributeName,
-        ]
-    };
-    let values: [&AnyObject; 3] = [font.as_ref(), color.as_ref(), style.as_ref()];
-    NSDictionary::from_slices(&keys, &values)
-}
-
-fn symbol(name: &str, color: &NSColor) -> Option<Retained<NSImage>> {
-    let weight = unsafe { NSFontWeightRegular };
-    let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(12.5, weight);
-    let tint = NSImageSymbolConfiguration::configurationWithHierarchicalColor(color);
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?
-        .imageWithSymbolConfiguration(&size.configurationByApplyingConfiguration(&tint))
 }
 
 fn draw_close(button: NSRect, color: &NSColor, dark: bool) {

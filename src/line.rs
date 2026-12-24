@@ -10,6 +10,7 @@ use gpui::{
     Style as LayoutStyle, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, fill, point, px,
     size,
 };
+use quire_core::marks::Mark;
 use quire_core::{RichText, Style};
 
 use crate::tex::Drawn;
@@ -78,26 +79,46 @@ pub struct Math {
     pub drawn: Option<Drawn>,
 }
 
-/// An equation that is drawn. In its place the text that is laid out has blanks of the same width.
+/// What is laid out in place of a part of the text: blanks as wide as an equation, or a mark in
+/// place of nothing at all.
 struct Swap {
     /// Where its source is in the text.
     own: Range<usize>,
-    /// Where the blanks are in what is laid out.
+    /// Where it is in what is laid out.
     blank: Range<usize>,
-    width: Pixels,
-    drawn: Drawn,
+    /// The equation to draw there, and how wide its blanks are.
+    drawn: Option<(Drawn, Pixels)>,
 }
 
-/// Lines of text as they were laid out, and the equations among them.
+impl Swap {
+    fn is_mark(&self) -> bool {
+        self.drawn.is_none()
+    }
+}
+
+/// Lines of text as they were laid out, and what is not the text's own among them.
 #[derive(Default)]
 struct Lines {
     lines: Vec<Line>,
     swaps: Vec<Swap>,
+    /// Where the caret is, and how many of the marks there it is past.
+    passed: Option<(usize, usize)>,
 }
 
 impl Lines {
-    /// From an offset in the text to one in what is laid out.
+    /// The end of the marks at an offset, or of the first few of them.
+    fn past_marks(&self, at: usize, count: usize) -> Option<usize> {
+        let marks = self.swaps.iter().filter(|swap| swap.is_mark() && swap.own.start == at);
+        marks.take(count).last().map(|swap| swap.blank.end)
+    }
+
+    /// From an offset in the text to one in what is laid out, before any marks there but those
+    /// that the caret is past.
     fn to_blank(&self, at: usize) -> usize {
+        let passed = self.passed.filter(|(caret, _)| *caret == at);
+        if let Some(past) = passed.and_then(|(_, count)| self.past_marks(at, count)) {
+            return past;
+        }
         let before = self.swaps.iter().rev().find(|swap| swap.own.start < at);
         match before {
             Some(swap) if at < swap.own.end => swap.blank.start,
@@ -106,7 +127,7 @@ impl Lines {
         }
     }
 
-    /// And back, to the nearer end of an equation.
+    /// And back, to the nearer end of an equation. Both ends of a mark are the same.
     fn to_own(&self, at: usize) -> usize {
         let before = self.swaps.iter().rev().find(|swap| swap.blank.start < at);
         match before {
@@ -128,6 +149,8 @@ pub struct Laid {
     pub bounds: Bounds<Pixels>,
     pub line_height: Pixels,
     lines: Rc<Lines>,
+    /// How long the text is, which a placeholder is not part of.
+    length: usize,
 }
 
 impl Laid {
@@ -152,14 +175,14 @@ impl Laid {
 
     /// The offset whose caret is nearest to a point, which may be anywhere.
     pub fn offset_at(&self, place: Point<Pixels>) -> usize {
-        self.lines.to_own(self.blank_at(place))
+        self.lines.to_own(self.blank_at(place)).min(self.length)
     }
 
     /// Whether an equation is drawn there, the source of which is not to be seen.
     pub fn over_equation(&self, place: Point<Pixels>) -> bool {
         self.bounds.contains(&place) && {
             let at = self.blank_at(place);
-            self.lines.swaps.iter().any(|swap| {
+            self.lines.swaps.iter().filter(|swap| !swap.is_mark()).any(|swap| {
                 let (left, right) = (self.blank_point(swap.blank.start), self.blank_point(swap.blank.end));
                 (swap.blank.start..=swap.blank.end).contains(&at)
                     && (left.y != right.y || (left.x..right.x).contains(&place.x))
@@ -193,7 +216,10 @@ impl Laid {
     /// One box for each row of text the range covers.
     pub fn boxes(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         let mut out = Vec::new();
-        let range = self.lines.to_blank(range.start)..self.lines.to_blank(range.end);
+        // What opens at its start is as little part of it as what closes at its end.
+        let start = self.lines.past_marks(range.start, usize::MAX).filter(|_| !range.is_empty());
+        let start = start.unwrap_or_else(|| self.lines.to_blank(range.start));
+        let range = start..self.lines.to_blank(range.end);
         for line in &self.lines.lines {
             let end = line.start + line.shaped.len();
             // An empty line in the middle of a selection still shows as selected.
@@ -235,6 +261,8 @@ pub struct TextLine {
     caret: Option<usize>,
     marked: Option<Range<usize>>,
     math: Vec<Math>,
+    marks: Vec<Mark>,
+    passed: Option<(usize, usize)>,
     single: bool,
     report: Option<Report>,
 }
@@ -248,6 +276,8 @@ pub fn text_line(text: RichText, look: Look) -> TextLine {
         caret: None,
         marked: None,
         math: Vec::new(),
+        marks: Vec::new(),
+        passed: None,
         single: false,
         report: None,
     }
@@ -277,6 +307,14 @@ impl TextLine {
     /// The equations in it, in order. Any that is left out shows its source.
     pub fn math(mut self, math: Vec<Math>) -> Self {
         self.math = math;
+        self
+    }
+
+    /// The Markdown marks to show in it, in order, each at the edge of a run; and how many of them
+    /// the caret is past where it is.
+    pub fn marks(mut self, marks: Vec<Mark>, passed: Option<(usize, usize)>) -> Self {
+        self.marks = marks;
+        self.passed = passed;
         self
     }
 
@@ -349,10 +387,23 @@ impl TextLine {
         }
     }
 
+    /// The marks at an offset, fainter than the text that they are about.
+    fn marks_at(&self, at: usize) -> impl Iterator<Item = Part> + '_ {
+        self.marks.iter().filter(move |mark| mark.at == at).map(|mark| Part {
+            run: TextRun {
+                color: theme::tertiary(),
+                strikethrough: None,
+                ..self.run(0, &Style::default(), false)
+            },
+            shown: Shown::Mark(mark.text()),
+        })
+    }
+
     fn runs(&self) -> Vec<Part> {
         let marked = self.marked.clone().unwrap_or(0..0);
         let mut out = Vec::new();
         for (range, style) in self.text.ranges() {
+            out.extend(self.marks_at(range.start));
             let math = self.math.iter().find(|math| math.range == range);
             if let Some(math) = math {
                 let mut run = self.run(range.len(), style, false);
@@ -365,7 +416,7 @@ impl TextLine {
                 }
                 out.push(Part {
                     run,
-                    drawn: math.drawn.clone(),
+                    shown: math.drawn.clone().map_or(Shown::Own, Shown::Drawn),
                 });
                 continue;
             }
@@ -380,19 +431,26 @@ impl TextLine {
                 if !part.is_empty() {
                     out.push(Part {
                         run: self.run(part.len(), style, marked),
-                        drawn: None,
+                        shown: Shown::Own,
                     });
                 }
             }
         }
+        out.extend(self.marks_at(self.text.len()));
         out
     }
 }
 
-/// A run of text, or an equation in place of one.
+/// A run of text, or what is shown in its place.
 struct Part {
     run: TextRun,
-    drawn: Option<Drawn>,
+    shown: Shown,
+}
+
+enum Shown {
+    Own,
+    Drawn(Drawn),
+    Mark(&'static str),
 }
 
 /// Blanks at least as wide as `width` but hardly wider, which no line is broken within.
@@ -414,6 +472,7 @@ fn blanks(width: Pixels, look: &Look, window: &Window) -> (String, Pixels) {
 fn shape(
     text: &str,
     parts: &[Part],
+    passed: Option<(usize, usize)>,
     look: &Look,
     width: Option<Pixels>,
     window: &mut Window,
@@ -426,24 +485,34 @@ fn shape(
         let own = at..at + part.run.len;
         at = own.end;
         let mut run = part.run.clone();
-        if let Some(drawn) = &part.drawn {
-            // One that is wider than the page is drawn smaller.
-            let most = width.unwrap_or(Pixels::MAX) - px(8.);
-            let drawn = drawn.scaled((most / drawn.advance()).clamp(0.1, 1.));
-            let (blank, width) = blanks(drawn.advance() + px(1.), look, window);
-            swaps.push(Swap {
-                own,
-                blank: laid.len()..laid.len() + blank.len(),
-                width,
-                drawn,
-            });
-            run.len = blank.len();
-            run.font = gpui::font(native_gpui::tokens::system_font_family());
-            run.color = gpui::transparent_black();
-            laid.push_str(&blank);
-        } else {
-            laid.push_str(&text[own]);
-        }
+        let start = laid.len();
+        let drawn = match &part.shown {
+            Shown::Own => {
+                laid.push_str(&text[own]);
+                runs.push(run);
+                continue;
+            }
+            Shown::Drawn(drawn) => {
+                // One that is wider than the page is drawn smaller.
+                let most = width.unwrap_or(Pixels::MAX) - px(8.);
+                let drawn = drawn.scaled((most / drawn.advance()).clamp(0.1, 1.));
+                let (blank, width) = blanks(drawn.advance() + px(1.), look, window);
+                run.font = gpui::font(native_gpui::tokens::system_font_family());
+                run.color = gpui::transparent_black();
+                laid.push_str(&blank);
+                Some((drawn, width))
+            }
+            Shown::Mark(mark) => {
+                laid.push_str(mark);
+                None
+            }
+        };
+        run.len = laid.len() - start;
+        swaps.push(Swap {
+            own,
+            blank: start..laid.len(),
+            drawn,
+        });
         runs.push(run);
     }
     let shaped = window
@@ -467,7 +536,7 @@ fn shape(
         whole.height += own.height;
     }
     whole.height = whole.height.max(look.line_height);
-    (Rc::new(Lines { lines, swaps }), size(whole.width.ceil(), whole.height))
+    (Rc::new(Lines { lines, swaps, passed }), size(whole.width.ceil(), whole.height))
 }
 
 pub struct Shaping {
@@ -501,7 +570,8 @@ impl Element for TextLine {
                 ..self.look.clone()
             };
             let ghost = text_line(RichText::from(self.placeholder.as_ref()), look);
-            (self.placeholder.clone(), ghost.runs())
+            let runs = self.marks_at(0).chain(ghost.runs()).collect();
+            (self.placeholder.clone(), runs)
         } else {
             (SharedString::from(self.text.as_str().to_owned()), self.runs())
         };
@@ -509,6 +579,7 @@ impl Element for TextLine {
         let kept = lines.clone();
         let look = self.look.clone();
         let single = self.single;
+        let passed = self.passed;
         let id = window.request_measured_layout(
             LayoutStyle::default(),
             move |known, available, window, _| {
@@ -517,7 +588,7 @@ impl Element for TextLine {
                     _ => None,
                 };
                 let wrap = width.filter(|_| !single);
-                let (shaped, size) = shape(&text, &runs, &look, wrap, window);
+                let (shaped, size) = shape(&text, &runs, passed, &look, wrap, window);
                 *kept.borrow_mut() = shaped;
                 size
             },
@@ -554,10 +625,11 @@ impl Element for TextLine {
     ) {
         let lines = shaping.lines.borrow().clone();
         let line_height = self.look.line_height;
-        let mut laid = Laid {
+        let laid = Laid {
             bounds,
             line_height,
             lines: lines.clone(),
+            length: self.text.len(),
         };
         for line in &lines.lines {
             let origin = point(bounds.left(), bounds.top() + line.top);
@@ -581,19 +653,15 @@ impl Element for TextLine {
                 .ok();
         }
         for swap in &lines.swaps {
-            let Some(line) = laid.line_of(swap.blank.start) else {
+            let (Some(line), Some((drawn, width))) = (laid.line_of(swap.blank.start), &swap.drawn) else {
                 continue;
             };
             // By its end, as its start may also be the end of the row above.
             let end = laid.blank_point(swap.blank.end);
             let (ascent, descent) = (line.shaped.ascent(), line.shaped.descent());
             let baseline = end.y + (line_height - ascent - descent) / 2. + ascent;
-            let spare = (swap.width - swap.drawn.advance()) / 2.;
-            swap.drawn.paint_at(point(end.x - swap.width + spare, baseline), window);
-        }
-        if shaping.is_placeholder {
-            // Offsets are into the text, which is empty, and not into the placeholder.
-            laid.lines = Rc::default();
+            let spare = (*width - drawn.advance()) / 2.;
+            drawn.paint_at(point(end.x - *width + spare, baseline), window);
         }
         if let Some(at) = self.caret {
             let inset = px((f32::from(line_height - self.look.size) / 2. - 2.).max(0.));

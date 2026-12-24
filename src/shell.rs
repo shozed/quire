@@ -1,6 +1,6 @@
 //! The window: the sidebar with all pages, the toolbar, and the page that is open.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,31 +16,31 @@ use native_gpui::sidebar::{
 use native_gpui::tokens::SystemColor;
 use native_gpui::{
     MenuEntry, ToolbarItem, ToolbarSegment, ToolbarSelection, ToolbarStyle,
-    chrome_host, native_button, native_root, set_toolbar,
+    chrome_host, focus_gpui, native_button, native_root, native_text_field, set_toolbar,
     toolbar_item_view,
 };
-use objc2::MainThreadMarker;
+use objc2::{ClassType, MainThreadMarker};
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSEvent, NSEventModifierFlags, NSImage, NSMenuToolbarItem, NSSegmentedControl,
+    NSApplication, NSEvent, NSEventModifierFlags, NSImage, NSMenuToolbarItem, NSSegmentedControl, NSText,
     NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSView,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSObjectProtocol, NSString};
 use quire_core::date::Stamp;
 use quire_core::store::{Node, Typeface, Workspace};
 
 use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
 use crate::emblem;
-use crate::field::{Field, FieldEvent};
+use crate::ink::{Icon, icon_of};
 use crate::keys::*;
 use crate::library::Library;
-use crate::line::Look;
 use crate::menu::Menu;
 use crate::nesting::{self, Nested, Row};
-use crate::page::{PageEvent, PageView, small_icon};
+use crate::page::{PageEvent, PageView};
+use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
 use crate::settings::Settings;
-use crate::tab_bar::{Face, Icon, Shown, TabBar, TabEvent};
+use crate::tab_bar::{Face, Shown, TabBar, TabEvent};
 use crate::tabs::{Place, Tab, Tabs};
 use crate::theme;
 use crate::top_bar::top_bar;
@@ -88,12 +88,12 @@ struct Hint {
 }
 
 struct Palette {
-    field: Entity<Field>,
+    typed: String,
     index: usize,
     /// The page to move to what is picked, rather than opening that.
     moving: Option<String>,
-    scroll: ScrollHandle,
-    _events: gpui::Subscription,
+    /// Whether its field is to take the keys once it is there.
+    asks: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -122,6 +122,8 @@ pub struct Shell {
     tab_bar: Option<Retained<TabBar>>,
     hint: Option<Hint>,
     palette: Option<Palette>,
+    /// Whether the palette's field had the keys. They are not given back by themselves.
+    asked: bool,
     focus: FocusHandle,
     /// The sidebar or toolbar no longer shows what is there.
     stale: bool,
@@ -229,6 +231,13 @@ fn picture(root: &std::path::Path) -> u64 {
     hasher.finish()
 }
 
+/// Whether a text field of AppKit has the keys.
+fn is_writing_natively() -> bool {
+    MainThreadMarker::new()
+        .and_then(|main| NSApplication::sharedApplication(main).keyWindow()?.firstResponder())
+        .is_some_and(|responder| responder.isKindOfClass(NSText::class()))
+}
+
 impl Shell {
     pub fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut shell = Self {
@@ -243,6 +252,7 @@ impl Shell {
             tab_bar: None,
             hint: None,
             palette: None,
+            asked: false,
             focus: cx.focus_handle(),
             stale: true,
             trouble: None,
@@ -594,16 +604,9 @@ impl Shell {
                 Place::Page(id) => workspace.and_then(|workspace| workspace.node(id)),
                 _ => None,
             };
-            let icon = match (place, node) {
-                (Place::Trash, _) => Icon::Symbol("trash"),
-                (_, Some(node)) => match (&node.look.icon, workspace) {
-                    (Some(icon), Some(workspace)) if icon.contains('/') => {
-                        Icon::Picture(workspace.root().join(icon))
-                    }
-                    (Some(icon), _) => Icon::Emoji(icon.clone()),
-                    _ if node.is_database() => Icon::Symbol("tablecells"),
-                    _ => Icon::Symbol("doc.text"),
-                },
+            let icon = match (place, node, workspace) {
+                (Place::Trash, ..) => Icon::Symbol("trash"),
+                (_, Some(node), Some(workspace)) => icon_of(node, workspace),
                 _ => Icon::Symbol("plus.square.dashed"),
             };
             let title = match place {
@@ -868,51 +871,29 @@ impl Shell {
         if self.library.is_none() {
             return;
         }
-        let hint = if moving.is_some() {
-            "Move to…"
-        } else {
-            "Search or open a page…"
-        };
-        let field = cx.new(|cx| {
-            Field::new("", Look::new(px(17.)), window, cx)
-                .single()
-                .placeholder(hint)
-        });
-        let events = cx.subscribe_in(&field, window, |shell, _, event, window, cx| {
-            let found = shell.found(cx);
-            let Some(palette) = &mut shell.palette else {
-                return;
-            };
-            match event {
-                FieldEvent::Changed => palette.index = 0,
-                FieldEvent::Left(down) if !found.is_empty() => {
-                    let step = if *down { 1 } else { found.len() - 1 };
-                    palette.index = (palette.index + step) % found.len();
-                    palette.scroll.scroll_to_item(palette.index);
-                }
-                FieldEvent::Submitted => {
-                    if let Some(picked) = found.get(palette.index).cloned() {
-                        shell.pick(picked, window, cx);
-                    }
-                }
-                FieldEvent::Cancelled => {
-                    // An empty tab gets a new one at once.
-                    shell.palette = None;
-                    window.focus(&shell.focus, cx);
-                }
-                _ => return,
-            }
-            cx.notify();
-        });
-        window.focus(&field.focus_handle(cx), cx);
+        // What the page has selected is not to be cut or styled from here.
+        window.focus(&self.focus, cx);
         self.palette = Some(Palette {
-            field,
+            typed: String::new(),
             index: 0,
             moving,
-            scroll: ScrollHandle::new(),
-            _events: events,
+            asks: Cell::new(true),
         });
         cx.notify();
+    }
+
+    fn step_palette(&mut self, down: bool, cx: &mut Context<Self>) {
+        let count = self.found(cx).len().max(1);
+        if let Some(palette) = &mut self.palette {
+            palette.index = (palette.index + if down { 1 } else { count - 1 }) % count;
+        }
+        cx.notify();
+    }
+
+    fn pick_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picked) = self.found(cx).into_iter().nth(index) {
+            self.pick(picked, window, cx);
+        }
     }
 
     fn found(&self, cx: &App) -> Vec<Found> {
@@ -920,7 +901,7 @@ impl Shell {
             return Vec::new();
         };
         let workspace = &library.read(cx).workspace;
-        let query = palette.field.read(cx).text().trim().to_owned();
+        let query = palette.typed.trim().to_owned();
         let entry = |id: &str, excerpt: String| {
             let path: Vec<&str> = workspace
                 .ancestors(id)
@@ -983,84 +964,92 @@ impl Shell {
         cx.notify();
     }
 
-    fn draw_palette(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn draw_palette(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        const TOP: Pixels = px(96.);
+        const BOTTOM: Pixels = px(16.);
         let palette = self.palette.as_ref()?;
         let library = self.library.as_ref()?;
         let workspace = &library.read(cx).workspace;
-        let found = self.found(cx);
-        let rows = found.into_iter().enumerate().map(|(index, found)| {
-            let chosen = index == palette.index;
-            let picked = found.clone();
-            let (icon, title, path, excerpt) = match found {
-                Found::Page { id, path, excerpt } => {
-                    let node = workspace.node(&id);
-                    (
-                        node.map(|node| small_icon(node, workspace.root(), px(16.))),
-                        node.map_or("", Node::title).to_owned(),
-                        path,
-                        excerpt,
-                    )
-                }
-                Found::TopLevel => (
-                    Some(theme::symbol("tray", px(15.), SystemColor::SecondaryLabel)),
-                    "Top Level".into(),
-                    "".into(),
-                    "".into(),
-                ),
-                Found::Create(title) => (
-                    Some(theme::symbol("plus", px(14.), SystemColor::SecondaryLabel)),
-                    format!("New page “{title}”"),
-                    "".into(),
-                    "".into(),
-                ),
+        let rows = self.found(cx).into_iter().map(|found| {
+            let row = |icon, title: String| pick_list::Row {
+                icon,
+                title,
+                detail: String::new(),
+                below: String::new(),
+                apart: false,
             };
-            div()
-                .id(("found", index))
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py(px(6.))
-                .rounded_lg()
-                .when(chosen, |row| row.bg(theme::accent().opacity(0.18)))
-                .hover(|style| style.bg(theme::hover()))
-                .cursor(CursorStyle::PointingHand)
-                .child(div().w(px(18.)).flex_none().children(icon))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap_2()
-                                .child(div().flex_none().max_w(px(380.)).truncate().child(title))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(11.))
-                                        .text_color(theme::tertiary())
-                                        .child(path),
-                                ),
-                        )
-                        .when(!excerpt.is_empty(), |text| {
-                            text.child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(theme::secondary())
-                                    .child(excerpt),
-                            )
-                        }),
-                )
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.pick(picked.clone(), window, cx);
-                }))
+            match found {
+                Found::Page { id, path, excerpt } => pick_list::Row {
+                    detail: path.to_string(),
+                    below: excerpt.to_string(),
+                    ..match workspace.node(&id) {
+                        Some(node) => row(icon_of(node, workspace), node.title().to_owned()),
+                        None => row(Icon::Symbol("doc.text"), String::new()),
+                    }
+                },
+                Found::TopLevel => row(Icon::Symbol("tray"), "Top Level".into()),
+                Found::Create(title) => row(Icon::Symbol("plus"), format!("New page “{title}”")),
+            }
         });
-        let rows: Vec<_> = rows.collect();
-        let none = rows.is_empty();
+        let moves = palette.moving.is_some();
+        let list = List {
+            dress: Dress::Search {
+                symbol: if moves { "arrow.turn.down.right" } else { "magnifyingglass" },
+            },
+            rows: rows.collect(),
+            chosen: palette.index,
+            none: if workspace.nodes().next().is_none() {
+                "No pages yet. Press ⌘N for a new one."
+            } else {
+                "Nothing found"
+            },
+        };
+        let room = window.viewport_size().height - TOP - BOTTOM;
+        let height = px(list.height()).min(px(470.)).min(room);
+        let told = cx.listener(|shell, event: &ListEvent, window, cx| match *event {
+            ListEvent::Over(index) => {
+                if let Some(palette) = &mut shell.palette {
+                    palette.index = index;
+                    cx.notify();
+                }
+            }
+            ListEvent::Pick(index) => shell.pick_at(index, window, cx),
+        });
+        let mut field = native_text_field("palette-field", &palette.typed)
+            .placeholder(if moves { "Move to…" } else { "Search or open a page…" })
+            .borderless()
+            .font_size(20.)
+            .stretch()
+            .on_change(cx.listener(|shell, typed: &String, _, cx| {
+                if let Some(palette) = &mut shell.palette {
+                    palette.typed.clone_from(typed);
+                    palette.index = 0;
+                    cx.notify();
+                }
+            }))
+            .on_submit(cx.listener(|shell, _: &String, window, cx| {
+                if let Some(palette) = &shell.palette {
+                    shell.pick_at(palette.index, window, cx);
+                }
+            }))
+            .on_cancel(cx.listener(|shell, _: &String, _, cx| {
+                // An empty tab gets a new one at once.
+                shell.palette = None;
+                cx.notify();
+            }))
+            // Tab has nowhere to go from here, and is taken for it to stay.
+            .on_command(&["moveUp:", "moveDown:", "insertTab:", "insertBacktab:"], {
+                let step = cx.listener(|shell, down: &bool, _, cx| shell.step_palette(*down, cx));
+                move |command, _, window, cx| match command {
+                    "moveUp:" => step(&false, window, cx),
+                    "moveDown:" => step(&true, window, cx),
+                    _ => {}
+                }
+            });
+        if palette.asks.take() {
+            let end = palette.typed.chars().count();
+            field = field.editing(end..end);
+        }
         Some(
             div()
                 .absolute()
@@ -1068,61 +1057,39 @@ impl Shell {
                 .flex()
                 .justify_center()
                 .items_start()
-                .pt(px(110.))
+                .pt(TOP)
+                .px_4()
                 .child(
-                    panel()
-                        .rounded_xl()
-                        .w(px(600.))
-                        .p_2()
-                        .on_mouse_down_out(cx.listener(|shell, _, window, cx| {
-                            let moving = shell.palette.as_ref().is_some_and(|it| it.moving.is_some());
-                            if shell.tabs.here().place == Place::Nothing && !moving {
-                                return;
+                    div()
+                        .occlude()
+                        .relative()
+                        .w_full()
+                        .max_w(px(620.))
+                        .h(height)
+                        .on_mouse_down_out(cx.listener(|shell, _, _, cx| {
+                            let nowhere = shell.tabs.here().place == Place::Nothing;
+                            match &shell.palette {
+                                // The click has taken the keys from the field, which stays.
+                                Some(palette) if nowhere && palette.moving.is_none() => {
+                                    palette.asks.set(true);
+                                }
+                                _ => shell.palette = None,
                             }
-                            shell.palette = None;
-                            window.focus(&shell.focus, cx);
                             cx.notify();
                         }))
+                        .child(pick_list(list, told))
                         .child(
                             div()
+                                .absolute()
+                                .top_0()
+                                // AppKit keeps room around the text for a border that is not there.
+                                .left(px(pick_list::FIELD_LEFT - 2.))
+                                .right(px(20.))
+                                .h(px(pick_list::HEAD))
+                                .pt(px(8.))
                                 .flex()
                                 .items_center()
-                                .gap_3()
-                                .px_3()
-                                .py_2()
-                                .child(theme::symbol(
-                                    if palette.moving.is_some() {
-                                        "arrow.turn.down.right"
-                                    } else {
-                                        "magnifyingglass"
-                                    },
-                                    px(16.),
-                                    SystemColor::SecondaryLabel,
-                                ))
-                                .child(palette.field.clone()),
-                        )
-                        .child(
-                            div()
-                                .id("results")
-                                .pt_1()
-                                .border_t_1()
-                                .border_color(theme::separator())
-                                .max_h(px(400.))
-                                .overflow_y_scroll()
-                                .track_scroll(&palette.scroll)
-                                .children(rows)
-                                .when(none, |list| {
-                                    list.child(
-                                        div()
-                                            .p_3()
-                                            .text_color(theme::secondary())
-                                            .child(if workspace.nodes().next().is_none() {
-                                                "No pages yet. Press ⌘N for a new one."
-                                            } else {
-                                                "Nothing found"
-                                            }),
-                                    )
-                                }),
+                                .child(field),
                         ),
                 )
                 .into_any_element(),
@@ -1740,15 +1707,15 @@ impl Render for Shell {
         };
         // A tab with nothing in it always asks what to open.
         if self.tabs.here().place == Place::Nothing {
-            match &self.palette {
-                None => self.open_palette(None, window, cx),
-                // A click beside it gives the focus to the window, where typing goes nowhere.
-                Some(palette) if self.focus.is_focused(window) => {
-                    window.focus(&palette.field.focus_handle(cx), cx);
-                }
-                Some(_) => {}
+            if self.palette.is_none() {
+                self.open_palette(None, window, cx);
             }
         }
+        // While the field is still there, or the window would keep the keys to itself.
+        if self.palette.is_none() && std::mem::take(&mut self.asked) && is_writing_natively() {
+            focus_gpui(window);
+        }
+        self.asked |= self.palette.is_some();
         let hidden = self.sidebar.as_ref().is_some_and(NativeSidebar::is_collapsed);
         if self.sidebar.is_some() && self.settings.hidden != hidden {
             self.settings.hidden = hidden;
@@ -1777,7 +1744,7 @@ impl Render for Shell {
             }
             _ => div().into_any_element(),
         };
-        let palette = self.draw_palette(cx);
+        let palette = self.draw_palette(window, cx);
         let trouble = self.draw_trouble(cx);
         let hint = self.draw_hint(left, top, cx);
         let root = div()
