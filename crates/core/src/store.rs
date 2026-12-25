@@ -17,13 +17,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::base::{self, Scene, end_key};
 use crate::block::{Block, BlockKind};
 use crate::database::{Database, Library, Property, PropertyKind, Row, Value};
-use crate::date::{DateRange, Stamp};
+use crate::date::{DateRange, Remind, Repeat, Stamp};
 use crate::front::Front;
 use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
@@ -53,6 +54,10 @@ const RESERVED: [&str; 9] = [
     "small_text",
     "font",
 ];
+
+/// Said of rows, in words that hardly any property of someone's own is called by.
+const REPEAT: &str = "repeat_every";
+const REMIND: &str = "remind_before";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Typeface {
@@ -169,6 +174,8 @@ struct State {
     /// Ids in the order the sidebar has them, by parent; the top level is under the empty id.
     order: BTreeMap<String, Vec<String>>,
     favorites: Vec<String>,
+    /// Pages to make others from.
+    templates: Vec<String>,
     /// The databases to see together, once any were chosen.
     calendar: Option<Vec<String>>,
     tasks: Option<Vec<String>>,
@@ -1044,7 +1051,13 @@ impl Workspace {
             .filter_map(|id| self.nodes.get(id))
     }
 
+    /// What a database shows: its pages but for those that are there to make others from.
     pub fn rows(&self, database: &str) -> impl Iterator<Item = &Row> {
+        self.all_rows(database).filter(|row| !self.is_template(&row.id))
+    }
+
+    /// All pages of a database, with its templates.
+    pub fn all_rows(&self, database: &str) -> impl Iterator<Item = &Row> {
         self.children(Some(database)).filter(|node| !node.is_database()).map(|node| &node.row)
     }
 
@@ -1263,6 +1276,12 @@ impl Workspace {
                 },
             );
         }
+        if front.text(REPEAT).and_then(|text| Repeat::parse(&text)) != node.row.repeat {
+            front.set(REPEAT, json!(node.row.repeat.map(|repeat| repeat.to_string())));
+        }
+        if front.text(REMIND).and_then(|text| Remind::parse(&text)) != node.row.remind {
+            front.set(REMIND, json!(node.row.remind.map(|remind| remind.to_string())));
+        }
         if node.own || dated {
             front.set("created", json!(node.row.created.to_string()));
             front.set("edited", json!(node.row.edited.to_string()));
@@ -1366,14 +1385,76 @@ impl Workspace {
         self.update(id, |node| node.body = body)
     }
 
+    /// Sets a value of a row. If the row is done with that and is to be done again some day, there
+    /// is another one for then.
     pub fn set_value(&mut self, row: &str, property: &str, value: Value) -> io::Result<()> {
+        let was_done = self.is_done(row);
         self.update(row, |node| {
             if value == Value::Empty {
                 node.row.values.remove(property);
             } else {
                 node.row.values.insert(property.to_owned(), value);
             }
-        })
+        })?;
+        if !was_done && self.is_done(row) {
+            self.come_round(row, Stamp::today().date)?;
+        }
+        Ok(())
+    }
+
+    /// The database that a page is a row of.
+    pub fn database_of(&self, row: &str) -> Option<(&str, &Database)> {
+        let parent = self.nodes.get(row)?.parent.as_deref()?;
+        Some((parent, self.database(parent)?))
+    }
+
+    pub fn is_done(&self, row: &str) -> bool {
+        self.database_of(row).is_some_and(|(_, database)| database.is_done(&self.nodes[row].row))
+    }
+
+    /// Makes the next of a row that repeats, just below the one that is done. That one is not to
+    /// repeat any more, or it would do so again if it was done once more.
+    fn come_round(&mut self, id: &str, today: NaiveDate) -> io::Result<()> {
+        let Some((parent, database)) = self.database_of(id) else {
+            return Ok(());
+        };
+        let row = &self.nodes[id].row;
+        let day = database.day_property().filter(|day| day.kind == PropertyKind::Date);
+        let due = day.and_then(|day| Some((day.id.clone(), row.values.get(&day.id)?.date()?)));
+        let (Some(repeat), Some((day, range)), Some((mark, todo))) =
+            (row.repeat, due, database.done_value(false))
+        else {
+            return Ok(());
+        };
+        let Some(next) = repeat.next(range, today) else {
+            return Ok(());
+        };
+        let (parent, title) = (parent.to_owned(), row.title.clone());
+        let new = self.copy_below(id, &title)?;
+        let mut blocks = self.blocks(&new);
+        for block in &mut blocks {
+            if let BlockKind::Todo { checked } = &mut block.kind {
+                *checked = false;
+            }
+        }
+        self.save_blocks(&new, &blocks)?;
+        self.update(&new, |node| {
+            node.row.values.insert(day, Value::Date(next));
+            match todo {
+                Value::Empty => node.row.values.remove(&mark),
+                todo => node.row.values.insert(mark, todo),
+            };
+        })?;
+        self.update(id, |node| node.row.repeat = None)?;
+        self.follow(Some(&parent))
+    }
+
+    pub fn set_repeat(&mut self, row: &str, repeat: Option<Repeat>) -> io::Result<()> {
+        self.update(row, |node| node.row.repeat = repeat)
+    }
+
+    pub fn set_remind(&mut self, row: &str, remind: Option<Remind>) -> io::Result<()> {
+        self.update(row, |node| node.row.remind = remind)
     }
 
     fn folder_of(&self, parent: Option<&str>) -> io::Result<PathBuf> {
@@ -1441,6 +1522,8 @@ impl Workspace {
                 created: now,
                 edited: now,
                 values: BTreeMap::new(),
+                repeat: None,
+                remind: None,
             },
             look: Look { icon, ..Look::default() },
             parent: parent.map(str::to_owned),
@@ -1493,9 +1576,13 @@ impl Workspace {
     /// Copies a page and all in it, to just below it.
     pub fn duplicate(&mut self, id: &str) -> io::Result<String> {
         let node = self.nodes.get(id).ok_or_else(|| missing(id))?;
-        let parent = node.parent.clone();
         let title = format!("{} copy", node.title());
-        let copy = self.copy_into(id, parent.as_deref(), &title)?;
+        self.copy_below(id, &title)
+    }
+
+    fn copy_below(&mut self, id: &str, title: &str) -> io::Result<String> {
+        let parent = self.nodes.get(id).ok_or_else(|| missing(id))?.parent.clone();
+        let copy = self.copy_into(id, parent.as_deref(), title)?;
         let siblings = self.state.order.get(parent.as_deref().unwrap_or_default());
         let below = siblings
             .and_then(|ids| ids.iter().position(|sibling| sibling == id))
@@ -1517,6 +1604,9 @@ impl Workspace {
         let mut renamed = Vec::new();
         for (child, title) in children {
             let new = self.copy_into(&child, Some(&copy), &title)?;
+            if self.is_template(&child) {
+                self.set_template(&new, true)?;
+            }
             for end in [')', '#'] {
                 renamed.push((format!("(page:{child}{end}"), format!("(page:{new}{end}")));
             }
@@ -1524,6 +1614,7 @@ impl Workspace {
         self.update(&copy, |copy| {
             copy.look = node.look;
             copy.row.values = node.row.values;
+            (copy.row.repeat, copy.row.remind) = (node.row.repeat, node.row.remind);
             // The copy holds its own children, not links to the originals.
             for (from, to) in &renamed {
                 copy.body = copy.body.replace(from, to);
@@ -1686,6 +1777,37 @@ impl Workspace {
         self.save_state()
     }
 
+    // ------------------------------------------------------------ templates
+
+    pub fn is_template(&self, id: &str) -> bool {
+        self.state.templates.iter().any(|template| template == id)
+    }
+
+    pub fn set_template(&mut self, id: &str, on: bool) -> io::Result<()> {
+        self.state.templates.retain(|template| template != id);
+        if on {
+            self.state.templates.push(id.to_owned());
+        }
+        self.save_state()
+    }
+
+    /// The templates for the rows of a database, or those for pages anywhere else, by title.
+    pub fn templates(&self, database: Option<&str>) -> Vec<&Node> {
+        let all = self.state.templates.iter().filter_map(|id| self.nodes.get(id));
+        let mut fitting: Vec<&Node> =
+            all.filter(|node| self.database_of(&node.row.id).map(|(id, _)| id) == database).collect();
+        fitting.sort_by_key(|node| (node.title().to_lowercase(), node.row.id.clone()));
+        fitting
+    }
+
+    /// Makes a page like a template, with all that is in it. A row goes into the same database.
+    pub fn make_from(&mut self, template: &str) -> io::Result<String> {
+        let node = self.nodes.get(template).ok_or_else(|| missing(template))?;
+        let title = node.row.title.clone();
+        let database = self.database_of(template).map(|(id, _)| id.to_owned());
+        self.copy_into(template, database.as_deref(), &title)
+    }
+
     // ------------------------------------------------------------ several databases at once
 
     /// The databases that can be in there, by title.
@@ -1776,7 +1898,7 @@ impl Workspace {
         if renamed.is_empty() && removed.is_empty() && retyped.is_empty() {
             return Ok(());
         }
-        let rows: Vec<String> = self.rows(id).map(|row| row.id.clone()).collect();
+        let rows: Vec<String> = self.all_rows(id).map(|row| row.id.clone()).collect();
         for row in rows {
             if let Some(node) = self.nodes.get_mut(&row) {
                 // Two names may have been swapped, so take all the old ones out first.
@@ -1837,7 +1959,7 @@ impl Workspace {
                 }
             }
         })?;
-        let rows: Vec<String> = self.rows(id).map(|row| row.id.clone()).collect();
+        let rows: Vec<String> = self.all_rows(id).map(|row| row.id.clone()).collect();
         for row in rows {
             let Some(node) = self.nodes.get_mut(&row) else {
                 continue;
@@ -1860,6 +1982,16 @@ impl Workspace {
             }
         }
         self.follow(Some(id))
+    }
+
+    /// Puts the rows of a database in this order. Those that it does not name go to the end.
+    pub(crate) fn arrange_rows(&mut self, id: &str, order: &[String]) -> io::Result<()> {
+        if let Some(rows) = self.state.order.get_mut(id) {
+            let places: HashMap<&String, usize> =
+                order.iter().enumerate().map(|(place, row)| (row, place)).collect();
+            rows.sort_by_key(|row| places.get(row).copied().unwrap_or(usize::MAX));
+        }
+        self.save_state()
     }
 
     // ------------------------------------------------------------ trash
@@ -1958,6 +2090,7 @@ impl Workspace {
         }
         self.state.trash.retain(|entry| entry.id != id);
         self.state.favorites.retain(|favorite| favorite != id);
+        self.state.templates.retain(|template| template != id);
         self.state.colors.remove(id);
         self.save_state()
     }
@@ -2057,6 +2190,8 @@ fn read_page(source: &str, name: &str, path: &Path) -> Node {
             created: stamp("created").unwrap_or(made),
             edited: stamp("edited").unwrap_or(changed),
             values: BTreeMap::new(),
+            repeat: front.text(REPEAT).and_then(|text| Repeat::parse(&text)),
+            remind: front.text(REMIND).and_then(|text| Remind::parse(&text)),
         },
         look: Look::default(),
         parent: None,
@@ -2089,6 +2224,8 @@ fn read_database(source: &str, name: &str, path: &Path) -> Result<Node, String> 
             created: stamp("created").unwrap_or(made),
             edited: stamp("edited").unwrap_or(changed),
             values: BTreeMap::new(),
+            repeat: None,
+            remind: None,
         },
         look: Look {
             icon: text("icon").filter(|icon| is_icon(icon)),
@@ -2463,6 +2600,87 @@ mod tests {
         assert_ne!(child, inner);
         assert!(workspace.node(&copy).unwrap().body.contains(&child));
         assert_eq!(workspace.backlinks(&inner).len(), 1);
+    }
+
+    #[test]
+    fn what_repeats_comes_round_once_it_is_done() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let tasks = workspace.add_database(None, "Tasks").unwrap();
+        let (mut done, mut due) = (String::new(), String::new());
+        workspace
+            .update_database(&tasks, |data| {
+                done = data.add_property("Done", PropertyKind::Checkbox);
+                due = data.add_property("Due", PropertyKind::Date);
+            })
+            .unwrap();
+        let day = |text: &str| Value::Date(DateRange::parse(text).unwrap());
+        let bins = workspace.add_page(Some(&tasks), "Bins").unwrap();
+        workspace.add_page(Some(&tasks), "Last").unwrap();
+        workspace.update(&bins, |node| node.body = "- [x] glass\n- [ ] paper\n".into()).unwrap();
+        workspace.set_value(&bins, &due, day("2999-01-31T18:00")).unwrap();
+        workspace.set_repeat(&bins, Repeat::parse("month")).unwrap();
+        workspace.set_remind(&bins, Remind::parse("1 hour")).unwrap();
+        assert!(read(&folder, "Tasks/Bins.md").contains("\nrepeat_every: \"month\"\nremind_before: \"1 hour\"\n"));
+
+        let mut workspace = folder.open();
+        assert_eq!(workspace.node(&bins).unwrap().row.repeat, Repeat::parse("1 month"));
+        workspace.set_value(&bins, &done, Value::Checked(true)).unwrap();
+        for workspace in [&workspace, &folder.open()] {
+            let rows: Vec<&Row> = workspace.rows(&tasks).collect();
+            assert_eq!(rows.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), ["Bins", "Bins", "Last"]);
+            assert!(workspace.is_done(&rows[0].id) && !workspace.is_done(&rows[1].id));
+            assert_eq!(rows[0].values[&due], day("2999-01-31T18:00"));
+            assert_eq!(rows[1].values[&due], day("2999-02-28T18:00"));
+            assert_eq!((rows[0].repeat, rows[1].repeat), (None, Repeat::parse("month")));
+            assert_eq!(rows[1].remind, Some(Remind(60)));
+            assert_eq!(workspace.node(&rows[1].id).unwrap().body, "- [ ] glass\n- [ ] paper\n");
+        }
+        // Only getting done counts, and only once.
+        workspace.set_value(&bins, &done, Value::Checked(false)).unwrap();
+        workspace.set_value(&bins, &done, Value::Checked(true)).unwrap();
+        assert_eq!(workspace.rows(&tasks).count(), 3);
+    }
+
+    #[test]
+    fn templates_make_pages_and_are_no_rows_themselves() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let plan = workspace.add_page(None, "Plan").unwrap();
+        workspace.add_page(Some(&plan), "Inside").unwrap();
+        workspace.update(&plan, |node| node.body = "Words\n".into()).unwrap();
+        let tasks = workspace.add_database(None, "Tasks").unwrap();
+        let mut note = String::new();
+        workspace
+            .update_database(&tasks, |data| note = data.add_property("Note", PropertyKind::Text))
+            .unwrap();
+        let usual = workspace.add_page(Some(&tasks), "Usual").unwrap();
+        workspace.set_value(&usual, &note, Value::Text("hello".into())).unwrap();
+        workspace.set_template(&plan, true).unwrap();
+        workspace.set_template(&usual, true).unwrap();
+
+        let mut workspace = folder.open();
+        assert_eq!(titles(workspace.templates(None).into_iter()), ["Plan"]);
+        assert_eq!(titles(workspace.templates(Some(&tasks)).into_iter()), ["Usual"]);
+        assert_eq!(workspace.rows(&tasks).count(), 0);
+        let made = workspace.make_from(&plan).unwrap();
+        assert_eq!(workspace.node(&made).unwrap().body, "Words\n");
+        assert_eq!(titles(workspace.children(Some(&made))), ["Inside"]);
+        let row = workspace.make_from(&usual).unwrap();
+        let rows: Vec<&Row> = workspace.rows(&tasks).collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id.as_str(), rows[0].title.as_str()), (row.as_str(), "Usual"));
+        assert_eq!(rows[0].values[&note], Value::Text("hello".into()));
+        // A property that is gone is gone from templates too.
+        workspace
+            .update_database(&tasks, |data| data.properties.retain(|property| property.id != note))
+            .unwrap();
+        assert!(!read(&folder, "Tasks/Usual.md").contains("Note"));
+        // One in the bin makes nothing, and is one again when it is back.
+        workspace.move_to_trash(&plan).unwrap();
+        assert!(workspace.templates(None).is_empty());
+        workspace.restore(&plan).unwrap();
+        assert_eq!(workspace.templates(None).len(), 1);
     }
 
     #[test]

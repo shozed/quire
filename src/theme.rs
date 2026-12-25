@@ -175,6 +175,11 @@ pub fn symbol_inked(name: &str, size: Pixels, color: Color) -> gpui::AnyElement 
         .into_any_element()
 }
 
+/// A symbol on something in the accent colour.
+pub fn symbol_white(name: &str, size: Pixels) -> gpui::AnyElement {
+    symbol(name, size, SystemColor::AlternateSelectedControlText)
+}
+
 pub fn symbol(name: &str, size: Pixels, color: SystemColor) -> gpui::AnyElement {
     symbol_weighted(name, size, FontWeight::NORMAL, color)
 }

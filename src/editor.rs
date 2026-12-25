@@ -29,7 +29,7 @@ use quire_core::marks::Mark;
 use quire_core::store::Typeface;
 use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, markdown};
 
-use crate::color_menu;
+use crate::drop_down;
 use crate::field::{Field, FieldEvent, from_utf16, to_utf16};
 use crate::ink::{Icon, icon_of};
 use crate::keys::*;
@@ -2762,9 +2762,17 @@ impl Editor {
     ) {
         let current = self.document.color(background);
         cx.spawn_in(window, async move |editor, cx| {
-            let Some(color) = color_menu::ask(current, button) else {
+            // None is ticked if the text has several.
+            let entries = Color::ALL.map(|color| {
+                let entry = MenuEntry::item(color.label()).dot(theme::dot(color));
+                entry.checked(current == Some(Some(color)))
+            });
+            let none = MenuEntry::item("Default").checked(current == Some(None));
+            let entries: Vec<_> = std::iter::once(none).chain(entries).collect();
+            let Some(row) = drop_down::ask(&entries, button) else {
                 return;
             };
+            let color = row.checked_sub(1).map(|row| Color::ALL[row]);
             let _ = editor.update(cx, |editor, cx| {
                 editor.document.restyle(|style| {
                     *if background { &mut style.background } else { &mut style.color } = color;
@@ -3446,7 +3454,7 @@ impl Render for Editor {
             DeleteToStart => |e, cx| e.erase_to_row_start(cx),
         );
         let page = actions_on!(page, cx,
-            SoftEnter => |e, cx| { e.document.insert_plain("\n"); e.touched(cx) },
+            SoftEnter => |e, cx| { e.document.break_line(); e.touched(cx) },
             Tab => |e, cx| e.tab(true, cx),
             BackTab => |e, cx| e.tab(false, cx),
             Escape => |e, cx| e.escape(cx),

@@ -1,6 +1,7 @@
 //! The window: the sidebar with all pages, the toolbar, and the page that is open.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -42,11 +43,13 @@ use crate::menu::Menu;
 use crate::menus;
 use crate::nesting::{self, Nested, Row};
 use crate::page::{PageEvent, PageView};
+use crate::pdf;
 use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
 use crate::prefs;
 use crate::settings::Settings;
 use crate::tab_bar::{Face, Shown, TabBar, TabEvent};
 use crate::tabs::{Place, Tab, Tabs};
+use crate::tex;
 use crate::theme;
 use crate::top_bar::top_bar;
 use crate::trade;
@@ -77,8 +80,20 @@ enum Act {
     FullWidth,
     SmallText,
     Font(Typeface),
+    Template,
     Markdown,
     Html,
+    Pdf,
+}
+
+/// What the palette is open for.
+#[derive(Clone, Debug, PartialEq)]
+enum Aim {
+    Open,
+    /// To move this page into what is picked.
+    Move(String),
+    /// To make a page like the one that is picked.
+    Template,
 }
 
 /// Says more about the tab under the pointer.
@@ -94,8 +109,7 @@ struct Hint {
 struct Palette {
     typed: String,
     index: usize,
-    /// The page to move to what is picked, rather than opening that.
-    moving: Option<String>,
+    aim: Aim,
     /// Whether its field is to take the keys once it is there.
     asks: Cell<bool>,
 }
@@ -148,7 +162,13 @@ impl Focusable for Shell {
 }
 
 /// `whole` for the toolbar's menu, which has what is about the page itself too.
-fn page_menu(node: Option<&Node>, database: bool, favorite: bool, whole: bool) -> Menu<Act> {
+fn page_menu(
+    node: Option<&Node>,
+    database: bool,
+    favorite: bool,
+    template: bool,
+    whole: bool,
+) -> Menu<Act> {
     let look = node.map(|node| node.look.clone()).unwrap_or_default();
     let star = if favorite {
         ("Remove from Favourites", "star.slash")
@@ -161,7 +181,8 @@ fn page_menu(node: Option<&Node>, database: bool, favorite: bool, whole: bool) -
             "doc.plaintext",
             Act::Markdown,
         )
-        .item("HTML…", "globe", Act::Html);
+        .item("HTML…", "globe", Act::Html)
+        .item("PDF…", "doc.richtext", Act::Pdf);
     let fonts = Menu::new().each(
         [
             ("System", Typeface::System),
@@ -199,6 +220,11 @@ fn page_menu(node: Option<&Node>, database: bool, favorite: bool, whole: bool) -
                     .entry(small, Act::SmallText)
                     .entry(wide, Act::FullWidth)
             })
+            .separator()
+            .entry(
+                MenuEntry::item("Use as Template").symbol("doc.on.doc").checked(template),
+                Act::Template,
+            )
             .separator()
         })
         .item("Duplicate", "plus.square.on.square", Act::Duplicate)
@@ -477,15 +503,16 @@ impl Shell {
         let tab = self.tabs.here();
         let workspace = self.library.as_ref().map(|library| &library.read(cx).workspace);
         let node = self.current().zip(workspace).and_then(|(id, workspace)| {
-            Some((workspace.node(&id)?, workspace.is_favorite(&id)))
+            Some((workspace.node(&id)?, workspace.is_favorite(&id), workspace.is_template(&id)))
         });
         menus::tell(menus::Here {
             back: tab.at > 0,
             onward: tab.at + 1 < tab.history.len(),
             page: node.is_some(),
-            text: node.is_some_and(|(node, _)| node.database.is_none()),
-            favorite: node.is_some_and(|(_, favorite)| favorite),
-            look: node.map(|(node, _)| node.look.clone()).unwrap_or_default(),
+            text: node.is_some_and(|(node, ..)| node.database.is_none()),
+            favorite: node.is_some_and(|(_, favorite, _)| favorite),
+            template: node.is_some_and(|(.., template)| template),
+            look: node.map(|(node, ..)| node.look.clone()).unwrap_or_default(),
         });
     }
 
@@ -776,6 +803,27 @@ impl Shell {
         }
     }
 
+    fn make_from(&mut self, template: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // What was just typed in it belongs in what is made from it.
+        self.flush(cx);
+        let made = self.attempt("make a page", cx, |workspace| workspace.make_from(template));
+        if let Some(id) = made {
+            self.go(Place::Page(id), window, cx);
+            if let Some(page) = &self.page {
+                page.update(cx, |page, cx| page.focus_title(window, cx));
+            }
+        }
+    }
+
+    /// Undoes in a database that is open, when no text has the keys.
+    fn undo(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(agenda) = &self.agenda {
+            agenda.update(cx, |agenda, cx| agenda.undo(back, cx));
+        } else if let Some(page) = &self.page {
+            page.update(cx, |page, cx| page.undo(back, window, cx));
+        }
+    }
+
     // ------------------------------------------------------------ what a page's menu does
 
     fn act(&mut self, act: Act, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -800,7 +848,7 @@ impl Shell {
                     self.go(Place::Page(copy), window, cx);
                 }
             }
-            Act::Move => self.open_palette(Some(id.to_owned()), window, cx),
+            Act::Move => self.open_palette(Aim::Move(id.to_owned()), window, cx),
             Act::CopyLink => {
                 let workspace = &library.read(cx).workspace;
                 if let Some(node) = workspace.node(id) {
@@ -855,7 +903,14 @@ impl Shell {
             Act::FullWidth => self.look(id, cx, |look| look.full_width = !look.full_width),
             Act::SmallText => self.look(id, cx, |look| look.small_text = !look.small_text),
             Act::Font(font) => self.look(id, cx, |look| look.typeface = font),
+            Act::Template => {
+                let on = !library.read(cx).workspace.is_template(id);
+                self.attempt("remember the template", cx, |workspace| {
+                    workspace.set_template(id, on)
+                });
+            }
             Act::Markdown | Act::Html => self.export(id, act == Act::Html, cx),
+            Act::Pdf => self.export_pdf(id, cx),
         }
         cx.notify();
     }
@@ -911,6 +966,49 @@ impl Shell {
         .detach();
     }
 
+    fn export_pdf(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let title = library.read(cx).workspace.node(id).map(|node| node.title().to_owned());
+        let Some(title) = title else {
+            return;
+        };
+        let name = format!("{}.pdf", title.replace(['/', ':'], "-"));
+        let folder = std::env::home_dir().unwrap_or_default().join("Downloads");
+        let asked = cx.prompt_for_new_path(&folder, Some(&name));
+        let equations = trade::equations(&library.read(cx).workspace, id);
+        let id = id.to_owned();
+        cx.spawn(async move |shell, cx| {
+            let Ok(Ok(Some(path))) = asked.await else {
+                return;
+            };
+            let set = cx.background_spawn(async move {
+                let set = equations.into_iter().filter_map(|(source, display)| {
+                    let html = tex::html(&source, display)?;
+                    Some(((source, display), html))
+                });
+                set.collect::<HashMap<_, _>>()
+            });
+            let set = set.await;
+            let html = library.read_with(cx, |library, _| {
+                trade::page_with(&library.workspace, &id, &|source, display| {
+                    set.get(&(source.to_owned(), display)).cloned()
+                })
+            });
+            let done = pdf::write(&html, &path, cx).await;
+            if let Err(error) = done {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.trouble = Some(format!("Could not export: {error}"));
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
@@ -945,7 +1043,7 @@ impl Shell {
 
     fn open_palette(
         &mut self,
-        moving: Option<String>,
+        aim: Aim,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -957,7 +1055,7 @@ impl Shell {
         self.palette = Some(Palette {
             typed: String::new(),
             index: 0,
-            moving,
+            aim,
             asks: Cell::new(true),
         });
         cx.notify();
@@ -995,7 +1093,12 @@ impl Shell {
                 excerpt: excerpt.into(),
             }
         };
-        if let Some(moving) = &palette.moving {
+        if palette.aim == Aim::Template {
+            let templates = workspace.templates(None).into_iter();
+            let fitting = templates.filter(|node| matches(node.title(), &query).is_some());
+            return fitting.map(|node| entry(&node.row.id, String::new())).collect();
+        }
+        if let Aim::Move(moving) = &palette.aim {
             let database = workspace.node(moving).is_some_and(Node::is_database);
             let mut list: Vec<(usize, &Node)> = workspace
                 .nodes()
@@ -1029,13 +1132,14 @@ impl Shell {
     }
 
     fn pick(&mut self, picked: Found, window: &mut Window, cx: &mut Context<Self>) {
-        let moving = self.palette.take().and_then(|palette| palette.moving);
-        let target = match (picked, moving) {
+        let aim = self.palette.take().map_or(Aim::Open, |palette| palette.aim);
+        let target = match (picked, aim) {
             (Found::Create(title), _) => return self.create(None, &title, false, window, cx),
-            (Found::Page { id, .. }, None) => return self.go(Place::Page(id), window, cx),
-            (Found::TopLevel, None) => return,
-            (Found::Page { id, .. }, Some(moving)) => (Some(id), moving),
-            (Found::TopLevel, Some(moving)) => (None, moving),
+            (Found::Page { id, .. }, Aim::Open) => return self.go(Place::Page(id), window, cx),
+            (Found::Page { id, .. }, Aim::Template) => return self.make_from(&id, window, cx),
+            (Found::TopLevel, Aim::Open | Aim::Template) => return,
+            (Found::Page { id, .. }, Aim::Move(moving)) => (Some(id), moving),
+            (Found::TopLevel, Aim::Move(moving)) => (None, moving),
         };
         let (parent, moving) = target;
         self.attempt("move the page", cx, |workspace| {
@@ -1072,14 +1176,18 @@ impl Shell {
                 Found::Create(title) => row(Icon::Symbol("plus"), format!("New page “{title}”")),
             }
         });
-        let moves = palette.moving.is_some();
+        let (symbol, hint) = match palette.aim {
+            Aim::Open => ("magnifyingglass", "Search or open a page…"),
+            Aim::Move(_) => ("arrow.turn.down.right", "Move to…"),
+            Aim::Template => ("doc.on.doc", "New page from…"),
+        };
         let list = List {
-            dress: Dress::Search {
-                symbol: if moves { "arrow.turn.down.right" } else { "magnifyingglass" },
-            },
+            dress: Dress::Search { symbol },
             rows: rows.collect(),
             chosen: palette.index,
-            none: if workspace.nodes().next().is_none() {
+            none: if palette.aim == Aim::Template && workspace.templates(None).is_empty() {
+                "No templates yet. Open a page and choose Page ▸ Use as Template."
+            } else if workspace.nodes().next().is_none() {
                 "No pages yet. Press ⌘N for a new one."
             } else {
                 "Nothing found"
@@ -1097,7 +1205,7 @@ impl Shell {
             ListEvent::Pick(index) => shell.pick_at(index, window, cx),
         });
         let mut field = native_text_field("palette-field", &palette.typed)
-            .placeholder(if moves { "Move to…" } else { "Search or open a page…" })
+            .placeholder(hint)
             .borderless()
             .font_size(20.)
             .stretch()
@@ -1151,7 +1259,7 @@ impl Shell {
                             let nowhere = shell.tabs.here().place == Place::Nothing;
                             match &shell.palette {
                                 // The click has taken the keys from the field, which stays.
-                                Some(palette) if nowhere && palette.moving.is_none() => {
+                                Some(palette) if nowhere && palette.aim == Aim::Open => {
                                     palette.asks.set(true);
                                 }
                                 _ => shell.palette = None,
@@ -1209,7 +1317,7 @@ impl Shell {
             }
             let favorite = favorites.borrow().iter().any(|favorite| favorite == id);
             let database = databases.borrow().iter().any(|database| database == id);
-            page_menu(None, database, favorite, false)
+            page_menu(None, database, favorite, false, false)
         };
         let shown = menu.clone();
         let entity = cx.entity();
@@ -1387,7 +1495,8 @@ impl Shell {
         let workspace = self.library.as_ref().map(|library| &library.read(cx).workspace);
         let node = workspace.and_then(|workspace| workspace.node(&id));
         let favorite = workspace.is_some_and(|workspace| workspace.is_favorite(&id));
-        page_menu(node, node.is_some_and(Node::is_database), favorite, true)
+        let template = workspace.is_some_and(|workspace| workspace.is_template(&id));
+        page_menu(node, node.is_some_and(Node::is_database), favorite, template, true)
     }
 
     fn fill_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1437,7 +1546,7 @@ impl Shell {
             ToolbarItem::symbol("search", "magnifyingglass", "Search")
                 .tool_tip("Search all pages (⌘P)")
                 .on_click(run(|shell, window, cx| {
-                    shell.open_palette(None, window, cx);
+                    shell.open_palette(Aim::Open, window, cx);
                 })),
             ToolbarItem::symbol("new", "square.and.pencil", "New Page")
                 .tool_tip("New page (⌘N)")
@@ -1807,7 +1916,7 @@ impl Render for Shell {
         // A tab with nothing in it always asks what to open.
         if self.tabs.here().place == Place::Nothing {
             if self.palette.is_none() {
-                self.open_palette(None, window, cx);
+                self.open_palette(Aim::Open, window, cx);
             }
         }
         // While the field is still there, or the window would keep the keys to itself.
@@ -1862,6 +1971,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &NewPage, window, cx| {
                 shell.create(None, "", false, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &NewFromTemplate, window, cx| {
+                shell.open_palette(Aim::Template, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &NewSubpage, window, cx| {
                 let here = shell.current();
                 shell.create(here, "", false, window, cx);
@@ -1874,7 +1986,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &Import, window, cx| shell.import(window, cx)))
             .on_action(cx.listener(|shell, _: &QuickOpen, window, cx| {
-                shell.open_palette(None, window, cx);
+                shell.open_palette(Aim::Open, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Back, window, cx| shell.step(-1, window, cx)))
             .on_action(cx.listener(|shell, _: &Forward, window, cx| shell.step(1, window, cx)))
@@ -1887,6 +1999,8 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &ShowTrash, window, cx| {
                 shell.go(Place::Trash, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &Undo, window, cx| shell.undo(true, window, cx)))
+            .on_action(cx.listener(|shell, _: &Redo, window, cx| shell.undo(false, window, cx)))
             .on_action(cx.listener(|shell, _: &FindInPage, window, cx| {
                 shell.find(None, window, cx);
             }))
@@ -1935,6 +2049,8 @@ impl Render for Shell {
             EditIcon => Act::Icon,
             ExportMarkdown => Act::Markdown,
             ExportHtml => Act::Html,
+            ExportPdf => Act::Pdf,
+            ToggleTemplate => Act::Template,
         );
         let text_under = match (&self.tabs.here().place, &self.page) {
             (Place::Page(_), Some(page)) => page.read(cx).is_text_under(cx),

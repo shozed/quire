@@ -1,13 +1,15 @@
 //! A database on screen: its views, and the editing of properties, options and values. It also
 //! shows the properties of a single row, at the top of that row's page.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use chrono::{Datelike, Days, Months, NaiveDate, NaiveTime};
 use gpui::{
-    AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, MouseButton, MouseMoveEvent, ObjectFit, Pixels, Render, ScrollHandle, SharedString,
-    Stateful, Window, div, img, prelude::*, px,
+    Stateful, Window, canvas, div, img, prelude::*, px,
 };
 use native_gpui::{ControlSize, MenuEntry, NativeButton, native_button};
 use native_gpui::tokens::SystemColor;
@@ -16,18 +18,23 @@ use quire_core::database::{
     Calculation, Choice, Database, Filter, Group, Layout, NumberFormat, Property, PropertyKind,
     Row, Sort, Test, Value, View, plain_number, value_of,
 };
-use quire_core::date::{DateRange, Stamp, month_grid};
+use quire_core::date::{DateRange, Repeat, Stamp, month_grid};
+use quire_core::history::Scope;
 use quire_core::store::{Node, UNTITLED, Workspace};
 use quire_core::{BlockKind, formula};
 
+use crate::drop_down;
 use crate::editor::{matches, panel};
 use crate::field::{Field, FieldEvent};
+use crate::keys::{Redo, Undo};
 use crate::library::Library;
 use crate::line::Look;
 use crate::menu::{Menu, colors, menu_on};
 use crate::month;
 use crate::page::{below, icon};
+use crate::pinned::Column;
 use crate::theme;
+use crate::timing::{self, Timing};
 
 const TEXT: Pixels = px(13.);
 /// Rows drawn before one asks for more.
@@ -78,6 +85,13 @@ struct Editing {
 
 #[derive(Clone)]
 enum Act {
+    New,
+    FromTemplate(String),
+    NewTemplate,
+    /// Has a row be there to make others from, or be one itself again.
+    Template(String),
+    DropTemplate(String),
+    Timing(String, Timing),
     Rename(String),
     EditFormula(String),
     Kind(String, PropertyKind),
@@ -279,19 +293,6 @@ fn time_toggled(range: DateRange) -> DateRange {
     }
 }
 
-/// Moves a range of days so that it starts on `day`, at the same time and for as long.
-pub fn moved_to(range: DateRange, day: NaiveDate) -> DateRange {
-    let by = day - range.start.date;
-    let shift = |stamp: Stamp| Stamp {
-        date: stamp.date + by,
-        time: stamp.time,
-    };
-    DateRange {
-        start: shift(range.start),
-        end: range.end.map(shift),
-    }
-}
-
 pub fn title_of(row: &Row) -> &str {
     if row.title.is_empty() {
         UNTITLED
@@ -375,7 +376,7 @@ impl Records {
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Database)) {
         let id = self.database.clone();
         self.library.update(cx, |library, cx| {
-            library.attempt("change the database", cx, |workspace| {
+            library.change(&id, "change the database", cx, |workspace| {
                 workspace.update_database(&id, change)
             });
         });
@@ -393,8 +394,9 @@ impl Records {
     }
 
     fn set(&mut self, row: &str, property: &str, value: Value, cx: &mut Context<Self>) {
+        let database = self.database.clone();
         self.library.update(cx, |library, cx| {
-            library.attempt("save the value", cx, |workspace| {
+            library.change(&database, "save the value", cx, |workspace| {
                 workspace.set_value(row, property, value)
             });
         });
@@ -502,6 +504,12 @@ impl Records {
             return;
         };
         cx.notify();
+        self.keep(editing, cx);
+        // What ends the typing, such as a click on “New”, is a step of its own.
+        self.library.update(cx, |library, _| library.settle());
+    }
+
+    fn keep(&mut self, editing: Editing, cx: &mut Context<Self>) {
         let text = editing.field.read(cx).text().to_owned();
         let trimmed = text.trim().to_owned();
         match (editing.spot, editing.task) {
@@ -511,8 +519,9 @@ impl Records {
                     return;
                 };
                 if kind == PropertyKind::Title {
+                    let database = self.database.clone();
                     self.library.update(cx, |library, cx| {
-                        library.attempt("rename the page", cx, |workspace| {
+                        library.change(&database, "rename the page", cx, |workspace| {
                             workspace.rename(&row, &trimmed)
                         });
                         // The page around it may well link to it.
@@ -551,7 +560,7 @@ impl Records {
                     .any(|option| option.name == trimmed);
                 if !taken {
                     self.library.update(cx, |library, cx| {
-                        library.attempt("rename the option", cx, |workspace| {
+                        library.change(&database, "rename the option", cx, |workspace| {
                             workspace.rename_choice(&database, &id, &from, &trimmed)
                         });
                     });
@@ -865,6 +874,21 @@ impl Records {
         .detach();
     }
 
+    /// Takes back the last step that is to be seen here, or does it again.
+    pub fn undo(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A field that this was asked from has nothing typed in it, and may be in a row that goes.
+        if self.editing.is_some() {
+            self.close(window, cx);
+        }
+        let database = self.database.clone();
+        let only = self.only.clone();
+        let scope = match &only {
+            Some(row) => Scope::Row { database: &database, row },
+            None => Scope::Database(&database),
+        };
+        self.library.update(cx, |library, cx| library.undo(scope, back, cx));
+    }
+
     // ------------------------------------------------------------ rows
 
     fn arranged<'a>(&self, cx: &'a App) -> Vec<&'a Row> {
@@ -876,15 +900,12 @@ impl Records {
         data.arrange(workspace, view, rows, Stamp::today().date)
     }
 
-    /// Makes a row that the view will show: with the group's value, and what its filter asks for.
-    fn add_row(
-        &mut self,
-        with: Vec<(String, Value)>,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.commit(cx);
+    fn is_table(&self, cx: &App) -> bool {
+        self.current(cx).is_some_and(|view| view.layout == Layout::Table)
+    }
+
+    /// The values that a row needs for the view to show it, as far as its filter says so.
+    fn asked_for(&self, cx: &App) -> Vec<(String, Value)> {
         let mut values = Vec::new();
         if let (Some(data), Some(view)) = (self.data(cx), self.current(cx))
             && let Filter::All(rules) = &view.filter
@@ -911,10 +932,41 @@ impl Records {
                 values.push((property.clone(), value));
             }
         }
+        values
+    }
+
+    /// Makes a row like a template.
+    fn add_like(&mut self, template: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let values = self.asked_for(cx);
+        let database = self.database.clone();
+        let made = self.library.update(cx, |library, cx| {
+            library.change(&database, "make a page", cx, |workspace| {
+                let id = workspace.make_from(template)?;
+                if !values.is_empty() {
+                    workspace.update(&id, |node| node.row.values.extend(values))?;
+                }
+                Ok(id)
+            })
+        });
+        if let Some(id) = made {
+            self.begin(id, !self.is_table(cx), window, cx);
+        }
+    }
+
+    /// Makes a row that the view will show: with the group's value, and what its filter asks for.
+    fn add_row(
+        &mut self,
+        with: Vec<(String, Value)>,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit(cx);
+        let mut values = self.asked_for(cx);
         values.extend(with);
         let database = self.database.clone();
         let made = self.library.update(cx, |library, cx| {
-            library.attempt("make a page", cx, |workspace| {
+            library.change(&database, "make a page", cx, |workspace| {
                 let id = workspace.add_page(Some(&database), "")?;
                 if !values.is_empty() {
                     workspace.update(&id, |node| node.row.values.extend(values))?;
@@ -922,9 +974,13 @@ impl Records {
                 Ok(id)
             })
         });
-        let Some(id) = made else {
-            return;
-        };
+        if let Some(id) = made {
+            self.begin(id, open, window, cx);
+        }
+    }
+
+    /// Goes on with a new row: on its page, or with its title where it is.
+    fn begin(&mut self, id: String, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.limit = self.limit.max(self.arranged(cx).len());
         let title = self
             .data(cx)
@@ -986,7 +1042,7 @@ impl Records {
         let range = self
             .value(&dragged.id, property, cx)
             .date()
-            .map_or(DateRange::on(Stamp::day(day)), |range| moved_to(range, day));
+            .map_or(DateRange::on(Stamp::day(day)), |range| range.moved_to(day));
         self.set(&dragged.id, property, Value::Date(range), cx);
     }
 
@@ -994,11 +1050,11 @@ impl Records {
         let database = self.database.clone();
         let index = self
             .workspace(cx)
-            .rows(&database)
+            .all_rows(&database)
             .position(|row| row.id == before);
         if let Some(index) = index {
             self.library.update(cx, |library, cx| {
-                library.attempt("move the row", cx, |workspace| {
+                library.change(&database, "move the row", cx, |workspace| {
                     workspace.move_to(&dragged.id, Some(&database), index)
                 });
             });
@@ -1008,6 +1064,14 @@ impl Records {
     // ------------------------------------------------------------ what the menus do
 
     fn act(&mut self, act: &Act, window: &mut Window, cx: &mut Context<Self>) {
+        if let Act::Timing(row, timing) = act {
+            // The dates that this may have been picked beside stay open for more.
+            let database = self.database.clone();
+            self.library.update(cx, |library, cx| {
+                library.change(&database, "save the page", cx, |workspace| timing.set(workspace, row));
+            });
+            return;
+        }
         self.commit(cx);
         match act.clone() {
             Act::Rename(id) => {
@@ -1237,16 +1301,17 @@ impl Records {
             }),
             Act::Open(id) => cx.emit(RecordsEvent::Open(id)),
             Act::CopyRow(id) => {
+                let database = self.database.clone();
                 self.library.update(cx, |library, cx| {
-                    library.attempt("copy the page", cx, |workspace| workspace.duplicate(&id));
+                    library.change(&database, "copy the page", cx, |workspace| workspace.duplicate(&id));
                 });
             }
             Act::InsertBelow(id) => {
                 let database = self.database.clone();
                 let made = self.library.update(cx, |library, cx| {
-                    library.attempt("make a page", cx, |workspace| {
+                    library.change(&database, "make a page", cx, |workspace| {
                         let new = workspace.add_page(Some(&database), "")?;
-                        let at = workspace.rows(&database).position(|row| row.id == id);
+                        let at = workspace.all_rows(&database).position(|row| row.id == id);
                         workspace.move_to(&new, Some(&database), at.map_or(0, |at| at + 1))?;
                         Ok(new)
                     })
@@ -1256,6 +1321,30 @@ impl Records {
                     self.edit_cell(&new, &title, 0, window, cx);
                 }
             }
+            Act::New => self.add_row(Vec::new(), !self.is_table(cx), window, cx),
+            Act::FromTemplate(id) => self.add_like(&id, window, cx),
+            Act::NewTemplate => {
+                let database = self.database.clone();
+                let made = self.library.update(cx, |library, cx| {
+                    library.attempt("make a template", cx, |workspace| {
+                        let id = workspace.add_page(Some(&database), "")?;
+                        workspace.set_template(&id, true)?;
+                        Ok(id)
+                    })
+                });
+                if let Some(id) = made {
+                    cx.emit(RecordsEvent::Open(id));
+                }
+            }
+            Act::Template(id) | Act::DropTemplate(id) => {
+                let on = !self.workspace(cx).is_template(&id);
+                self.library.update(cx, |library, cx| {
+                    library.attempt("remember the template", cx, |workspace| {
+                        workspace.set_template(&id, on)
+                    });
+                });
+            }
+            Act::Timing(..) => {}
             Act::LinkRow(id) => {
                 if let Some(node) = self.workspace(cx).node(&id) {
                     let link = format!("[{}](page:{id})", node.title());
@@ -1264,8 +1353,9 @@ impl Records {
                 }
             }
             Act::TrashRow(id) => {
+                let database = self.database.clone();
                 self.library.update(cx, |library, cx| {
-                    library.attempt("move the page to the bin", cx, |workspace| {
+                    library.change(&database, "move the page to the bin", cx, |workspace| {
                         workspace.move_to_trash(&id)
                     });
                 });
@@ -1649,15 +1739,37 @@ impl Records {
         let table = self
             .current(cx)
             .is_some_and(|view| view.layout == Layout::Table && view.sorts.is_empty());
-        Menu::new()
+        let menu = Menu::new()
             .item("Open", "arrow.up.left.and.arrow.down.right", Act::Open(id.to_owned()))
             .when(table, |menu| {
                 menu.item("Insert Below", "arrow.down.to.line", Act::InsertBelow(id.to_owned()))
             })
             .item("Duplicate", "plus.square.on.square", Act::CopyRow(id.to_owned()))
             .item("Copy Link", "link", Act::LinkRow(id.to_owned()))
+            .item("Use as Template", "doc.on.doc", Act::Template(id.to_owned()));
+        timing::submenus(menu, self.workspace(cx), id, |timing| Act::Timing(id.to_owned(), timing))
             .separator()
             .item("Move to Bin", "trash", Act::TrashRow(id.to_owned()))
+    }
+
+    /// What there is to make a row from.
+    fn template_menu(&self, cx: &App) -> Menu<Act> {
+        let templates = || self.workspace(cx).templates(Some(&self.database)).into_iter();
+        let edit = Menu::new().each(templates(), |menu, node| {
+            menu.item(node.title(), "", Act::Open(node.row.id.clone()))
+        });
+        let drop = Menu::new().each(templates(), |menu, node| {
+            menu.item(node.title(), "", Act::DropTemplate(node.row.id.clone()))
+        });
+        Menu::new()
+            .item("Empty Page", "doc", Act::New)
+            .each(templates(), |menu, node| {
+                menu.item(node.title(), "doc.on.doc", Act::FromTemplate(node.row.id.clone()))
+            })
+            .separator()
+            .item("New Template", "plus", Act::NewTemplate)
+            .submenu("Edit Template", "pencil", edit)
+            .submenu("Make an Ordinary Page", "arrow.uturn.backward", drop)
     }
 
     fn rule_menu(&self, index: usize, cx: &App) -> Menu<Act> {
@@ -1869,6 +1981,7 @@ impl Records {
             None => self.show(property, &value, wrap, cx),
         };
         let address = Self::address(property, &value);
+        let is_day = data.and_then(Database::day_property).is_some_and(|day| day.id == property.id);
         let (id, column) = (row.id.clone(), property.id.clone());
         div()
             .id(SharedString::from(format!("value-{key}")))
@@ -1893,7 +2006,9 @@ impl Records {
                         matches!(property.kind, PropertyKind::Number { .. }) && !wrap,
                         |value| value.flex().justify_end(),
                     )
-                    .child(content),
+                    .when(is_day, |value| value.flex().items_center().gap(px(6.)))
+                    .child(content)
+                    .when(is_day, |value| value.children(timing::signs(row))),
             )
             .when_some(address, |cell, address| {
                 cell.child(
@@ -2117,7 +2232,7 @@ impl Records {
     fn try_formula(&self, own: &str, source: &str, cx: &App) -> Div {
         let workspace = self.workspace(cx);
         let open = |row: &&Row| self.only.as_ref().is_none_or(|only| row.id == *only);
-        let row = workspace.rows(&self.database).find(open);
+        let row = workspace.all_rows(&self.database).find(open);
         let line = div().px_2().pt_2().text_size(px(12.));
         let (Some(data), Some(row)) = (self.data(cx), row) else {
             return line;
@@ -2267,7 +2382,83 @@ impl Records {
                         },
                     ))),
             )
+            .children(self.draw_timing(editing, timed, cx))
             .into_any_element()
+    }
+
+    /// What else there is to say about the day a row is due by.
+    fn draw_timing(&self, editing: &Editing, timed: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let Spot::Cell(id, property, _) = &editing.spot else {
+            return None;
+        };
+        let workspace = self.workspace(cx);
+        let row = &workspace.node(id)?.row;
+        if self.data(cx)?.day_property()?.id != *property {
+            return None;
+        }
+        let (_, doable) = timing::fits(workspace, id);
+        // A menu that opens as that of a right click has AutoFill in it, as the keys go to the date.
+        let line = |key: &'static str, symbol: &'static str, name: &'static str, now: String, menu: Menu<Timing>| {
+            let menu = Rc::new(menu);
+            let id = id.clone();
+            let place = Rc::new(Cell::new(Bounds::default()));
+            let placed = place.clone();
+            div()
+                .id(key)
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .px(px(6.))
+                .h(px(28.))
+                .rounded_md()
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(theme::hover()))
+                .child(div().w(px(16.)).child(theme::symbol(symbol, px(12.), SystemColor::SecondaryLabel)))
+                .child(div().flex_1().child(name))
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| ()).absolute().size_full())
+                        .child(div().text_color(theme::secondary()).child(now))
+                        .child(theme::symbol("chevron.up.chevron.down", px(9.), SystemColor::SecondaryLabel)),
+                )
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let (menu, id, place) = (menu.clone(), id.clone(), place.get());
+                    cx.spawn_in(window, async move |records, cx| {
+                        let picked = drop_down::ask(&menu.entries, place);
+                        let Some(Some(timing)) = picked.and_then(|row| menu.picks.get(row)) else {
+                            return;
+                        };
+                        let act = Act::Timing(id, *timing);
+                        records.update_in(cx, |records, window, cx| records.act(&act, window, cx)).ok();
+                    })
+                    .detach();
+                }))
+        };
+        let (remind, repeat) = (row.remind, row.repeat);
+        let never = || "Never".to_owned();
+        let remind = line(
+            "remind",
+            "bell",
+            "Remind Me",
+            remind.map_or_else(never, |own| own.label(timed)),
+            timing::remind_menu(remind, timed, |timing| timing),
+        );
+        let repeat = doable.then(|| {
+            let menu = timing::repeat_menu(repeat, |timing| timing);
+            line("repeat", "repeat", "Repeat", repeat.map_or_else(never, Repeat::label), menu)
+        });
+        let lines = div()
+            .mt_2()
+            .pt_1()
+            .border_t_1()
+            .border_color(theme::separator())
+            .child(remind)
+            .children(repeat);
+        Some(lines.into_any_element())
     }
 
     fn pick_day(&mut self, day: NaiveDate, window: &mut Window, cx: &mut Context<Self>) {
@@ -2430,6 +2621,15 @@ impl Records {
             )
             .opens_on_click();
         let table = view.layout == Layout::Table;
+        let half = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .py(px(4.))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(gpui::white().opacity(0.14)))
+        };
         div()
             .flex()
             .items_center()
@@ -2452,20 +2652,37 @@ impl Records {
             .child(options)
             .child(
                 div()
-                    .id("new-row")
                     .ml_1()
-                    .px(px(11.))
-                    .py(px(4.))
+                    .flex()
+                    .flex_none()
+                    .overflow_hidden()
                     .rounded_full()
-                    .cursor(CursorStyle::PointingHand)
                     .bg(theme::accent())
-                    .hover(|style| style.opacity(0.88))
                     .text_color(gpui::white())
                     .font_weight(FontWeight::MEDIUM)
-                    .child("New")
-                    .on_click(cx.listener(move |records, _, window, cx| {
-                        records.add_row(Vec::new(), !table, window, cx);
-                    })),
+                    .child(
+                        half("new-row")
+                            .pl(px(12.))
+                            .pr(px(7.))
+                            .child("New")
+                            .on_click(cx.listener(move |records, _, window, cx| {
+                                records.add_row(Vec::new(), !table, window, cx);
+                            })),
+                    )
+                    .child(div().w(px(1.)).my(px(6.)).bg(gpui::white().opacity(0.35)))
+                    .child(
+                        self.menu(
+                            "new-from",
+                            half("new-from-half")
+                                .h_full()
+                                .pl(px(6.))
+                                .pr(px(9.))
+                                .child(theme::symbol_white("chevron.down", px(9.))),
+                            |records, cx| records.template_menu(cx),
+                            cx,
+                        )
+                        .opens_on_click(),
+                    ),
             )
             .into_any_element()
     }
@@ -2640,6 +2857,19 @@ impl Records {
         let workspace = self.workspace(cx);
         let shown: Vec<&Property> = data.shown(view).collect();
         let line = theme::separator();
+        let is_title = |property: &&Property| property.kind == PropertyKind::Title;
+        // The names stay in sight. Without them, nothing does.
+        let before = shown.iter().take_while(|property| !is_title(property));
+        let left = before.fold(px(0.), |sum, property| sum + self.width(view, property));
+        let title = shown.iter().copied().find(is_title);
+        let names = Column {
+            scroll: self.across.clone(),
+            left,
+            width: title.map_or(px(0.), |property| self.width(view, property)),
+        };
+        let place_cell = |property: &&Property, cell: Div| {
+            if is_title(property) { names.hold(cell) } else { names.beside(cell) }
+        };
         let head = shown.iter().map(|property| {
             let id = property.id.clone();
             let grip = property.id.clone();
@@ -2659,7 +2889,7 @@ impl Records {
                     SystemColor::SecondaryLabel,
                 ))
                 .child(div().min_w_0().truncate().child(property.name.clone()));
-            div()
+            let cell = div()
                 .relative()
                 .flex_none()
                 .w(width)
@@ -2700,7 +2930,8 @@ impl Records {
                     (place == 0)
                         .then(|| self.popover_at(&Spot::Property(id), cx))
                         .flatten(),
-                )
+                );
+            place_cell(property, cell)
         });
         let add = self
             .menu(
@@ -2728,7 +2959,7 @@ impl Records {
             let cells = shown.iter().map(|property| {
                 let title = property.kind == PropertyKind::Title;
                 let cell = self.cell(row, property, place, false, cx);
-                div()
+                let cell = div()
                     .relative()
                     .flex()
                     .items_center()
@@ -2760,7 +2991,8 @@ impl Records {
                                 .group_hover(SharedString::from(key.clone()), |s| s.visible())
                                 .child(self.open_button(format!("open-{key}"), &row.id, cx)),
                         )
-                    })
+                    });
+                place_cell(property, cell)
             });
             let cells: Vec<_> = cells.collect();
             let line = div()
@@ -2848,7 +3080,7 @@ impl Records {
                     .group_hover(SharedString::from(format!("foot-{place}")), |s| s.visible())
                     .child("Calculate"),
             };
-            div().flex_none().w(self.width(view, property)).child(
+            let cell = div().flex_none().w(self.width(view, property)).child(
                 self.menu(
                     format!("foot-{place}-{id}"),
                     label,
@@ -2868,7 +3100,8 @@ impl Records {
                     cx,
                 )
                 .opens_on_click(),
-            )
+            );
+            place_cell(property, cell)
         });
         let foot: Vec<_> = foot.collect();
         div()
@@ -2877,7 +3110,8 @@ impl Records {
             .overflow_x_scroll()
             // Scrolling down is for the page around it, and is not to move this sideways.
             .restrict_scroll_to_axis()
-            .when(place == 0, |table| table.track_scroll(&self.across))
+            // The groups of a view go together.
+            .track_scroll(&self.across)
             .child(
                 div()
                     .flex()
@@ -2895,7 +3129,7 @@ impl Records {
                             .text_size(px(12.))
                             .text_color(theme::secondary())
                             .children(head)
-                            .child(div().w(px(38.)).h(px(31.)).child(add)),
+                            .child(names.beside(div().w(px(38.)).h(px(31.)).child(add))),
                     )
                     .children(lines)
                     .when(more > 0, |table| {
@@ -2913,14 +3147,21 @@ impl Records {
                             .id(SharedString::from(format!("new-{place}")))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
                             .h(px(32.))
                             .px_2()
                             .cursor(CursorStyle::PointingHand)
                             .hover(|style| style.bg(theme::hover()))
                             .text_color(theme::secondary())
-                            .child(theme::symbol("plus", px(11.), SystemColor::SecondaryLabel))
-                            .child("New")
+                            .child(
+                                Column { left: px(0.), ..names.clone() }.hold(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(theme::symbol("plus", px(11.), SystemColor::SecondaryLabel))
+                                        .child("New"),
+                                ),
+                            )
                             .on_click(cx.listener(move |records, _, window, cx| {
                                 records.add_row(with.clone(), false, window, cx);
                             })),
@@ -3783,15 +4024,12 @@ impl Render for Records {
             .text_color(theme::label())
             // A page this is part of must not take clicks here for its own.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_action(cx.listener(|records, _: &Undo, window, cx| records.undo(true, window, cx)))
+            .on_action(cx.listener(|records, _: &Redo, window, cx| records.undo(false, window, cx)))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|records, _, _, cx| {
-                    if records.resize.is_some() {
-                        records.finish_resize(cx);
-                    }
-                }),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(|records, _, _, cx| records.finish_resize(cx)))
+            // The line that is dragged lies over the rest, and takes the click for itself.
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|records, _, _, cx| records.finish_resize(cx)))
             .child(content)
     }
 }
@@ -3845,7 +4083,7 @@ mod tests {
     #[test]
     fn moving_a_range_keeps_its_length() {
         let range = date("2026-02-27 → 2026-03-02").unwrap();
-        let moved = moved_to(range, NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
+        let moved = range.moved_to(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
         assert_eq!(moved.to_string(), "2026-05-10/2026-05-13");
     }
 }

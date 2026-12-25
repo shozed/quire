@@ -76,6 +76,9 @@ actions!(
     app,
     [
         NewPage,
+        NewFromTemplate,
+        ToggleTemplate,
+        ExportPdf,
         NewSubpage,
         NewDatabase,
         OpenFolder,
@@ -196,6 +199,7 @@ pub fn bind(cx: &mut App) {
     ]);
     cx.bind_keys([
         KeyBinding::new("cmd-n", NewPage, None),
+        KeyBinding::new("cmd-alt-n", NewFromTemplate, None),
         KeyBinding::new("cmd-shift-n", NewSubpage, None),
         KeyBinding::new("cmd-o", OpenFolder, None),
         KeyBinding::new("cmd-p", QuickOpen, None),

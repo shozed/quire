@@ -28,6 +28,7 @@ pub struct Here {
     /// Whether it has text, and is not a database.
     pub text: bool,
     pub favorite: bool,
+    pub template: bool,
     pub look: Look,
 }
 
@@ -47,6 +48,8 @@ fn is_ticked(action: &dyn Action, here: &Here) -> Option<bool> {
         Some(here.text && here.look.small_text)
     } else if action.is::<ToggleFullWidth>() {
         Some(here.text && here.look.full_width)
+    } else if action.is::<ToggleTemplate>() {
+        Some(here.template)
     } else if action.is::<FontSystem>() {
         Some(font(Typeface::System))
     } else if action.is::<FontSerif>() {
@@ -71,7 +74,8 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
         here.text
     } else if any!(
         ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
-        NewSubpage, RevealInFinder, ExportMarkdown, ExportHtml, FindInPage
+        NewSubpage, RevealInFinder, ExportMarkdown, ExportHtml, ExportPdf,
+        ToggleTemplate, FindInPage
     ) {
         here.page
     } else {
@@ -92,6 +96,7 @@ pub fn install() {
             Command::new("New Tab", NewTab).key("cmd-t"),
             Command::new("New Page", NewPage).key("cmd-n"),
             Command::new("New Page Inside", NewSubpage).key("cmd-shift-n"),
+            Command::new("New from Template…", NewFromTemplate).key("cmd-alt-n"),
             Command::new("New Database", NewDatabase),
             Command::separator(),
             Command::new("Choose Folder…", OpenFolder).key("cmd-o"),
@@ -106,6 +111,7 @@ pub fn install() {
                 [
                     Command::new("Markdown or CSV…", ExportMarkdown),
                     Command::new("HTML…", ExportHtml),
+                    Command::new("PDF…", ExportPdf),
                 ],
             ),
             Command::new("Show in Finder", RevealInFinder).key("cmd-shift-r"),
@@ -181,6 +187,7 @@ pub fn install() {
             ),
             Command::new("Small Text", ToggleSmallText),
             Command::new("Full Width", ToggleFullWidth),
+            Command::new("Use as Template", ToggleTemplate),
             Command::separator(),
             Command::new("Duplicate", DuplicatePage),
             Command::new("Move To…", MovePage).key("cmd-shift-p"),

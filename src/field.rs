@@ -410,11 +410,16 @@ impl Render for Field {
             .on_action(cx.listener(|field, _: &Undo, _, cx| {
                 if field.document.undo() {
                     field.changed(cx);
+                } else {
+                    // There may be something to undo in what the field is in.
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(|field, _: &Redo, _, cx| {
                 if field.document.redo() {
                     field.changed(cx);
+                } else {
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(|_, _: &Enter, _, cx| cx.emit(FieldEvent::Submitted)))

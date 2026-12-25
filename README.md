@@ -32,7 +32,7 @@ You choose the folder on first launch, and can change it with File > Choose Fold
 | `Name.base` | A database: its properties and views |
 | `Name/*.md` | The rows of that database, each a page |
 | `Attachments/` | Pictures and files |
-| `.quire/` | The order of pages, favourites and the bin |
+| `.quire/` | The order of pages, favourites, which pages are templates, and the bin |
 
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
@@ -53,6 +53,15 @@ A date can be typed as `2026-01-31`, `20260131`, `31012026` or `31/01/2026`, wit
 month, or as `tomorrow`. A time may follow, as in `31/01/2026 09:30`, and `→` or `to` makes a range.
 Add Time and Add End Date, below the calendar, do the same.
 Files always have it as `2026-01-31`.
+
+The date a row is due by can also have a reminder and come round again; both are below its calendar and
+in the row's menu. macOS gives the reminder, also while Quire is closed. When a row that repeats is
+ticked off, the next one is made below it.
+
+## Templates
+
+Page > Use as Template makes a page one to start others from, with File > New from Template… (⌥⌘N). In
+a database, the templates are in the menu beside New, and are left out of its views.
 
 ## Tabs
 

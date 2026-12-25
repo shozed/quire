@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
-use crate::date::{DateRange, Stamp};
+use crate::date::{DateRange, Remind, Repeat, Stamp};
 use crate::formula;
 use crate::text::Color;
 
@@ -407,6 +407,10 @@ pub struct Row {
     pub edited: Stamp,
     /// By property id. Holds only what was typed in; see [`value_of`] for the rest.
     pub values: BTreeMap<String, Value>,
+    /// How often it is to be done again.
+    pub repeat: Option<Repeat>,
+    /// When to tell of it before its day.
+    pub remind: Option<Remind>,
 }
 
 /// Finds rows and databases by id, for relations.
@@ -1390,6 +1394,8 @@ mod tests {
                 .iter()
                 .map(|(id, value)| ((*id).to_owned(), value.clone()))
                 .collect(),
+            repeat: None,
+            remind: None,
         }
     }
 

@@ -11,6 +11,7 @@ use quire_core::Color;
 use quire_core::database::{Database, PropertyKind, Row, Value, View, value_of};
 use quire_core::date::{DateRange, Stamp};
 use quire_core::icon::Symbol;
+use quire_core::history::Scope;
 use quire_core::store::{Node, Overview, Workspace};
 
 use crate::bounce::Bounce;
@@ -18,8 +19,9 @@ use crate::library::Library;
 use crate::menu::{Menu, colors, menu_on};
 use crate::month;
 use crate::page::small_icon;
-use crate::records::{DraggedRow, moved_to, tag, title_of};
+use crate::records::{DraggedRow, tag, title_of};
 use crate::theme;
+use crate::timing::{self, Timing};
 
 /// Rows drawn of each part of the list before one asks for more.
 const FIRST: usize = 100;
@@ -42,6 +44,7 @@ pub enum AgendaEvent {
 
 #[derive(Clone)]
 enum Act {
+    Timing(String, Timing),
     /// Shows a database, or no longer.
     Choose(String, bool),
     /// Gives a database a colour, or leaves that to its icon and its place among the others.
@@ -183,6 +186,24 @@ impl Agenda {
         self.library.update(cx, |library, cx| library.attempt(what, cx, act))
     }
 
+    /// Does something to a row, or adds one, so that it can be undone.
+    fn change<T>(
+        &self,
+        database: &str,
+        what: &str,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Workspace) -> std::io::Result<T>,
+    ) -> Option<T> {
+        self.library.update(cx, |library, cx| library.change(database, what, cx, act))
+    }
+
+    /// Takes back the last step in the databases that are shown, or does it again.
+    pub fn undo(&mut self, back: bool, cx: &mut Context<Self>) {
+        let chosen = self.library.read(cx).workspace.chosen(self.overview);
+        let shown: Vec<String> = chosen.into_iter().map(|node| node.row.id.clone()).collect();
+        self.library.update(cx, |library, cx| library.undo(Scope::Rows(&shown), back, cx));
+    }
+
     fn act(&mut self, act: &Act, cx: &mut Context<Self>) {
         match act {
             Act::Choose(id, on) => {
@@ -195,7 +216,7 @@ impl Agenda {
                 self.attempt("remember the colour", cx, |workspace| workspace.set_color(id, *color));
             }
             Act::New(database, day) => {
-                let made = self.attempt("make a page", cx, |workspace| {
+                let made = self.change(database, "make a page", cx, |workspace| {
                     let data = workspace.node(database).and_then(|node| node.database.as_ref());
                     let property = data.and_then(editable).map(str::to_owned);
                     let id = workspace.add_page(Some(database), "")?;
@@ -212,32 +233,44 @@ impl Agenda {
             Act::Open(id) => cx.emit(AgendaEvent::Open(id.clone())),
             Act::Done(id, done) => {
                 let workspace = &self.library.read(cx).workspace;
-                let set = data_of(workspace, id).and_then(|data| data.done_value(*done));
-                if let Some((property, value)) = set {
-                    self.attempt("save the page", cx, |workspace| {
+                let set = workspace.database_of(id).and_then(|(database, data)| {
+                    Some((database.to_owned(), data.done_value(*done)?))
+                });
+                if let Some((database, (property, value))) = set {
+                    self.change(&database, "save the page", cx, |workspace| {
                         workspace.set_value(id, &property, value)
                     });
                 }
             }
+            Act::Timing(id, timing) => {
+                let of = self.library.read(cx).workspace.database_of(id);
+                if let Some(database) = of.map(|(database, _)| database.to_owned()) {
+                    self.change(&database, "save the page", cx, |workspace| timing.set(workspace, id));
+                }
+            }
             Act::Trash(id) => {
-                self.attempt("move the page to the bin", cx, |workspace| {
-                    workspace.move_to_trash(id)
-                });
+                let of = self.library.read(cx).workspace.database_of(id);
+                if let Some(database) = of.map(|(database, _)| database.to_owned()) {
+                    self.change(&database, "move the page to the bin", cx, |workspace| {
+                        workspace.move_to_trash(id)
+                    });
+                }
             }
         }
     }
 
     fn drop_on_day(&mut self, row: &str, day: NaiveDate, cx: &mut Context<Self>) {
         let workspace = &self.library.read(cx).workspace;
-        let Some((data, node)) = data_of(workspace, row).zip(workspace.node(row)) else {
+        let Some(((database, data), node)) = workspace.database_of(row).zip(workspace.node(row)) else {
             return;
         };
         let Some(property) = editable(data).map(str::to_owned) else {
             return;
         };
+        let database = database.to_owned();
         let range = node.row.values.get(&property).and_then(Value::date);
-        let range = range.map_or(DateRange::on(Stamp::day(day)), |range| moved_to(range, day));
-        self.attempt("save the page", cx, |workspace| {
+        let range = range.map_or(DateRange::on(Stamp::day(day)), |range| range.moved_to(day));
+        self.change(&database, "save the page", cx, |workspace| {
             workspace.set_value(row, &property, Value::Date(range))
         });
     }
@@ -412,9 +445,13 @@ impl Agenda {
         }
     }
 
-    fn row_menu(id: &str, done: Option<bool>) -> impl Fn(&App) -> Menu<Act> + 'static {
-        let id = id.to_owned();
-        move |_| {
+    fn row_menu(
+        library: &Entity<Library>,
+        id: &str,
+        done: Option<bool>,
+    ) -> impl Fn(&App) -> Menu<Act> + 'static {
+        let (id, library) = (id.to_owned(), library.clone());
+        move |cx| {
             let menu = Menu::new().item(
                 "Open",
                 "arrow.up.left.and.arrow.down.right",
@@ -427,7 +464,10 @@ impl Agenda {
                 }
                 None => menu,
             };
-            menu.separator().item("Move to Bin", "trash", Act::Trash(id.clone()))
+            let workspace = &library.read(cx).workspace;
+            timing::submenus(menu, workspace, &id, |timing| Act::Timing(id.clone(), timing))
+                .separator()
+                .item("Move to Bin", "trash", Act::Trash(id.clone()))
         }
     }
 
@@ -445,7 +485,7 @@ impl Agenda {
             let cards = here.into_iter().map(|(item, range)| {
                 let id = item.row.id.clone();
                 let card = month::entry(day, item.row, *range, theme::ink(item.source.color));
-                let menu = Self::row_menu(&id, None);
+                let menu = Self::row_menu(&self.library, &id, None);
                 let card = card.on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
                     cx.emit(AgendaEvent::Open(id.clone()));
@@ -600,6 +640,7 @@ impl Agenda {
                     .child(title_of(row).to_owned()),
             )
             .children(stage)
+            .children(date.and_then(|_| timing::signs(row)).filter(|_| !done))
             .children(date.map(|date| {
                 div()
                     .flex_none()
@@ -622,14 +663,9 @@ impl Agenda {
                     .child(div().flex_none().size(px(8.)).rounded_full().bg(theme::ink(source.color)))
                     .child(div().min_w_0().truncate().child(source.node.title().to_owned())),
             );
-        let menu = Self::row_menu(&row.id, Some(done));
+        let menu = Self::row_menu(&self.library, &row.id, Some(done));
         self.menu(format!("task-menu-{}", row.id), line, menu, cx).into_any_element()
     }
-}
-
-/// The database that a row is in.
-fn data_of<'a>(workspace: &'a Workspace, row: &str) -> Option<&'a Database> {
-    workspace.node(workspace.node(row)?.parent.as_deref()?)?.database.as_ref()
 }
 
 fn hint(text: &'static str) -> AnyElement {

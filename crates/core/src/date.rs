@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use chrono::{Datelike, Days, Local, Months, NaiveDate, NaiveTime, Timelike};
+use chrono::{Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Stamp {
@@ -144,6 +144,19 @@ impl DateRange {
         self.end.map_or(self.start.date, |end| end.date.max(self.start.date))
     }
 
+    /// The same time for as long, but starting on `day`.
+    pub fn moved_to(self, day: NaiveDate) -> Self {
+        let by = day - self.start.date;
+        let shift = |stamp: Stamp| Stamp {
+            date: stamp.date.checked_add_signed(by).unwrap_or(stamp.date),
+            time: stamp.time,
+        };
+        Self {
+            start: shift(self.start),
+            end: self.end.map(shift),
+        }
+    }
+
     pub fn covers(self, date: NaiveDate) -> bool {
         (self.start.date..=self.last_day()).contains(&date)
     }
@@ -182,6 +195,177 @@ impl fmt::Display for DateRange {
             Some(end) => write!(f, "/{end}"),
             None => Ok(()),
         }
+    }
+}
+
+/// How often something comes round again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Repeat {
+    pub every: u32,
+    pub unit: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    Day,
+    /// Monday to Friday.
+    Weekday,
+    Week,
+    Month,
+    Year,
+}
+
+impl Span {
+    const ALL: [Self; 5] = [Self::Day, Self::Weekday, Self::Week, Self::Month, Self::Year];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Weekday => "weekday",
+            Self::Week => "week",
+            Self::Month => "month",
+            Self::Year => "year",
+        }
+    }
+}
+
+impl Repeat {
+    /// Those to choose from. Files may have any other.
+    pub const USUAL: [Self; 7] = [
+        Self::new(1, Span::Day),
+        Self::new(1, Span::Weekday),
+        Self::new(1, Span::Week),
+        Self::new(2, Span::Week),
+        Self::new(1, Span::Month),
+        Self::new(3, Span::Month),
+        Self::new(1, Span::Year),
+    ];
+
+    pub const fn new(every: u32, unit: Span) -> Self {
+        Self { every, unit }
+    }
+
+    /// Reads `week` and `2 weeks`, as files have them.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().to_lowercase();
+        let (every, unit) = match text.split_once(' ') {
+            Some((every, unit)) => (every.parse().ok()?, unit.trim()),
+            None => (1, text.as_str()),
+        };
+        let unit = unit.strip_suffix('s').unwrap_or(unit);
+        let unit = Span::ALL.into_iter().find(|span| span.name() == unit)?;
+        (1..=1000).contains(&every).then_some(Self { every, unit })
+    }
+
+    pub fn label(self) -> String {
+        let name = self.unit.name();
+        let name = name[..1].to_uppercase() + &name[1..];
+        match self.every {
+            1 => format!("Every {name}"),
+            every => format!("Every {every} {name}s"),
+        }
+    }
+
+    /// The day this falls on after `times` rounds from `day`.
+    fn after(self, day: NaiveDate, times: u32) -> Option<NaiveDate> {
+        let count = self.every.checked_mul(times)?;
+        match self.unit {
+            Span::Day => day.checked_add_days(Days::new(count.into())),
+            Span::Week => day.checked_add_days(Days::new(u64::from(count) * 7)),
+            Span::Month => day.checked_add_months(Months::new(count)),
+            Span::Year => day.checked_add_months(Months::new(count.checked_mul(12)?)),
+            Span::Weekday => {
+                let mut day = day;
+                for _ in 0..count {
+                    day = day.succ_opt()?;
+                    while day.weekday().number_from_monday() > 5 {
+                        day = day.succ_opt()?;
+                    }
+                }
+                Some(day)
+            }
+        }
+    }
+
+    /// When it comes round after `range`. Rounds that were missed by `today` are left out.
+    pub fn next(self, range: DateRange, today: NaiveDate) -> Option<DateRange> {
+        // Counted from the start each time, so that the 31st is not lost to a month without one.
+        let start = (1..20_000).map_while(|times| self.after(range.start.date, times));
+        let day = start.into_iter().find(|day| *day >= today)?;
+        Some(range.moved_to(day))
+    }
+}
+
+impl fmt::Display for Repeat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.every {
+            1 => write!(f, "{}", self.unit.name()),
+            every => write!(f, "{every} {}s", self.unit.name()),
+        }
+    }
+}
+
+/// How long before something is due to be told of it, in minutes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remind(pub u32);
+
+const HOUR: u32 = 60;
+const DAY: u32 = 24 * HOUR;
+const WEEK: u32 = 7 * DAY;
+/// When a day without a time is taken to begin.
+const MORNING: u32 = 9;
+
+impl Remind {
+    /// Those to choose from. Files may have any other.
+    pub fn usual(timed: bool) -> &'static [Self] {
+        const ALL: [Remind; 5] =
+            [Remind(0), Remind(10), Remind(HOUR), Remind(DAY), Remind(WEEK)];
+        const WHOLE_DAY: [Remind; 3] = [Remind(0), Remind(DAY), Remind(WEEK)];
+        if timed { &ALL } else { &WHOLE_DAY }
+    }
+
+    /// Reads `0 minutes`, `1 hour` and `2 days`, as files have them.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().to_lowercase();
+        let (count, unit) = text.split_once(' ')?;
+        let unit = match unit.trim().trim_end_matches('s') {
+            "minute" => 1,
+            "hour" => HOUR,
+            "day" => DAY,
+            "week" => WEEK,
+            _ => return None,
+        };
+        count.parse::<u32>().ok()?.checked_mul(unit).map(Self)
+    }
+
+    fn parts(self) -> (u32, &'static str) {
+        let units = [(WEEK, "week"), (DAY, "day"), (HOUR, "hour")];
+        let fits = units.into_iter().find(|(unit, _)| self.0 > 0 && self.0 % unit == 0);
+        fits.map_or((self.0, "minute"), |(unit, name)| (self.0 / unit, name))
+    }
+
+    pub fn label(self, timed: bool) -> String {
+        if self.0 == 0 {
+            let label = if timed { "At the Time".into() } else { format!("On the Day at {MORNING:02}:00") };
+            return label;
+        }
+        let (count, unit) = self.parts();
+        let unit = unit[..1].to_uppercase() + &unit[1..];
+        let many = if count == 1 { "" } else { "s" };
+        format!("{count} {unit}{many} Before")
+    }
+
+    /// When to tell of something that starts then.
+    pub fn when(self, start: Stamp) -> Option<NaiveDateTime> {
+        let time = start.time.or_else(|| NaiveTime::from_hms_opt(MORNING, 0, 0))?;
+        start.date.and_time(time).checked_sub_signed(TimeDelta::minutes(self.0.into()))
+    }
+}
+
+impl fmt::Display for Remind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (count, unit) = self.parts();
+        write!(f, "{count} {unit}{}", if count == 1 { "" } else { "s" })
     }
 }
 
@@ -276,5 +460,44 @@ mod tests {
         assert_eq!(month_grid(2027, 2).len(), 4);
         // March 2026 starts on a Sunday, so its first day is alone in its week.
         assert_eq!(month_grid(2026, 3).len(), 6);
+    }
+
+    #[test]
+    fn what_repeats_comes_round() {
+        let next = |rule: &str, from: &str, today: &str| {
+            let range = DateRange::parse(from).unwrap();
+            let today = Stamp::parse(today).unwrap().date;
+            Repeat::parse(rule).unwrap().next(range, today).unwrap().to_string()
+        };
+        assert_eq!(next("day", "2026-12-22", "2026-12-22"), "2026-12-23");
+        // Done early or late, it goes by the day it was due, but not to one that has been.
+        assert_eq!(next("week", "2026-12-22", "2026-12-01"), "2026-12-29");
+        assert_eq!(next("week", "2026-12-01", "2026-12-22"), "2026-12-22");
+        assert_eq!(next("week", "2026-12-01", "2026-12-23"), "2026-12-29");
+        assert_eq!(next("weekday", "2026-12-25", "2026-12-25"), "2026-12-28");
+        assert_eq!(next("month", "2026-01-31", "2026-01-31"), "2026-02-28");
+        assert_eq!(next("month", "2026-01-31", "2026-03-10"), "2026-03-31");
+        assert_eq!(next("year", "2028-02-29T10:00", "2028-03-01"), "2029-02-28T10:00");
+        let days = next("2 weeks", "2026-12-22/2026-12-24", "2026-12-22");
+        assert_eq!(days, "2027-01-05/2027-01-07");
+    }
+
+    #[test]
+    fn rules_read_back_as_they_were_written() {
+        for repeat in Repeat::USUAL {
+            assert_eq!(Repeat::parse(&repeat.to_string()), Some(repeat));
+        }
+        for remind in Remind::usual(true) {
+            assert_eq!(Remind::parse(&remind.to_string()), Some(*remind));
+        }
+        assert_eq!(Repeat::parse("10 days").unwrap().label(), "Every 10 Days");
+        assert_eq!(Repeat::parse("0 days"), None);
+        assert_eq!(Repeat::parse("now and then"), None);
+        assert_eq!(Remind::parse("90 minutes").unwrap().label(true), "90 Minutes Before");
+        assert_eq!(Remind(24 * 60).label(false), "1 Day Before");
+        assert_eq!(Remind::parse("soon"), None);
+        let when = |minutes, start| Remind(minutes).when(Stamp::parse(start).unwrap()).unwrap().to_string();
+        assert_eq!(when(10, "2026-12-22T00:05"), "2026-12-21 23:55:00");
+        assert_eq!(when(24 * 60, "2026-12-22"), "2026-12-21 09:00:00");
     }
 }

@@ -118,7 +118,7 @@ pub fn page_of(link: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn link_to(page: &str) -> String {
+pub fn link_to(page: &str) -> String {
     page.bytes().fold(LINK.to_owned(), |link, byte| match byte {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => link + &char::from(byte).to_string(),
         _ => format!("{link}%{byte:02X}"),

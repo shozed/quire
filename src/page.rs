@@ -200,6 +200,13 @@ impl PageView {
         self.title.update(cx, |title, cx| title.caret_to_end(cx));
     }
 
+    /// For when nothing on the page has the keys, or what does has nothing to undo.
+    pub fn undo(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(records) = &self.records {
+            records.update(cx, |records, cx| records.undo(back, window, cx));
+        }
+    }
+
     pub fn find(&self, step: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| match step {

@@ -4,7 +4,7 @@ mod agenda;
 mod ask;
 mod bounce;
 mod calendar;
-mod color_menu;
+mod drop_down;
 mod editor;
 mod emblem;
 mod field;
@@ -20,9 +20,12 @@ mod menus;
 mod month;
 mod nesting;
 mod page;
+mod pdf;
 mod pick_list;
+mod pinned;
 mod prefs;
 mod records;
+mod reminders;
 mod settings;
 mod settings_window;
 mod shell;
@@ -34,6 +37,7 @@ mod tab_bar;
 mod tabs;
 mod tex;
 mod theme;
+mod timing;
 mod top_bar;
 mod trade;
 mod welcome;
@@ -136,6 +140,10 @@ fn main() {
         menus::install();
         prefs::load();
         cx.on_action(|_: &keys::OpenSettings, cx| settings_window::open(cx));
+        // A click on a reminder, which may be what the app is opened with.
+        cx.on_system_notification_response(|response, cx| {
+            follow_links(&[calendar::link_to(&response.tag)], cx);
+        });
         open_window(cx);
         cx.activate(true);
         cx.spawn(async move |cx| {

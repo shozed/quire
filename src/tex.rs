@@ -541,6 +541,23 @@ fn typeset(source: &str, display: bool) -> Result<Typeset, Problem> {
     }
 }
 
+/// An equation as HTML that WebKit understands. Where LaTeX does not get along with it, there is none.
+/// This waits for LaTeX.
+pub fn html(source: &str, display: bool) -> Option<String> {
+    let Typeset { pdf, width, height, depth } = typeset(source, display).ok()?;
+    let pdf = quire_core::html::base64(&pdf);
+    // In parts of the size of the text, which LaTeX has as ten points.
+    let em = |points: f32| points / 10. * ENLARGED;
+    Some(format!(
+        "<img style=\"width:{:.3}em;height:{:.3}em;vertical-align:{:.3}em;margin:0 {:.3}em;border-radius:0\" \
+         src=\"data:application/pdf;base64,{pdf}\">",
+        em(width + 2. * MARGIN),
+        em(height + depth + 2. * MARGIN),
+        -em(depth + MARGIN),
+        -em(MARGIN),
+    ))
+}
+
 // ---------------------------------------------------------------- pictures
 
 /// An equation ready to be put on screen.

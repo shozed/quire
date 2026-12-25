@@ -476,6 +476,34 @@ impl Document {
         self.insert_plain(text);
         if single && !self.blocks[self.selection.head.block].kind.is_verbatim() {
             self.finish_mark(text);
+            if text == " " {
+                self.link_address(text.len());
+            }
+        }
+    }
+
+    /// Shift-Return: goes on in a new line of the same block.
+    pub fn break_line(&mut self) {
+        self.link_address(0);
+        self.insert_plain("\n");
+    }
+
+    /// Makes a link of a web address that was typed up to `past` bytes before the caret. That is a
+    /// step of its own, so that one can have it be only text.
+    fn link_address(&mut self, past: usize) {
+        let Pos { block, at } = self.selection.head;
+        if !self.selection.is_caret() || self.blocks[block].kind.is_verbatim() || at < past {
+            return;
+        }
+        let text = &self.blocks[block].text;
+        let Some((range, link)) = address_before(text.as_str(), at - past) else {
+            return;
+        };
+        let plain = |style: &Style| style.link.is_none() && !style.code && !style.math;
+        if text.all(range.clone(), plain) {
+            self.remember(Change::Other);
+            self.blocks[block].text.update(range, |style| style.link = Some(link.clone()));
+            self.settle();
         }
     }
 
@@ -559,6 +587,10 @@ impl Document {
         {
             return;
         }
+        // An address may have any of the marks in it.
+        if address_before(text.as_str(), at).is_some() {
+            return;
+        }
         if let Some((range, inner)) = finished_mark(text, at) {
             self.remember(Change::Other);
             let length = inner.len();
@@ -575,6 +607,7 @@ impl Document {
 
     /// Return: splits the block, or steps out of a list from an empty item.
     pub fn enter(&mut self) {
+        self.link_address(0);
         self.remember(Change::Other);
         if !self.selection.is_caret() {
             self.remove_selected();
@@ -1370,6 +1403,40 @@ fn finished_mark(text: &RichText, at: usize) -> Option<(Range<usize>, RichText)>
     Some((start..at, styled))
 }
 
+/// The web address that ends at `end`, but for what only belongs to the sentence around it, and where
+/// it leads.
+fn address_before(text: &str, end: usize) -> Option<(Range<usize>, String)> {
+    let line = &text[..end];
+    let start = line.char_indices().rev().find(|(_, c)| c.is_whitespace());
+    let start = start.map_or(0, |(index, c)| index + c.len_utf8());
+    let word = line[start..].trim_start_matches(['(', '[', '<', '"', '\'', '“', '‘', '„', '«']);
+    let start = end - word.len();
+    let mut word = word;
+    loop {
+        let shorter = word.trim_end_matches(['.', ',', ';', ':', '!', '?', '>', ']', '"', '\'', '”', '’', '“', '»', '…']);
+        // An address can well end with a bracket that opened within it.
+        let closed = shorter.ends_with(')') && shorter.matches(')').count() > shorter.matches('(').count();
+        let shorter = if closed { &shorter[..shorter.len() - 1] } else { shorter };
+        if shorter == word {
+            break;
+        }
+        word = shorter;
+    }
+    let lower = word.to_lowercase();
+    let link = if ["https://", "http://"].iter().any(|scheme| {
+        lower.strip_prefix(scheme).is_some_and(|rest| rest.starts_with(char::is_alphanumeric))
+    }) {
+        word.to_owned()
+    } else if lower.strip_prefix("www.").is_some_and(|rest| {
+        rest.split_once('.').is_some_and(|(name, end)| !name.is_empty() && end.starts_with(char::is_alphanumeric))
+    }) {
+        format!("https://{word}")
+    } else {
+        return None;
+    };
+    Some((start..start + word.len(), link))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1722,6 +1789,44 @@ mod tests {
         code.place(Pos::new(0, 1), false);
         code.paste("\n# y\n");
         assert_eq!(code.blocks()[0].text.as_str(), "x\n# y\n");
+    }
+
+    #[test]
+    fn addresses_become_links_as_they_are_typed() {
+        let type_in = |page: &mut Document, text: &str| {
+            for c in text.chars() {
+                match c {
+                    '\n' => page.enter(),
+                    c => page.insert(&c.to_string()),
+                }
+            }
+        };
+        let typed = |text: &str| {
+            let mut document = page("");
+            type_in(&mut document, text);
+            markdown::write(document.blocks()).trim_end().to_owned()
+        };
+        assert_eq!(typed("see https://a.b/c now"), "see [https://a.b/c](https://a.b/c) now");
+        assert_eq!(typed("www.a.org\nx"), "[www.a.org](https://www.a.org)\n\nx");
+        assert_eq!(typed("(https://a.b/x_(y)), z"), "([https://a.b/x\\_(y)](https://a.b/x_%28y%29)), z");
+        assert_eq!(typed("https://a.b. C"), "[https://a.b](https://a.b). C");
+        // Marks within one are part of it.
+        assert!(typed("https://a.b/*c*/d ").contains("(https://a.b/*c*/d)"));
+        for text in ["https:// x", "www. x", "www.a x", "a.b x", "https://a.b"] {
+            assert!(!typed(text).contains("]("), "{text}");
+        }
+        assert_eq!(typed("`https://a.b` x"), "`https://a.b` x");
+        // One step back it is only text, and stays so.
+        let mut document = page("");
+        type_in(&mut document, "https://a.b ");
+        assert!(document.undo());
+        type_in(&mut document, "c ");
+        assert_eq!(document.blocks()[0].text.as_str(), "https://a.b c ");
+        assert_eq!(document.blocks()[0].text.runs().len(), 1);
+        let mut code = page("```\nx\n```");
+        code.place(Pos::new(0, 1), false);
+        type_in(&mut code, " https://a.b ");
+        assert!(code.blocks()[0].text.runs().iter().all(|run| run.style.link.is_none()));
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub fn escape(text: &str) -> String {
     out
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -120,13 +120,20 @@ pub fn records<'a>(
 struct Writer<'a> {
     workspace: &'a Workspace,
     blocks: &'a [Block],
+    equations: Equations<'a>,
     out: String,
 }
 
-fn inline(text: &RichText) -> String {
+/// Has an equation, on a line of its own or not, as HTML. Without that, it is written as it is typed.
+pub type Equations<'a> = &'a dyn Fn(&str, bool) -> Option<String>;
+
+fn inline(text: &RichText, equations: Equations) -> String {
     let mut out = String::new();
     for (range, style) in text.ranges() {
-        let mut piece = escape(&text.as_str()[range]);
+        let source = &text.as_str()[range];
+        let set = if style.math { equations(source, false) } else { None };
+        let is_set = set.is_some();
+        let mut piece = set.unwrap_or_else(|| escape(source));
         let Style {
             bold,
             italic,
@@ -140,7 +147,7 @@ fn inline(text: &RichText) -> String {
         } = style;
         for (on, tag) in [
             (*code, "code"),
-            (*math || *italic, "i"),
+            ((*math || *italic) && !is_set, "i"),
             (*bold, "b"),
             (*underline, "u"),
             (*strike, "s"),
@@ -175,7 +182,7 @@ fn inline(text: &RichText) -> String {
 
 impl Writer<'_> {
     fn text(&self, block: &Block) -> String {
-        inline(&block.text)
+        inline(&block.text, self.equations)
     }
 
     fn line(&mut self, tag: &str, inner: &str) {
@@ -210,7 +217,7 @@ impl Writer<'_> {
         let mut rows = table
             .rows
             .iter()
-            .map(|row| row.iter().map(inline).collect());
+            .map(|row| row.iter().map(|cell| inline(cell, self.equations)).collect());
         let head = if table.header_row { rows.next() } else { None };
         self.table(head, rows.collect(), table.header_column);
     }
@@ -235,7 +242,7 @@ impl Writer<'_> {
         self.table(Some(head.collect()), rows.collect(), false);
     }
 
-    fn picture(&mut self, source: &str) {
+    fn picture(&mut self, source: &str, width: Option<f32>) {
         let source = if source.starts_with("https://") || source.starts_with("http://") {
             source.to_owned()
         } else {
@@ -254,7 +261,8 @@ impl Writer<'_> {
             format!("data:image/{kind};base64,{}", base64(&bytes))
         };
         let source = escape(&source);
-        writeln!(self.out, "<div><img src=\"{source}\"></div>").ok();
+        let width = width.map(|width| format!(" style=\"width:{:.0}%\"", width * 100.)).unwrap_or_default();
+        writeln!(self.out, "<div><img src=\"{source}\"{width}></div>").ok();
     }
 
     fn inner(&mut self, range: Range<usize>) {
@@ -325,10 +333,13 @@ impl Writer<'_> {
                 let code = escape(block.text.as_str()).replace("<br>", "\n");
                 self.line("pre", &code);
             }
-            BlockKind::Equation => self.line("p", &format!("<i>{text}</i>")),
+            BlockKind::Equation => match (self.equations)(block.text.as_str(), true) {
+                Some(set) => self.line("div", &format!("<center>{set}</center>")),
+                None => self.line("p", &format!("<i>{text}</i>")),
+            },
             BlockKind::Divider => self.out.push_str("<hr>\n"),
-            BlockKind::Image { source, .. } => {
-                self.picture(source);
+            BlockKind::Image { source, width } => {
+                self.picture(source, *width);
                 if !block.text.is_empty() {
                     self.line("p", &format!("<i>{text}</i>"));
                 }
@@ -389,6 +400,11 @@ impl Writer<'_> {
 
 /// What is on a page, without its title. A database is a table; a row starts with its properties.
 pub fn body(workspace: &Workspace, id: &str) -> String {
+    body_with(workspace, id, &|_, _| None)
+}
+
+/// The same with equations that something else has set.
+pub fn body_with(workspace: &Workspace, id: &str, equations: Equations) -> String {
     let Some(node) = workspace.node(id) else {
         return String::new();
     };
@@ -396,6 +412,7 @@ pub fn body(workspace: &Workspace, id: &str) -> String {
     let mut writer = Writer {
         workspace,
         blocks: &blocks,
+        equations,
         out: String::new(),
     };
     if node.is_database() {
@@ -486,6 +503,30 @@ mod tests {
         assert!(html.contains("<th>Name</th>"), "{html}");
         assert!(html.contains("<td>Pack &amp; go</td>"), "{html}");
         assert!(html.contains("<td>€12.00</td>"), "{html}");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn equations_are_as_they_were_set_or_typed() {
+        let (root, mut workspace) = workspace();
+        let page = workspace.add_page(None, "P").unwrap();
+        workspace.save_blocks(&page, &markdown::read("So $a<b$ is.\n\n$$\nx^2\n$$\n")).unwrap();
+        assert!(body(&workspace, &page).contains("So <i>a&lt;b</i> is."));
+        let set = |source: &str, display: bool| Some(format!("[{source}|{display}]"));
+        let html = body_with(&workspace, &page, &set);
+        assert!(html.contains("So [a<b|false] is."), "{html}");
+        assert!(html.contains("<center>[x^2|true]</center>"), "{html}");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn pictures_are_as_wide_as_on_the_page() {
+        let (root, mut workspace) = workspace();
+        let page = workspace.add_page(None, "P").unwrap();
+        let picture = BlockKind::Image { source: "https://a.org/b.png".into(), width: Some(0.5) };
+        workspace.save_blocks(&page, &[Block::new(picture, "")]).unwrap();
+        let html = body(&workspace, &page);
+        assert!(html.contains("<img src=\"https://a.org/b.png\" style=\"width:50%\">"), "{html}");
         fs::remove_dir_all(root).ok();
     }
 }

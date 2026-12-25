@@ -3,10 +3,12 @@
 use std::io;
 
 use gpui::{Context, EventEmitter};
+use quire_core::history::{History, Picture, Scope};
 use quire_core::store::Workspace;
 
 use crate::calendar::Calendars;
 use crate::prefs;
+use crate::reminders::Reminders;
 
 pub struct Library {
     pub workspace: Workspace,
@@ -14,6 +16,11 @@ pub struct Library {
     pub trouble: Option<String>,
     /// The views that Apple Calendar shows too.
     pub calendars: Calendars,
+    pub reminders: Reminders,
+    /// What was done in databases.
+    history: History,
+    /// Databases as they were before what is being done to them just now.
+    before: Vec<Picture>,
 }
 
 /// The content changed on disk under the app, so views must read it again.
@@ -27,6 +34,9 @@ impl Library {
             calendars: Calendars::load(workspace.root()),
             workspace,
             trouble: None,
+            reminders: Reminders::default(),
+            history: History::default(),
+            before: Vec::new(),
         };
         library.tell_unread();
         library
@@ -55,6 +65,7 @@ impl Library {
         self.workspace.new_icon.clone_from(&prefs::get().icon);
         let done = act(&mut self.workspace);
         self.calendars_soon(cx);
+        self.reminders_soon(cx);
         cx.notify();
         match done {
             Ok(value) => Some(value),
@@ -63,6 +74,49 @@ impl Library {
                 None
             }
         }
+    }
+
+    /// Does something to a database that can be undone. All that one click or key does to it is one
+    /// step.
+    pub fn change<T>(
+        &mut self,
+        database: &str,
+        what: &str,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Workspace) -> io::Result<T>,
+    ) -> Option<T> {
+        let known = self.before.iter().any(|picture| picture.id() == database);
+        if !known && let Some(picture) = Picture::of(&self.workspace, database) {
+            if self.before.is_empty() {
+                let library = cx.weak_entity();
+                cx.defer(move |cx| {
+                    library.update(cx, |library, _| library.settle()).ok();
+                });
+            }
+            self.before.push(picture);
+        }
+        self.attempt(what, cx, act)
+    }
+
+    /// Ends a step, so that what comes now is another.
+    pub fn settle(&mut self) {
+        for picture in std::mem::take(&mut self.before) {
+            self.history.keep(picture, &self.workspace);
+        }
+    }
+
+    /// Takes back the last step in a database, or does it again. Says whether there was one.
+    pub fn undo(&mut self, scope: Scope, back: bool, cx: &mut Context<Self>) -> bool {
+        self.settle();
+        let mut history = std::mem::take(&mut self.history);
+        let what = if back { "undo all of that" } else { "do all of that again" };
+        let done = self.attempt(what, cx, |workspace| history.step(workspace, scope, back));
+        self.history = history;
+        let done = done.unwrap_or(true);
+        if done {
+            cx.emit(Reloaded);
+        }
+        done
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {

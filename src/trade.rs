@@ -5,7 +5,7 @@ use std::path::Path;
 
 use quire_core::database::{Choice, NumberFormat, PropertyKind, Value, value_of};
 use quire_core::html;
-use quire_core::store::Workspace;
+use quire_core::store::{Typeface, Workspace};
 use quire_core::{Color, csv, markdown};
 
 const STYLE: &str = "body{font:16px/1.55 -apple-system,system-ui,sans-serif;max-width:46rem;\
@@ -18,21 +18,53 @@ const STYLE: &str = "body{font:16px/1.55 -apple-system,system-ui,sans-serif;max-
     blockquote{margin:0;padding-left:1rem;border-left:3px solid}\
     .inner{margin-left:1.6rem}.columns{display:flex;gap:2.5rem}.column{flex:1;min-width:0}\
     li:has(>input){list-style:none;margin-left:-1.3rem}\
+    @media print{html{-webkit-print-color-adjust:exact}body{margin:0;padding:0;max-width:none;font-size:15px}\
+    h1,h2,h3,summary{break-after:avoid}pre,aside,img,tr,li>input{break-inside:avoid}pre{white-space:pre-wrap}\
+    h1:first-child{margin-top:0}a{color:#0066cc}p,li{widows:2;orphans:2}center{margin:1em 0}\
+    body>:last-child{margin-bottom:0}div:has(>img:only-child){text-align:center}input{-webkit-appearance:none;width:1em;height:1em;margin:0 .3em 0 0;\
+    vertical-align:-.12em;border:1.5px solid #8e8e93;border-radius:50%}input:checked{border-color:#007aff;\
+    background:#007aff url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' \
+    fill='none' stroke='white' stroke-width='2'%3E%3Cpath d='M4 8.5l3 3 5-6.5'/%3E%3C/svg%3E\")}}\
     @media(prefers-color-scheme:dark){body{color:#f5f5f7;background:#1d1d1f}\
     th,pre,aside{background:#2c2c2e}th,td{border-color:#48484a}a{color:#4da3ff}}";
 
 pub fn html_page(workspace: &Workspace, id: &str) -> String {
+    page_with(workspace, id, &|_, _| None)
+}
+
+/// The equations on a page, each with whether it is on a line of its own.
+pub fn equations(workspace: &Workspace, id: &str) -> Vec<(String, bool)> {
+    let found = std::cell::RefCell::new(Vec::new());
+    html::body_with(workspace, id, &|source, display| {
+        let equation = (source.to_owned(), display);
+        let mut found = found.borrow_mut();
+        if !found.contains(&equation) {
+            found.push(equation);
+        }
+        None
+    });
+    found.into_inner()
+}
+
+pub fn page_with(workspace: &Workspace, id: &str, equations: html::Equations) -> String {
     let node = workspace.node(id);
     let title = html::escape(node.map_or("", |node| node.title()));
     let icon = node
         .and_then(|node| node.look.icon.clone())
         .and_then(|icon| Some(format!("{} ", html::escape(quire_core::icon::emoji(&icon)?))))
         .unwrap_or_default();
-    let body = html::body(workspace, id);
+    let body = html::body_with(workspace, id, equations);
+    let look = node.map(|node| node.look.clone()).unwrap_or_default();
+    let font = match look.typeface {
+        Typeface::System => "",
+        Typeface::Serif => "font-family:ui-serif,'New York',Georgia,serif;",
+        Typeface::Mono => "font-family:ui-monospace,Menlo,monospace;",
+    };
+    let small = if look.small_text { "zoom:.88;" } else { "" };
     format!(
         "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n\
-         <title>{title}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n\
+         <title>{title}</title>\n<style>{STYLE}</style>\n</head>\n<body style=\"{font}{small}\">\n\
          <h1>{icon}{title}</h1>\n{body}</body>\n</html>\n"
     )
 }
