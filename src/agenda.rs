@@ -15,7 +15,7 @@ use quire_core::store::{Node, Overview, Workspace};
 
 use crate::bounce::Bounce;
 use crate::library::Library;
-use crate::menu::{Menu, menu_on};
+use crate::menu::{Menu, colors, menu_on};
 use crate::month;
 use crate::page::small_icon;
 use crate::records::{DraggedRow, moved_to, tag, title_of};
@@ -24,7 +24,7 @@ use crate::theme;
 /// Rows drawn of each part of the list before one asks for more.
 const FIRST: usize = 100;
 
-/// Those of databases whose icons have none, in turn.
+/// Those of databases that have none of their own and none for an icon either, in turn.
 const COLORS: [Color; 8] = [
     Color::Blue,
     Color::Orange,
@@ -44,6 +44,8 @@ pub enum AgendaEvent {
 enum Act {
     /// Shows a database, or no longer.
     Choose(String, bool),
+    /// Gives a database a colour, or leaves that to its icon and its place among the others.
+    Color(String, Option<Color>),
     /// Makes a row in a database, on a day if there is one to it.
     New(String, Option<NaiveDate>),
     Open(String),
@@ -127,7 +129,8 @@ fn sources(workspace: &Workspace, overview: Overview) -> Vec<Source<'_>> {
         workspace.chosen(overview).into_iter().map(|node| node.row.id.as_str()).collect();
     let fitting = workspace.fitting(overview).into_iter().enumerate();
     let sources = fitting.filter_map(|(index, node)| {
-        let own = node.look.icon.as_deref().and_then(Symbol::parse).and_then(|symbol| symbol.color);
+        let icon = node.look.icon.as_deref().and_then(Symbol::parse);
+        let own = workspace.color(&node.row.id).or(icon.and_then(|symbol| symbol.color));
         Some(Source {
             node,
             data: node.database.as_ref()?,
@@ -187,6 +190,9 @@ impl Agenda {
                 self.attempt("remember the databases", cx, |workspace| {
                     workspace.choose(overview, id, *on)
                 });
+            }
+            Act::Color(id, color) => {
+                self.attempt("remember the colour", cx, |workspace| workspace.set_color(id, *color));
             }
             Act::New(database, day) => {
                 let made = self.attempt("make a page", cx, |workspace| {
@@ -348,12 +354,31 @@ impl Agenda {
             .into_any_element()
     }
 
-    /// The databases that are shown, each with its colour. A click leads to it.
+    /// The databases that are shown, each with its colour. A click leads to it, and a right click to
+    /// other colours.
     fn draw_legend(&self, sources: &[Source], cx: &Context<Self>) -> AnyElement {
-        let root = self.library.read(cx).workspace.root();
+        let workspace = &self.library.read(cx).workspace;
+        let root = workspace.root();
         let chips = sources.iter().filter(|source| source.chosen).map(|source| {
             let id = source.node.row.id.clone();
-            div()
+            let (own, name) = (workspace.color(&id), format!("source-menu-{id}"));
+            let menu = {
+                let id = id.clone();
+                move |_: &App| {
+                    Menu::new()
+                        .item(
+                            "Open",
+                            "arrow.up.left.and.arrow.down.right",
+                            Act::Open(id.clone()),
+                        )
+                        .submenu(
+                            "Colour",
+                            "paintpalette",
+                            colors(own, |color| Act::Color(id.clone(), color)),
+                        )
+                }
+            };
+            let chip = div()
                 .id(SharedString::from(format!("source-{id}")))
                 .flex()
                 .items_center()
@@ -369,7 +394,8 @@ impl Agenda {
                 .child(source.node.title().to_owned())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(AgendaEvent::Open(id.clone()));
-                }))
+                }));
+            self.menu(name, chip, menu, cx)
         });
         div().flex().flex_wrap().gap(px(6.)).children(chips.collect::<Vec<_>>()).into_any_element()
     }

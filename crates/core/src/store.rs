@@ -27,7 +27,7 @@ use crate::date::{DateRange, Stamp};
 use crate::front::Front;
 use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
-use crate::{fresh_id, markdown};
+use crate::{Color, fresh_id, markdown};
 
 const PAGE: &str = ".md";
 const DATABASE: &str = ".base";
@@ -172,6 +172,8 @@ struct State {
     /// The databases to see together, once any were chosen.
     calendar: Option<Vec<String>>,
     tasks: Option<Vec<String>>,
+    /// What tells the rows of a database from those of others there, where one was chosen.
+    colors: BTreeMap<String, Color>,
     trash: Vec<Trashed>,
     /// Ids of files that do not say their own, by path.
     ids: BTreeMap<String, String>,
@@ -1723,6 +1725,19 @@ impl Workspace {
         self.save_state()
     }
 
+    /// The colour that was chosen for a database among others, whichever way they are seen.
+    pub fn color(&self, id: &str) -> Option<Color> {
+        self.state.colors.get(id).copied()
+    }
+
+    pub fn set_color(&mut self, id: &str, color: Option<Color>) -> io::Result<()> {
+        match color {
+            Some(color) => self.state.colors.insert(id.to_owned(), color),
+            None => self.state.colors.remove(id),
+        };
+        self.save_state()
+    }
+
     // ------------------------------------------------------------ databases
 
     /// Changes a database's properties or views. Rows follow when a property gets a new name.
@@ -1943,6 +1958,7 @@ impl Workspace {
         }
         self.state.trash.retain(|entry| entry.id != id);
         self.state.favorites.retain(|favorite| favorite != id);
+        self.state.colors.remove(id);
         self.save_state()
     }
 
@@ -2861,6 +2877,27 @@ note: mine
         workspace.choose(Overview::Tasks, &work, false).unwrap();
         assert!(workspace.chosen(Overview::Tasks).is_empty());
         assert_eq!(workspace.fitting(Overview::Tasks).len(), 2);
+    }
+
+    #[test]
+    fn the_colour_of_a_database_stays_until_it_is_gone_for_good() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let work = workspace.add_database(None, "Work").unwrap();
+        assert_eq!(workspace.color(&work), None);
+        workspace.set_color(&work, Some(Color::Purple)).unwrap();
+        workspace.rename(&work, "Job").unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(workspace.color(&work), Some(Color::Purple));
+        workspace.move_to_trash(&work).unwrap();
+        workspace.restore(&work).unwrap();
+        assert_eq!(workspace.color(&work), Some(Color::Purple));
+        workspace.set_color(&work, None).unwrap();
+        assert_eq!(folder.open().color(&work), None);
+        workspace.set_color(&work, Some(Color::Red)).unwrap();
+        workspace.move_to_trash(&work).unwrap();
+        workspace.erase(&work).unwrap();
+        assert_eq!(folder.open().color(&work), None);
     }
 
     #[test]

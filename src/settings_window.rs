@@ -3,16 +3,17 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle, FontWeight, Render,
+    AnyElement, App, Bounds, Context, FocusHandle, FontWeight, Render,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_family};
 use native_gpui::{
-    ColorWellStyle, MenuEntry, native_button, native_color_well, native_popup, native_root, native_segmented, window_options,
+    ColorWellStyle, MenuEntry, SurfaceAnchor, native_anchor, native_button, native_color_well,
+    native_popup, native_root, native_segmented, window_options,
 };
 use quire_core::Color;
 
-use crate::icon_picker::{IconEvent, IconPicker};
+use crate::icon_picker::{self, IconEvent, IconPicker};
 use crate::keys::{CloseTab, CloseWindow, Escape};
 use crate::line::Face;
 use crate::page::icon;
@@ -29,7 +30,9 @@ pub struct SettingsView {
     /// Font families, all and those for code.
     families: Vec<String>,
     mono: Vec<String>,
-    icons: Option<(Entity<IconPicker>, gpui::Subscription)>,
+    icons: Option<IconPicker>,
+    /// The button that opens them.
+    icon_place: SurfaceAnchor,
     focus: FocusHandle,
 }
 
@@ -57,6 +60,7 @@ pub fn open(cx: &mut App) {
                 families: prefs::families(false),
                 mono: prefs::families(true),
                 icons: None,
+                icon_place: SurfaceAnchor::new(),
                 focus,
             }
         })
@@ -94,7 +98,7 @@ fn row(title: &'static str, control: impl IntoElement) -> gpui::Div {
 impl SettingsView {
     fn draw_font(&self, face: Face) -> AnyElement {
         let (title, id, usual, all) = match face {
-            Face::System | Face::App => ("System", "font", "San Francisco", &self.families),
+            Face::System => ("System", "font", "San Francisco", &self.families),
             Face::Serif => ("Serif", "serif-font", "New York", &self.families),
             Face::Mono => ("Mono", "mono-font", face.usual(), &self.mono),
         };
@@ -199,10 +203,14 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn open_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.icons.take().is_some() {
+            return;
+        }
         let current = prefs::get().icon.clone();
-        let picker = cx.new(|cx| IconPicker::new(current, false, window, cx));
-        let events = cx.subscribe_in(&picker, window, |view, _, event, window, cx| {
+        let view = cx.weak_entity();
+        let place = self.icon_place.clone();
+        self.icons = icon_picker::open(&place, current, false, window, cx, move |event, _, cx| {
             let icon = match event {
                 IconEvent::Picked { icon, .. } => Some(Some(icon.clone())),
                 IconEvent::Removed => Some(None),
@@ -211,14 +219,15 @@ impl SettingsView {
             if let Some(icon) = icon {
                 prefs::change(cx, |prefs| prefs.icon = icon);
             }
-            if !matches!(event, IconEvent::Picked { done: false, .. }) {
-                view.icons = None;
-                window.focus(&view.focus, cx);
-            }
-            cx.notify();
+            let done = !matches!(event, IconEvent::Picked { done: false, .. });
+            view.update(cx, |view, cx| {
+                if done {
+                    view.icons = None;
+                }
+                cx.notify();
+            })
+            .ok();
         });
-        self.icons = Some((picker, events));
-        cx.notify();
     }
 
     fn draw_icon(&self, cx: &Context<Self>) -> AnyElement {
@@ -228,59 +237,15 @@ impl SettingsView {
             Some(own) => icon(own, Path::new(""), px(20.)),
             None => theme::symbol("doc.text", px(16.), SystemColor::SecondaryLabel),
         };
-        let button = native_button("icon", if own.is_some() { "Change…" } else { "Choose…" });
+        let button = native_button("icon", if own.is_some() { "Change…" } else { "Choose…" })
+            .on_click(cx.listener(|view, _, window, cx| view.toggle_icons(window, cx)));
         let control = div()
             .flex()
             .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .id("icon-now")
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
-                    .child(shown)
-                    .on_click(cx.listener(|view, _, window, cx| view.open_icons(window, cx))),
-            )
-            .child(button.on_click(cx.listener(|view, _, window, cx| view.open_icons(window, cx))));
-        row("Icon", control).into_any_element()
-    }
-
-    /// Takes the place of all else, as what AppKit draws would lie over it.
-    fn draw_picker(&self, picker: Entity<IconPicker>, cx: &Context<Self>) -> AnyElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
             .gap_3()
-            .child(
-                div().flex().child(
-                    div()
-                        .id("back")
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded_md()
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::hover()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(theme::symbol("chevron.left", px(12.), SystemColor::SecondaryLabel))
-                        .child("Icon of New Pages")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.icons = None;
-                            window.focus(&view.focus, cx);
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(div().flex().justify_center().child(picker))
-            .into_any_element()
+            .child(shown)
+            .child(native_anchor(&self.icon_place, button));
+        row("Icon", control).into_any_element()
     }
 
     fn draw_sections(&self, cx: &Context<Self>) -> AnyElement {
@@ -308,10 +273,6 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.icons {
-            Some((picker, _)) => self.draw_picker(picker.clone(), cx),
-            None => self.draw_sections(cx),
-        };
         native_root(
             div()
                 .size_full()
@@ -325,7 +286,7 @@ impl Render for SettingsView {
                 .on_action(|_: &CloseTab, window, _| window.remove_window())
                 .on_action(|_: &CloseWindow, window, _| window.remove_window())
                 .on_action(|_: &Escape, window, _| window.remove_window())
-                .child(content),
+                .child(self.draw_sections(cx)),
         )
     }
 }

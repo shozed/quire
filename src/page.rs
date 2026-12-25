@@ -11,7 +11,7 @@ use gpui::{
     px, relative,
 };
 use native_gpui::tokens::SystemColor;
-use native_gpui::{MenuEntry, native_scroll_bars};
+use native_gpui::{MenuEntry, SurfaceAnchor, native_anchor, native_scroll_bars};
 use quire_core::Color;
 use quire_core::icon::Symbol;
 use quire_core::store::Typeface;
@@ -19,7 +19,7 @@ use quire_core::store::Typeface;
 use crate::bounce::Bounce;
 use crate::editor::{Editor, EditorEvent};
 use crate::field::{Field, FieldEvent};
-use crate::icon_picker::{IconEvent, IconPicker};
+use crate::icon_picker::{self, IconEvent, IconPicker};
 use crate::library::{Library, Reloaded};
 use crate::line::{Face, Look};
 use crate::menu::{Menu, menu_on};
@@ -55,7 +55,9 @@ pub struct PageView {
     /// Where the icon ends, or what else is above the title, from the top of the page. Known once it
     /// has been drawn.
     head_end: Rc<Cell<Option<Pixels>>>,
-    icons: Option<(Entity<IconPicker>, gpui::Subscription)>,
+    icons: Option<IconPicker>,
+    /// Where the icon is, or would be.
+    icon_place: SurfaceAnchor,
     /// Ids, icons and titles of the pages that link here.
     backlinks: Vec<(String, Option<String>, SharedString)>,
     rename: Option<Task<()>>,
@@ -178,6 +180,7 @@ impl PageView {
             top: px(52.),
             head_end: Rc::default(),
             icons: None,
+            icon_place: SurfaceAnchor::new(),
             backlinks: Vec::new(),
             rename: None,
             _subscriptions: subscriptions,
@@ -348,29 +351,49 @@ impl PageView {
         .detach();
     }
 
-    pub fn open_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the icons to pick from beside the one there is now, which has to be seen for that.
+    pub fn reveal_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+        // The first of these comes just before it is drawn there, and the second after that.
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |page, window, cx| {
+                if page.icons.is_none() {
+                    page.toggle_icons(window, cx);
+                }
+            });
+        });
+    }
+
+    fn toggle_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.icons.take().is_some() {
+            return;
+        }
         let node = self.library.read(cx).workspace.node(&self.id);
         let current = node.and_then(|node| node.look.icon.clone());
-        let picker = cx.new(|cx| IconPicker::new(current, true, window, cx));
-        let events = cx.subscribe_in(&picker, window, |page, _, event, window, cx| {
-            match event {
-                IconEvent::Picked { icon, done } => {
-                    page.change_look(cx, |look| look.icon = Some(icon.clone()));
-                    if !done {
-                        return;
-                    }
-                }
-                IconEvent::Picture => page.choose_picture(false, cx),
-                IconEvent::Removed => page.change_look(cx, |look| look.icon = None),
-                IconEvent::Closed | IconEvent::Left => {}
-            }
-            page.icons = None;
-            if !matches!(event, IconEvent::Left) {
-                page.focus_title(window, cx);
-            }
-            cx.notify();
+        let page = cx.weak_entity();
+        let place = self.icon_place.clone();
+        self.icons = icon_picker::open(&place, current, true, window, cx, move |event, window, cx| {
+            page.update(cx, |page, cx| page.icon_picked(event, window, cx)).ok();
         });
-        self.icons = Some((picker, events));
+    }
+
+    fn icon_picked(&mut self, event: &IconEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            IconEvent::Picked { icon, done } => {
+                self.change_look(cx, |look| look.icon = Some(icon.clone()));
+                if !done {
+                    return;
+                }
+            }
+            IconEvent::Picture => self.choose_picture(false, cx),
+            IconEvent::Removed => self.change_look(cx, |look| look.icon = None),
+            IconEvent::Closed | IconEvent::Left => {}
+        }
+        self.icons = None;
+        if !matches!(event, IconEvent::Left) {
+            self.focus_title(window, cx);
+        }
         cx.notify();
     }
 
@@ -571,7 +594,7 @@ impl Render for PageView {
             .group_hover("head", |style| style.visible())
             .when(look.icon.is_none(), |row| {
                 row.child(quiet("Add Icon", "face.smiling").id("add-icon").on_click(
-                    cx.listener(|page, _, window, cx| page.open_icons(window, cx)),
+                    cx.listener(|page, _, window, cx| page.toggle_icons(window, cx)),
                 ))
             })
             .when(!has_cover, |row| {
@@ -592,10 +615,14 @@ impl Render for PageView {
                 .w(px(64.))
                 .when(has_cover, |icon| icon.mt(px(-52.)))
                 .cursor(CursorStyle::PointingHand)
-                .child(icon(own, &root, px(60.)))
-                .on_click(cx.listener(|page, _, window, cx| page.open_icons(window, cx)))
+                .child(native_anchor(&self.icon_place, icon(own, &root, px(60.))))
+                .on_click(cx.listener(|page, _, window, cx| page.toggle_icons(window, cx)))
         });
-        let icons = self.icons.as_ref().map(|(picker, _)| below(picker.clone().into_any_element()));
+        // The button is not drawn until the pointer comes near, so this lies where it is.
+        let place = look.icon.is_none().then(|| {
+            let place = native_anchor(&self.icon_place, div().size_full());
+            div().absolute().left_0().bottom_0().w(px(80.)).h(px(24.)).child(place)
+        });
         let path = self.crumbs(cx);
         // An icon reaches up into the cover, over where the path would be. The path goes below it
         // then, in place of the buttons, as there is nothing left to add.
@@ -616,9 +643,9 @@ impl Render for PageView {
                 div()
                     .relative()
                     .children(on_row)
+                    .children(place)
                     .children(shown)
-                    .child(extras)
-                    .children(icons),
+                    .child(extras),
             )
             .child(self.title.clone())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());

@@ -2,15 +2,17 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::sync::Arc;
 
+use block2::RcBlock;
 use gpui::{
     FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, Styled, div, px,
 };
 use image::{Frame, RgbaImage};
-use native_gpui::tokens::{self, SymbolColor, SystemColor, sf_symbol_colored, system_color};
+use native_gpui::tokens::{self, Appearance, SymbolColor, SystemColor, sf_symbol_colored, system_color};
 use objc2::rc::Retained;
-use objc2_app_kit::NSColor;
+use objc2_app_kit::{NSAppearance, NSColor};
 use quire_core::Color;
 use quire_core::icon::Symbol;
 
@@ -83,11 +85,28 @@ pub fn ink(color: Color) -> Hsla {
 
 /// The same for AppKit.
 pub fn ns_color(color: Color) -> Retained<NSColor> {
-    let Some(own) = prefs::color(color) else {
-        return system(color).ns_color();
-    };
-    let own = gpui::Rgba::from(own);
-    let [red, green, blue] = [own.r, own.g, own.b].map(f64::from);
+    prefs::color(color).map_or_else(|| system(color).ns_color(), fixed)
+}
+
+/// The same for the sidebar, where the system has brighter colours than it has on a page.
+pub fn page_color(color: Color) -> Retained<NSColor> {
+    if let Some(own) = prefs::color(color) {
+        return fixed(own);
+    }
+    let system = system(color);
+    let resolve = RcBlock::new(move |appearance: NonNull<NSAppearance>| {
+        // SAFETY: AppKit gives one that lasts as long as the call.
+        let appearance = Appearance::of(unsafe { appearance.as_ref() });
+        let color = system.try_resolve(appearance).map_or_else(|| system.ns_color(), fixed);
+        NonNull::new(Retained::autorelease_ptr(color)).expect("a colour is never null")
+    });
+    // SAFETY: What the block returns lives as long as AppKit's pool.
+    unsafe { NSColor::colorWithName_dynamicProvider(None, &resolve) }
+}
+
+fn fixed(color: Hsla) -> Retained<NSColor> {
+    let color = gpui::Rgba::from(color);
+    let [red, green, blue] = [color.r, color.g, color.b].map(f64::from);
     NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.)
 }
 

@@ -110,19 +110,6 @@ pub fn reload(window: &NSWindow) {
     }
 }
 
-/// AppKit does not ask for the colour of a symbol in a row that is selected as soon as it is there.
-/// It does once the row is loaded again, which leaves it selected.
-pub fn reload_selected(window: &NSWindow) {
-    let outline = window.contentView().and_then(|view| find(&view));
-    if let Some(outline) = outline {
-        let item = outline.itemAtRow(outline.selectedRow());
-        if item.is_some() {
-            // SAFETY: It is an item of this very view.
-            unsafe { outline.reloadItem(item.as_deref()) };
-        }
-    }
-}
-
 fn find(view: &NSView) -> Option<Retained<NSOutlineView>> {
     view.subviews().iter().find_map(|inner| {
         inner.downcast_ref::<NSOutlineView>().map(Message::retain).or_else(|| find(&inner))

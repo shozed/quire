@@ -41,7 +41,39 @@ const ALSO: &[(&str, &str)] = &[
     ("👖", "trousers"),
 ];
 
+/// Names that Unicode gives in American English, and what they are in British.
+const BRITISH: &[(&str, &str)] = &[
+    ("airplane", "aeroplane"),
+    ("small airplane", "small aeroplane"),
+    ("airplane departure", "aeroplane departure"),
+    ("airplane arrival", "aeroplane arrival"),
+    ("candy", "sweet"),
+    ("cookie", "biscuit"),
+    ("delivery truck", "delivery lorry"),
+    ("ear of corn", "corn on the cob"),
+    ("eggplant", "aubergine"),
+    ("elevator", "lift"),
+    ("flashlight", "torch"),
+    ("french fries", "chips"),
+    ("hammer and wrench", "hammer and spanner"),
+    ("soccer ball", "football"),
+    ("wrench", "spanner"),
+];
+
 const MOST: usize = 100;
+
+/// What an emoji is called, without a capital letter unless it is a name.
+fn name(emoji: &'static emojis::Emoji) -> &'static str {
+    let name = BRITISH.iter().find(|(american, _)| *american == emoji.name());
+    name.map_or(emoji.name(), |(_, british)| british)
+}
+
+/// What to call an emoji in front of people.
+pub fn title(emoji: &str) -> Option<String> {
+    let name = name(emojis::get(emoji)?);
+    let mut letters = name.chars();
+    Some(letters.next()?.to_uppercase().chain(letters).collect())
+}
 
 /// The emoji that `typed` is or describes, best first. Words that describe none find nothing.
 pub fn find(typed: &str) -> Vec<&'static str> {
@@ -60,7 +92,7 @@ pub fn find(typed: &str) -> Vec<&'static str> {
         .filter_map(|emoji| {
             let also = ALSO.iter().find(|(icon, _)| emojis::get(icon) == Some(emoji));
             let also = also.map_or("", |(_, also)| also);
-            let names = emoji.shortcodes().chain([emoji.name(), also]).collect::<Vec<_>>();
+            let names = emoji.shortcodes().chain([emoji.name(), name(emoji), also]).collect::<Vec<_>>();
             let names = names.join(" ").to_lowercase();
             // How many of the words are only the beginning of one there.
             let mut part = 0;
@@ -92,6 +124,7 @@ mod tests {
         assert_eq!(find("goal")[0], "🎯");
         assert!(find("goal").contains(&"🥅"));
         assert!(find("Red hea").contains(&"❤️"));
+        assert!(find("spanner").contains(&"🔧"));
         for text in ["qwxz", "/", "a/b.png", "!?", "goal qwxz"] {
             assert!(find(text).is_empty(), "{text}");
         }
@@ -114,6 +147,18 @@ mod tests {
         }
         for icon in ["👩🏽‍💻", "🇩🇪", "👍🏿", "1️⃣", "🏳️‍🌈"] {
             assert_eq!(find(icon), [icon]);
+        }
+    }
+
+    #[test]
+    fn emoji_have_a_british_name_with_a_capital_letter() {
+        let title = |emoji| title(emoji).unwrap();
+        assert_eq!(title("👋"), "Waving hand");
+        assert_eq!(title("🍆"), "Aubergine");
+        assert_eq!(title("✈️"), "Aeroplane");
+        assert_eq!(super::title("doc.text"), None);
+        for (american, _) in BRITISH {
+            assert!(emojis::iter().any(|emoji| emoji.name() == *american), "{american}");
         }
     }
 }

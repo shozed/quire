@@ -80,6 +80,13 @@ pub fn symbol(name: &str, points: f64, color: &NSColor) -> Option<Retained<NSIma
     tinted(name, points, &NSImageSymbolConfiguration::configurationWithHierarchicalColor(color))
 }
 
+/// A disc with a tick on it.
+pub fn checked(points: f64, tick: &NSColor, disc: &NSColor) -> Option<Retained<NSImage>> {
+    let colors = NSArray::from_slice(&[tick, disc]);
+    let tint = NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
+    tinted("checkmark.circle.fill", points, &tint)
+}
+
 fn tinted(
     name: &str,
     points: f64,

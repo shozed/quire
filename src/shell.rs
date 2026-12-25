@@ -10,7 +10,7 @@ use gpui::{
     PromptLevel, Render, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use native_gpui::sidebar::{
-    NativeSidebar, SidebarExpand, SidebarIcon, SidebarItem, SidebarMetrics, SidebarMove, SidebarOptions,
+    NativeSidebar, SidebarExpand, SidebarItem, SidebarMetrics, SidebarMove, SidebarOptions,
     sidebar_group, sidebar_item,
 };
 use native_gpui::tokens::SystemColor;
@@ -815,7 +815,7 @@ impl Shell {
             }
             Act::Icon => {
                 if let Some(page) = &self.page {
-                    page.update(cx, |page, cx| page.open_icons(window, cx));
+                    page.update(cx, |page, cx| page.reveal_icons(window, cx));
                 }
             }
             Act::FullWidth => self.look(id, cx, |look| look.full_width = !look.full_width),
@@ -1216,7 +1216,6 @@ impl Shell {
         }));
         let shell = cx.weak_entity();
         let app = window.to_async(cx);
-        emblem::install_tints();
         nesting::install(PAGES, move |nested| {
             // AppKit is in the middle of the drop.
             let shell = shell.clone();
@@ -1279,12 +1278,9 @@ impl Shell {
             let item = sidebar_item(id, node.title().to_owned());
             let icon = node.look.icon.as_deref();
             if let Some(chosen) = icon.and_then(Symbol::parse) {
-                let name = chosen.name.to_owned();
                 return match chosen.color {
-                    Some(color) => {
-                        item.icon(SidebarIcon::TintedSymbol(name.into(), theme::system(color)))
-                    }
-                    None => item.symbol(name),
+                    Some(_) => item.symbol(chosen.to_string()),
+                    None => item.symbol(chosen.name.to_owned()),
                 };
             }
             match icon {
@@ -1348,19 +1344,7 @@ impl Shell {
             sidebar.set_expanded("group:favorites", true);
         }
         let here = self.tabs.here().place.id();
-        let elsewhere = sidebar.selected().as_deref() != here;
         sidebar.set_selected(here);
-        let node = here.and_then(|id| workspace.node(id));
-        let icon = node.and_then(|node| node.look.icon.as_deref()).and_then(Symbol::parse);
-        if elsewhere && icon.is_some_and(|icon| icon.color.is_some()) {
-            let sidebar = sidebar.clone();
-            cx.spawn(async move |_| {
-                if let Some(window) = sidebar.window_frame_window() {
-                    nesting::reload_selected(&window);
-                }
-            })
-            .detach();
-        }
     }
 
     /// The toolbar's menu, for the page that is open.

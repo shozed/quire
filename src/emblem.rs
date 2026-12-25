@@ -2,8 +2,7 @@
 //! asks AppKit for them, so AppKit is taught names for emoji as well. In the title an emoji would
 //! hop, as AppKit draws it a little higher in the row that is selected.
 //!
-//! It takes only the colours of the system for symbols too, so what it answers to AppKit about those is
-//! changed to what people have chosen.
+//! Symbols that someone gave a colour come the same way. Their names are those of the icons of pages.
 
 use std::sync::OnceLock;
 
@@ -12,12 +11,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{ClassType, sel};
 use objc2_app_kit::{
-    NSFont, NSFontAttributeName, NSImage, NSOutlineView, NSStringDrawing, NSTintConfiguration,
+    NSFont, NSFontAttributeName, NSImage, NSImageSymbolConfiguration, NSStringDrawing,
 };
 use objc2_foundation::{NSDictionary, NSRect, NSString};
 use quire_core::Color;
+use quire_core::icon::Symbol;
 
-use crate::{prefs, theme};
+use crate::theme;
 
 /// What the names of emoji start with. No symbol has a colon in its name.
 const EMOJI: &str = "emoji:";
@@ -60,57 +60,26 @@ unsafe extern "C-unwind" fn find_any(
     name: Option<&NSString>,
     description: Option<&NSString>,
 ) -> *mut NSImage {
-    let emoji = name.map(|name| name.to_string());
-    if let Some(emoji) = emoji.as_deref().and_then(|name| name.strip_prefix(EMOJI)) {
+    let own = name.map(|name| name.to_string()).unwrap_or_default();
+    if let Some(emoji) = own.strip_prefix(EMOJI) {
         return Retained::autorelease_ptr(draw(emoji));
+    }
+    if let Some(Symbol { name, color: Some(color) }) = Symbol::parse(&own) {
+        return ink(name, color).map_or(std::ptr::null_mut(), Retained::autorelease_ptr);
     }
     unsafe { SYMBOL.wait()(class, selector, name, description) }
 }
 
-type Tint = unsafe extern "C-unwind" fn(
-    &AnyObject,
-    Sel,
-    &NSOutlineView,
-    &AnyObject,
-) -> *mut NSTintConfiguration;
-
-/// How NativeGPUI itself answers what colour a row has.
-static TINT: OnceLock<Tint> = OnceLock::new();
-
-/// To be called when there is a sidebar whose rows can be dragged.
-pub fn install_tints() {
-    TINT.get_or_init(|| {
-        let class = AnyClass::get(c"NGSidebarReorderSource").expect("the sidebar has been made");
-        let tint = sel!(outlineView:tintConfigurationForItem:);
-        let method = class.instance_method(tint).expect("it is asked about colours");
-        // SAFETY: Both are of the type that AppKit declares for this method. It is only called on
-        // the main thread, so not before this is done.
-        unsafe {
-            std::mem::transmute::<Imp, Tint>(
-                method.set_implementation(std::mem::transmute::<Tint, Imp>(tint_of)),
-            )
-        }
-    });
-}
-
-unsafe extern "C-unwind" fn tint_of(
-    this: &AnyObject,
-    selector: Sel,
-    outline: &NSOutlineView,
-    item: &AnyObject,
-) -> *mut NSTintConfiguration {
-    let theirs = unsafe { TINT.wait()(this, selector, outline, item) };
-    // SAFETY: It is none or a configuration that lives as long as AppKit's pool.
-    let base = unsafe { theirs.as_ref() }.and_then(|tint| tint.baseTintColor());
-    let own = base.and_then(|base| {
-        let mut changed = Color::ALL.into_iter().filter(|color| prefs::color(*color).is_some());
-        changed.find(|color| theme::system(*color).ns_color() == base)
-    });
-    let Some(own) = own else {
-        return theirs;
-    };
-    let own = NSTintConfiguration::tintConfigurationWithFixedColor(&theme::ns_color(own));
-    Retained::autorelease_ptr(own)
+/// A symbol that has its colour already. The sidebar would have AppKit blend the colour with what is
+/// behind the window, which makes it brighter than the same one on the page.
+fn ink(name: &str, color: Color) -> Option<Retained<NSImage>> {
+    let color = theme::page_color(color);
+    let tint = NSImageSymbolConfiguration::configurationWithHierarchicalColor(&color);
+    let name = NSString::from_str(name);
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None)?
+        .imageWithSymbolConfiguration(&tint)?;
+    image.setTemplate(false);
+    Some(image)
 }
 
 fn draw(emoji: &str) -> Retained<NSImage> {
@@ -145,6 +114,8 @@ mod tests {
         assert!(!wave.isTemplate(), "or it would be drawn in one colour");
         assert!(wave.size().width > SIZE);
         assert!(find("trash").unwrap().isTemplate());
+        assert!(!find("symbol:trash:blue").unwrap().isTemplate(), "or it would be blended");
+        assert!(find("symbol:no.such.symbol:blue").is_none());
         assert!(find("no.such.symbol").is_none());
     }
 }

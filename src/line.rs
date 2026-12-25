@@ -23,15 +23,13 @@ pub enum Face {
     System,
     Serif,
     Mono,
-    /// That of the app itself, whatever pages are written in.
-    App,
 }
 
 impl Face {
     /// The family it is written in, unless another was chosen in the settings.
     pub fn usual(self) -> &'static str {
         match self {
-            Face::System | Face::App => native_gpui::tokens::system_font_family(),
+            Face::System => native_gpui::tokens::system_font_family(),
             // New York. The system has it for all apps, but under its own name it is only there for
             // those who have installed it themselves.
             Face::Serif => ".AppleSystemUIFontSerif",
