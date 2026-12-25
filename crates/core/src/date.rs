@@ -305,9 +305,14 @@ impl fmt::Display for Repeat {
     }
 }
 
-/// How long before something is due to be told of it, in minutes.
+/// When to be told of something that is due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Remind(pub u32);
+pub enum Remind {
+    /// So many minutes before.
+    Before(u32),
+    /// Then, whenever it is due.
+    At(NaiveDateTime),
+}
 
 const HOUR: u32 = 60;
 const DAY: u32 = 24 * HOUR;
@@ -315,17 +320,29 @@ const WEEK: u32 = 7 * DAY;
 /// When a day without a time is taken to begin.
 const MORNING: u32 = 9;
 
+fn morning() -> NaiveTime {
+    NaiveTime::from_hms_opt(MORNING, 0, 0).unwrap_or_default()
+}
+
 impl Remind {
     /// Those to choose from. Files may have any other.
     pub fn usual(timed: bool) -> &'static [Self] {
-        const ALL: [Remind; 5] =
-            [Remind(0), Remind(10), Remind(HOUR), Remind(DAY), Remind(WEEK)];
-        const WHOLE_DAY: [Remind; 3] = [Remind(0), Remind(DAY), Remind(WEEK)];
+        const ALL: [Remind; 5] = [
+            Remind::Before(0),
+            Remind::Before(10),
+            Remind::Before(HOUR),
+            Remind::Before(DAY),
+            Remind::Before(WEEK),
+        ];
+        const WHOLE_DAY: [Remind; 3] = [Remind::Before(0), Remind::Before(DAY), Remind::Before(WEEK)];
         if timed { &ALL } else { &WHOLE_DAY }
     }
 
-    /// Reads `0 minutes`, `1 hour` and `2 days`, as files have them.
+    /// Reads `0 minutes`, `1 hour` and `2 days`, or a day as in `2026-12-22T20:07`, as files have them.
     pub fn parse(text: &str) -> Option<Self> {
+        if let Some(Stamp { date, time }) = Stamp::parse(text) {
+            return Some(Self::At(date.and_time(time.unwrap_or_else(morning))));
+        }
         let text = text.trim().to_lowercase();
         let (count, unit) = text.split_once(' ')?;
         let unit = match unit.trim().trim_end_matches('s') {
@@ -335,37 +352,59 @@ impl Remind {
             "week" => WEEK,
             _ => return None,
         };
-        count.parse::<u32>().ok()?.checked_mul(unit).map(Self)
-    }
-
-    fn parts(self) -> (u32, &'static str) {
-        let units = [(WEEK, "week"), (DAY, "day"), (HOUR, "hour")];
-        let fits = units.into_iter().find(|(unit, _)| self.0 > 0 && self.0 % unit == 0);
-        fits.map_or((self.0, "minute"), |(unit, name)| (self.0 / unit, name))
+        count.parse::<u32>().ok()?.checked_mul(unit).map(Self::Before)
     }
 
     pub fn label(self, timed: bool) -> String {
-        if self.0 == 0 {
-            let label = if timed { "At the Time".into() } else { format!("On the Day at {MORNING:02}:00") };
-            return label;
+        match self {
+            Self::At(then) => then.format("%-d %b %Y %H:%M").to_string(),
+            Self::Before(0) if timed => "At the Time".into(),
+            Self::Before(0) => format!("On the Day at {MORNING:02}:00"),
+            Self::Before(minutes) => {
+                let (count, unit) = units(minutes);
+                let unit = unit[..1].to_uppercase() + &unit[1..];
+                let many = if count == 1 { "" } else { "s" };
+                format!("{count} {unit}{many} Before")
+            }
         }
-        let (count, unit) = self.parts();
-        let unit = unit[..1].to_uppercase() + &unit[1..];
-        let many = if count == 1 { "" } else { "s" };
-        format!("{count} {unit}{many} Before")
     }
 
     /// When to tell of something that starts then.
     pub fn when(self, start: Stamp) -> Option<NaiveDateTime> {
-        let time = start.time.or_else(|| NaiveTime::from_hms_opt(MORNING, 0, 0))?;
-        start.date.and_time(time).checked_sub_signed(TimeDelta::minutes(self.0.into()))
+        match self {
+            Self::At(then) => Some(then),
+            Self::Before(minutes) => {
+                let start = start.date.and_time(start.time.unwrap_or_else(morning));
+                start.checked_sub_signed(TimeDelta::minutes(minutes.into()))
+            }
+        }
     }
+
+    /// The same for something that is due `by` later.
+    pub fn moved(self, by: TimeDelta) -> Self {
+        match self {
+            Self::At(then) => Self::At(then.checked_add_signed(by).unwrap_or(then)),
+            before => before,
+        }
+    }
+}
+
+/// So many minutes in the largest unit that fits.
+fn units(minutes: u32) -> (u32, &'static str) {
+    let units = [(WEEK, "week"), (DAY, "day"), (HOUR, "hour")];
+    let fits = units.into_iter().find(|(unit, _)| minutes > 0 && minutes % unit == 0);
+    fits.map_or((minutes, "minute"), |(unit, name)| (minutes / unit, name))
 }
 
 impl fmt::Display for Remind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (count, unit) = self.parts();
-        write!(f, "{count} {unit}{}", if count == 1 { "" } else { "s" })
+        match *self {
+            Self::At(then) => write!(f, "{}", Stamp { date: then.date(), time: Some(then.time()) }),
+            Self::Before(minutes) => {
+                let (count, unit) = units(minutes);
+                write!(f, "{count} {unit}{}", if count == 1 { "" } else { "s" })
+            }
+        }
     }
 }
 
@@ -494,10 +533,17 @@ mod tests {
         assert_eq!(Repeat::parse("0 days"), None);
         assert_eq!(Repeat::parse("now and then"), None);
         assert_eq!(Remind::parse("90 minutes").unwrap().label(true), "90 Minutes Before");
-        assert_eq!(Remind(24 * 60).label(false), "1 Day Before");
+        assert_eq!(Remind::Before(24 * 60).label(false), "1 Day Before");
         assert_eq!(Remind::parse("soon"), None);
-        let when = |minutes, start| Remind(minutes).when(Stamp::parse(start).unwrap()).unwrap().to_string();
+        let when = |minutes, start| Remind::Before(minutes).when(Stamp::parse(start).unwrap()).unwrap().to_string();
         assert_eq!(when(10, "2026-12-22T00:05"), "2026-12-21 23:55:00");
         assert_eq!(when(24 * 60, "2026-12-22"), "2026-12-21 09:00:00");
+
+        let then = Remind::parse("2026-12-20T18:30").unwrap();
+        assert_eq!((then.to_string(), then.label(false)), ("2026-12-20T18:30".into(), "20 Dec 2026 18:30".into()));
+        let told = then.when(Stamp::parse("2026-12-22").unwrap()).unwrap();
+        assert_eq!(told.to_string(), "2026-12-20 18:30:00");
+        assert_eq!(then.moved(TimeDelta::days(7)).to_string(), "2026-12-27T18:30");
+        assert_eq!(Remind::parse("2026-12-20").unwrap().to_string(), "2026-12-20T09:00");
     }
 }

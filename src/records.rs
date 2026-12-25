@@ -241,6 +241,7 @@ fn typed(kind: &PropertyKind, text: &str) -> Option<Value> {
                 number
             }))
         }
+        PropertyKind::Date => dates::read(text).map(Value::Date),
         _ => Some(Value::Text(text.to_owned())),
     }
 }
@@ -253,6 +254,7 @@ fn as_typed(kind: &PropertyKind, value: &Value) -> String {
             },
             Value::Number(number),
         ) => plain_number(number * 100.),
+        (_, Value::Date(range)) => dates::as_typed(*range),
         (_, value) => value.plain(),
     }
 }
@@ -470,7 +472,13 @@ impl Records {
             self.keep(editing, cx);
         }
         if let Some(Over { row, property, popover: Some(Popover::Dates(dates)), .. }) = over {
-            self.keep_date(&row, &property, dates.range(), cx);
+            self.keep_typed(&row, &property, &dates.typed(), cx);
+            let remind = dates.due().map(|due| due.remind);
+            if remind != self.due(&row, &property, cx).map(|due| due.remind)
+                && let Some(remind) = remind
+            {
+                self.keep_timing(&row, Timing::Remind(remind), cx);
+            }
         }
         // What ends the typing, such as a click on “New”, is a step of its own.
         self.library.update(cx, |library, _| library.settle());
@@ -553,10 +561,11 @@ impl Records {
         }
     }
 
-    fn keep_date(&mut self, row: &str, property: &str, range: Option<DateRange>, cx: &mut Context<Self>) {
-        if range != self.value(row, property, cx).date() {
-            self.set(row, property, range.map_or(Value::Empty, Value::Date), cx);
-        }
+    fn keep_timing(&mut self, row: &str, timing: Timing, cx: &mut Context<Self>) {
+        let database = self.database.clone();
+        self.library.update(cx, |library, cx| {
+            library.change(&database, "save the page", cx, |workspace| timing.set(workspace, row));
+        });
     }
 
     fn set_operand(&mut self, index: usize, mut text: String, cx: &mut Context<Self>) {
@@ -778,8 +787,8 @@ impl Records {
         let (row, property, place) = (row.clone(), property.clone(), *place);
         match event {
             DateEvent::Picked => {
-                let range = dates.range();
-                self.keep_date(&row, &property, range, cx);
+                let typed = dates.typed();
+                self.keep_typed(&row, &property, &typed, cx);
             }
             DateEvent::Timing(timing) => self.act(&Act::Timing(row, timing), window, cx),
             DateEvent::Cancelled => self.close(window, cx),
@@ -1167,10 +1176,7 @@ impl Records {
     fn act(&mut self, act: &Act, window: &mut Window, cx: &mut Context<Self>) {
         if let Act::Timing(row, timing) = act {
             // The dates that this may have been picked beside stay open for more.
-            let database = self.database.clone();
-            self.library.update(cx, |library, cx| {
-                library.change(&database, "save the page", cx, |workspace| timing.set(workspace, row));
-            });
+            self.keep_timing(row, *timing, cx);
             return;
         }
         // Nor does the list of options close for a change to one of them.
@@ -3818,11 +3824,14 @@ mod tests {
         assert_eq!(half, Some(Value::Number(0.5)));
         assert_eq!(read(number(NumberFormat::Plain), "abc"), None);
         assert_eq!(read(PropertyKind::Text, "  "), Some(Value::Empty));
+        assert_eq!(read(PropertyKind::Date, "someday"), None);
+        let day = read(PropertyKind::Date, "1/3/2026 18:00").unwrap();
+        assert_eq!(as_typed(&PropertyKind::Date, &day), "01/03/2026 18:00");
     }
 
     #[test]
     fn moving_a_range_keeps_its_length() {
-        let range = DateRange::parse("2026-02-27/2026-03-02").unwrap();
+        let range = dates::read("2026-02-27 → 2026-03-02").unwrap();
         let moved = range.moved_to(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
         assert_eq!(moved.to_string(), "2026-05-10/2026-05-13");
     }

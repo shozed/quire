@@ -177,7 +177,7 @@ mod tests {
         let mut add = |title: &str, date: &str, minutes: Option<u32>| {
             let id = workspace.add_page(Some(&tasks), title).unwrap();
             workspace.set_value(&id, &due, Value::Date(DateRange::parse(date).unwrap())).unwrap();
-            workspace.set_remind(&id, minutes.map(Remind)).unwrap();
+            workspace.set_remind(&id, minutes.map(Remind::Before)).unwrap();
             id
         };
         add("late", "2026-12-20", Some(0));
@@ -191,6 +191,8 @@ mod tests {
         };
         let first = "2026-12-23 09:00:00 whole day Tomorrow – Tasks";
         assert_eq!(told(&workspace), [first, "2026-12-24 17:00:00 call Today 18:00 – Tasks"]);
+        workspace.set_remind(&call, Remind::parse("2026-12-22T20:15")).unwrap();
+        assert_eq!(told(&workspace), ["2026-12-22 20:15:00 call 24 Dec 2026 18:00 – Tasks", first]);
         workspace.set_value(&call, &done, Value::Checked(true)).unwrap();
         assert_eq!(told(&workspace), [first]);
         std::fs::remove_dir_all(folder).ok();

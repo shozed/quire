@@ -56,17 +56,27 @@ pub fn repeat_menu<T>(now: Option<Repeat>, pick: impl Fn(Timing) -> T) -> Menu<T
     )
 }
 
-pub fn remind_menu<T>(now: Option<Remind>, timed: bool, pick: impl Fn(Timing) -> T) -> Menu<T> {
+/// With `custom`, there is also a day of its own to pick, which is that one until it is.
+pub fn remind_menu<T>(
+    now: Option<Remind>,
+    timed: bool,
+    custom: Option<Remind>,
+    pick: impl Fn(Timing) -> T,
+) -> Menu<T> {
     let none = MenuEntry::item("Never").checked(now.is_none());
     let usual = Remind::usual(timed);
     let own = now.filter(|now| !usual.contains(now));
-    Menu::new().entry(none, pick(Timing::Remind(None))).separator().each(
+    let menu = Menu::new().entry(none, pick(Timing::Remind(None))).separator().each(
         usual.iter().copied().chain(own),
         |menu, remind| {
             let entry = MenuEntry::item(remind.label(timed)).checked(now == Some(remind));
             menu.entry(entry, pick(Timing::Remind(Some(remind))))
         },
-    )
+    );
+    match custom {
+        Some(_) => menu.separator().entry(MenuEntry::item("Custom Date…"), pick(Timing::Remind(custom))),
+        None => menu,
+    }
 }
 
 /// Adds both to the menu of a row, as far as they make sense for it.
@@ -79,7 +89,7 @@ pub fn submenus<T>(menu: Menu<T>, workspace: &Workspace, id: &str, pick: impl Fn
     menu.when(dated, |menu| {
         let timed = is_timed(workspace, id);
         menu.separator()
-            .submenu("Remind Me", "bell", remind_menu(row.remind, timed, &pick))
+            .submenu("Remind Me", "bell", remind_menu(row.remind, timed, None, &pick))
             .when(doable, |menu| menu.submenu("Repeat", "repeat", repeat_menu(row.repeat, &pick)))
     })
 }

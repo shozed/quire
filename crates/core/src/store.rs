@@ -58,6 +58,11 @@ const RESERVED: [&str; 9] = [
 /// Said of rows, in words that hardly any property of someone's own is called by.
 const REPEAT: &str = "repeat_every";
 const REMIND: &str = "remind_before";
+const REMIND_AT: &str = "remind_at";
+
+fn read_remind(front: &Front) -> Option<Remind> {
+    [REMIND_AT, REMIND].into_iter().find_map(|key| Remind::parse(&front.text(key)?))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Typeface {
@@ -1279,8 +1284,12 @@ impl Workspace {
         if front.text(REPEAT).and_then(|text| Repeat::parse(&text)) != node.row.repeat {
             front.set(REPEAT, json!(node.row.repeat.map(|repeat| repeat.to_string())));
         }
-        if front.text(REMIND).and_then(|text| Remind::parse(&text)) != node.row.remind {
-            front.set(REMIND, json!(node.row.remind.map(|remind| remind.to_string())));
+        let remind = node.row.remind;
+        if read_remind(&front) != remind {
+            let text = |own: bool| json!(remind.filter(|_| own).map(|remind| remind.to_string()));
+            let fixed = matches!(remind, Some(Remind::At(_)));
+            front.set(REMIND, text(!fixed));
+            front.set(REMIND_AT, text(fixed));
         }
         if node.own || dated {
             front.set("created", json!(node.row.created.to_string()));
@@ -1448,6 +1457,8 @@ impl Workspace {
         self.save_blocks(&new, &blocks)?;
         self.update(&new, |node| {
             node.row.values.insert(day, Value::Date(next));
+            let later = next.start.date - range.start.date;
+            node.row.remind = node.row.remind.map(|remind| remind.moved(later));
             match todo {
                 Value::Empty => node.row.values.remove(&mark),
                 todo => node.row.values.insert(mark, todo),
@@ -2199,7 +2210,7 @@ fn read_page(source: &str, name: &str, path: &Path) -> Node {
             edited: stamp("edited").unwrap_or(changed),
             values: BTreeMap::new(),
             repeat: front.text(REPEAT).and_then(|text| Repeat::parse(&text)),
-            remind: front.text(REMIND).and_then(|text| Remind::parse(&text)),
+            remind: read_remind(&front),
         },
         look: Look::default(),
         parent: None,
@@ -2658,13 +2669,44 @@ mod tests {
             assert_eq!(rows[0].values[&due], day("2999-01-31T18:00"));
             assert_eq!(rows[1].values[&due], day("2999-02-28T18:00"));
             assert_eq!((rows[0].repeat, rows[1].repeat), (None, Repeat::parse("month")));
-            assert_eq!(rows[1].remind, Some(Remind(60)));
+            assert_eq!(rows[1].remind, Some(Remind::Before(60)));
             assert_eq!(workspace.node(&rows[1].id).unwrap().body, "- [ ] glass\n- [ ] paper\n");
         }
         // Only getting done counts, and only once.
         workspace.set_value(&bins, &done, Value::Checked(false)).unwrap();
         workspace.set_value(&bins, &done, Value::Checked(true)).unwrap();
         assert_eq!(workspace.rows(&tasks).count(), 3);
+    }
+
+    #[test]
+    fn a_reminder_on_a_day_of_its_own_is_kept_and_comes_round_as_well() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let tasks = workspace.add_database(None, "Tasks").unwrap();
+        let (mut done, mut due) = (String::new(), String::new());
+        workspace
+            .update_database(&tasks, |data| {
+                done = data.add_property("Done", PropertyKind::Checkbox);
+                due = data.add_property("Due", PropertyKind::Date);
+            })
+            .unwrap();
+        let bins = workspace.add_page(Some(&tasks), "Bins").unwrap();
+        let day = Value::Date(DateRange::parse("2999-01-10").unwrap());
+        workspace.set_value(&bins, &due, day).unwrap();
+        workspace.set_repeat(&bins, Repeat::parse("week")).unwrap();
+        workspace.set_remind(&bins, Remind::parse("1 day")).unwrap();
+        let then = Remind::parse("2999-01-08T18:30");
+        workspace.set_remind(&bins, then).unwrap();
+        let file = read(&folder, "Tasks/Bins.md");
+        assert!(file.contains("\nremind_at: \"2999-01-08T18:30\"\n") && !file.contains("remind_before"));
+
+        let mut workspace = folder.open();
+        assert_eq!(workspace.node(&bins).unwrap().row.remind, then);
+        workspace.set_value(&bins, &done, Value::Checked(true)).unwrap();
+        let next = workspace.rows(&tasks).find(|row| row.id != bins).unwrap().clone();
+        assert_eq!(next.remind, Remind::parse("2999-01-15T18:30"));
+        workspace.set_remind(&next.id, None).unwrap();
+        assert_eq!(folder.open().node(&next.id).unwrap().row.remind, None);
     }
 
     #[test]

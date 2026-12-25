@@ -49,15 +49,14 @@ use them. If one is not installed, Quire shows the `tlmgr install` command to ru
 
 ## Dates
 
-Click a date in a database to change it: type over the day, month or year, or pick one from the calendar
-that comes out. Switches add an end date and a time.
-In a filter, it can be typed as `2026-01-31`, `20260131`, `31012026` or `31/01/2026`, with the day before
-the month, or as `tomorrow`.
+A date can be typed as `2026-01-31`, `20260131`, `31012026` or `31/01/2026`, with the day before the
+month, or as `tomorrow`. A time may follow, as in `31/01/2026 09:30`, and `→` or `to` makes a range.
+The switches below the calendar do the same. With an end date, drag over the days or click the last one.
 Files always have it as `2026-01-31`.
 
 The date a row is due by can also have a reminder and come round again; both are set where its date is, and
-in the row's menu. macOS gives the reminder, also while Quire is closed. When a row that repeats is
-ticked off, the next one is made below it.
+in the row's menu. With Custom Date, the reminder comes on a day and at a time of its own. macOS gives it,
+also while Quire is closed. When a row that repeats is ticked off, the next one is made below it.
 
 macOS has to allow the reminders, and the calendars below. Quire asks when it is first opened, and
 Settings has both under Permissions.
