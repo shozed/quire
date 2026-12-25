@@ -597,22 +597,25 @@ fn same(event: &EKEvent, entry: &Entry) -> bool {
     };
     if entry.all_day {
         // Which moment of the last day it ends at is up to EventKit.
-        let day = |date: &NSDate| {
-            let moment = Local.timestamp_opt(date.timeIntervalSince1970() as i64, 0).earliest();
-            moment.map(|moment| moment.date_naive())
-        };
-        day(&start) == Some(entry.start.date()) && day(&end) == Some(entry.end.date())
+        local(&start).date() == entry.start.date() && local(&end).date() == entry.end.date()
     } else {
         near(&start, entry.start) && near(&end, entry.end)
     }
 }
 
-fn moment(local: NaiveDateTime) -> Retained<NSDate> {
+pub fn moment(local: NaiveDateTime) -> Retained<NSDate> {
     // An hour that a change of the clocks skips is taken for the next one.
     let there = Local.from_local_datetime(&local).earliest();
     let there = there.or_else(|| Local.from_local_datetime(&(local + TimeDelta::hours(1))).earliest());
     let seconds = there.map_or(local.and_utc().timestamp(), |there| there.timestamp());
     NSDate::dateWithTimeIntervalSince1970(seconds as f64)
+}
+
+/// What the clocks here show at a moment, to the second.
+pub fn local(moment: &NSDate) -> NaiveDateTime {
+    let seconds = moment.timeIntervalSince1970().floor() as i64;
+    let there = Local.timestamp_opt(seconds, 0).earliest();
+    there.map(|there| there.naive_local()).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBezierPath, NSColor, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem,
+    NSApplication, NSBezierPath, NSColor, NSControlStateValueOn, NSEvent, NSImage, NSMenu, NSMenuItem,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 use native_gpui::{CheckState, MenuEntry};
@@ -38,38 +38,13 @@ define_class!(
 /// Opens the menu below `button`, in the window that has the keys, and waits until it is closed. As the
 /// app goes on meanwhile, nothing of GPUI's may be borrowed.
 ///
-/// Answers with the place of what was picked among `entries`, of which none may have a submenu.
+/// Answers with the place of what was picked among `entries`, counted as `Menu` does.
 pub fn ask(entries: &[MenuEntry], button: Bounds<Pixels>) -> Option<usize> {
     let mtm = MainThreadMarker::new()?;
     let window = NSApplication::sharedApplication(mtm).keyWindow()?;
     let page = window.contentView()?;
-    let picked = Picked::alloc(mtm).set_ivars(Cell::new(None));
-    let picked: Retained<Picked> = unsafe { msg_send![super(picked), init] };
-
-    let menu = NSMenu::new(mtm);
-    menu.setAutoenablesItems(false);
-    for (index, entry) in entries.iter().enumerate() {
-        let MenuEntry::Item { title, dot: color, checked, .. } = entry else {
-            menu.addItem(&NSMenuItem::separatorItem(mtm));
-            continue;
-        };
-        let item = NSMenuItem::new(mtm);
-        item.setTitle(&NSString::from_str(title));
-        item.setTag(index as isize);
-        item.setImage(color.map(dot).as_deref());
-        // macOS 27 leaves the pictures of a menu out unless it is asked for them.
-        if item.respondsToSelector(sel!(setPreferredImageVisibility:)) {
-            let _: () = unsafe { msg_send![&*item, setPreferredImageVisibility: 1isize] };
-        }
-        if *checked == CheckState::On {
-            item.setState(NSControlStateValueOn);
-        }
-        unsafe {
-            item.setTarget(Some(picked.as_ref()));
-            item.setAction(Some(sel!(quirePick:)));
-        }
-        menu.addItem(&item);
-    }
+    let picked = Picked::new(mtm);
+    let menu = picked.menu(entries, &mut 0);
 
     let place = |y: f64| {
         let y = if page.isFlipped() { y } else { page.bounds().size.height - y };
@@ -84,6 +59,63 @@ pub fn ask(entries: &[MenuEntry], button: Bounds<Pixels>) -> Option<usize> {
     let corner = if fits { below } else { place(f64::from(button.top()) - GAP - high) };
     menu.popUpMenuPositioningItem_atLocation_inView(None, corner, Some(&page));
     picked.ivars().get()
+}
+
+/// The same where the pointer is.
+pub fn ask_here(entries: &[MenuEntry]) -> Option<usize> {
+    let picked = Picked::new(MainThreadMarker::new()?);
+    let menu = picked.menu(entries, &mut 0);
+    menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None);
+    picked.ivars().get()
+}
+
+impl Picked {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Cell::new(None));
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// A menu that tells of what is picked. Its rows are counted from `next` on, depth first with
+    /// separators and submenus.
+    fn menu(&self, entries: &[MenuEntry], next: &mut isize) -> Retained<NSMenu> {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        for entry in entries {
+            let tag = *next;
+            *next += 1;
+            let MenuEntry::Item { title, symbol, dot: color, checked, enabled, submenu, .. } = entry else {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+                continue;
+            };
+            let item = NSMenuItem::new(mtm);
+            item.setTitle(&NSString::from_str(title));
+            item.setTag(tag);
+            item.setEnabled(*enabled);
+            let symbol = symbol.as_ref().and_then(|name| {
+                let name = NSString::from_str(name);
+                NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None)
+            });
+            item.setImage(color.map(dot).or(symbol).as_deref());
+            // macOS 27 leaves the pictures of a menu out unless it is asked for them.
+            if item.respondsToSelector(sel!(setPreferredImageVisibility:)) {
+                let _: () = unsafe { msg_send![&*item, setPreferredImageVisibility: 1isize] };
+            }
+            if *checked == CheckState::On {
+                item.setState(NSControlStateValueOn);
+            }
+            if submenu.is_empty() {
+                unsafe {
+                    item.setTarget(Some(self.as_ref()));
+                    item.setAction(Some(sel!(quirePick:)));
+                }
+            } else {
+                item.setSubmenu(Some(&self.menu(submenu, next)));
+            }
+            menu.addItem(&item);
+        }
+        menu
+    }
 }
 
 /// As large as those of the other menus.

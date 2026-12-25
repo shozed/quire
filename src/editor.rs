@@ -1903,7 +1903,7 @@ impl Editor {
                 slot()
                     .id(("todo", id.0))
                     .cursor(CursorStyle::PointingHand)
-                    .child(theme::tick("circle", px(17.), checked))
+                    .child(theme::tick(px(17.), checked))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         editor.document.change_block(id, |block| {

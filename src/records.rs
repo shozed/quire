@@ -1,36 +1,37 @@
 //! A database on screen: its views, and the editing of properties, options and values. It also
 //! shows the properties of a single row, at the top of that row's page.
 
-use std::cell::Cell;
 use std::collections::HashSet;
-use std::rc::Rc;
 
-use chrono::{Datelike, Days, Months, NaiveDate, NaiveTime};
+use chrono::{Datelike, Days, NaiveDate};
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, MouseButton, MouseMoveEvent, ObjectFit, Pixels, Render, ScrollHandle, SharedString,
     Stateful, Window, canvas, div, img, prelude::*, px,
 };
-use native_gpui::{ControlSize, MenuEntry, NativeButton, native_button};
+use native_gpui::{ControlSize, MenuEntry, NativeButton, SurfaceAnchor, native_anchor, native_button};
 use native_gpui::tokens::SystemColor;
 use quire_core::Color;
 use quire_core::database::{
     Calculation, Choice, Database, Filter, Group, Layout, NumberFormat, Property, PropertyKind,
     Row, Sort, Test, Value, View, plain_number, value_of,
 };
-use quire_core::date::{DateRange, Repeat, Stamp, month_grid};
+use quire_core::date::{DateRange, Stamp};
 use quire_core::history::Scope;
 use quire_core::store::{Node, UNTITLED, Workspace};
 use quire_core::{BlockKind, formula};
 
+use crate::dates::{self, DateEvent, DatePicker, Due};
 use crate::drop_down;
 use crate::editor::{matches, panel};
 use crate::field::{Field, FieldEvent};
 use crate::keys::{Redo, Undo};
 use crate::library::Library;
 use crate::line::Look;
+use crate::ink::icon_of;
 use crate::menu::{Menu, colors, menu_on};
 use crate::month;
+use crate::option_list::{self, Mark, Offer, OptionEvent, OptionList};
 use crate::page::{below, icon};
 use crate::pinned::Column;
 use crate::theme;
@@ -62,10 +63,6 @@ enum Spot {
 enum Task {
     /// Typed right in the cell.
     Text,
-    Options,
-    /// The month shown.
-    Date(NaiveDate),
-    Links,
     Files,
     RenameProperty,
     Formula,
@@ -79,8 +76,23 @@ struct Editing {
     spot: Spot,
     task: Task,
     field: Entity<Field>,
-    index: usize,
     _events: gpui::Subscription,
+}
+
+/// A popover of the system's over a cell, to pick its value from.
+struct Over {
+    row: String,
+    property: String,
+    /// Which of a row's appearances in the groups of a view.
+    place: usize,
+    anchor: SurfaceAnchor,
+    /// It opens once the cell was drawn, and with that is known to be somewhere.
+    popover: Option<Popover>,
+}
+
+enum Popover {
+    Options(OptionList),
+    Dates(DatePicker),
 }
 
 #[derive(Clone)]
@@ -175,6 +187,7 @@ pub struct Records {
     /// Set to show the properties of just this row.
     only: Option<String>,
     editing: Option<Editing>,
+    over: Option<Over>,
     focus: FocusHandle,
     limit: usize,
     /// The first day of the month a calendar shows, or where a timeline starts.
@@ -228,29 +241,9 @@ fn typed(kind: &PropertyKind, text: &str) -> Option<Value> {
                 number
             }))
         }
-        PropertyKind::Date => date(text).map(Value::Date),
+        PropertyKind::Date => dates::read(text).map(Value::Date),
         _ => Some(Value::Text(text.to_owned())),
     }
-}
-
-fn date(text: &str) -> Option<DateRange> {
-    let today = Stamp::today().date;
-    let stamp = |text: &str| {
-        Stamp::parse_relative(&text.trim().to_lowercase(), today)
-            .or_else(|| Stamp::parse_typed(text))
-    };
-    if let Some(day) = stamp(text) {
-        return Some(DateRange::on(day));
-    }
-    // A slash may also be within a day, so each is tried as what is between two.
-    let (start, end) = ["→", " to ", "/"].into_iter().find_map(|between| {
-        text.match_indices(between)
-            .find_map(|(at, _)| Some((stamp(&text[..at])?, stamp(&text[at + between.len()..])?)))
-    })?;
-    (end >= start).then_some(DateRange {
-        start,
-        end: Some(end),
-    })
 }
 
 fn as_typed(kind: &PropertyKind, value: &Value) -> String {
@@ -261,35 +254,8 @@ fn as_typed(kind: &PropertyKind, value: &Value) -> String {
             },
             Value::Number(number),
         ) => plain_number(number * 100.),
-        (_, Value::Date(range)) => match range.end {
-            Some(end) => format!("{} → {}", stamp_as_typed(range.start), stamp_as_typed(end)),
-            None => stamp_as_typed(range.start),
-        },
+        (_, Value::Date(range)) => dates::as_typed(*range),
         (_, value) => value.plain(),
-    }
-}
-
-/// The way people write a day here, and not the way files have it.
-fn stamp_as_typed(stamp: Stamp) -> String {
-    let day = stamp.date.format("%d/%m/%Y");
-    match stamp.time {
-        Some(time) => format!("{day} {}", time.format("%H:%M")),
-        None => day.to_string(),
-    }
-}
-
-/// Gives both ends of a range a time, or takes it away from them if the first has one.
-fn time_toggled(range: DateRange) -> DateRange {
-    let time = match range.start.time {
-        Some(_) => None,
-        None => NaiveTime::from_hms_opt(9, 0, 0),
-    };
-    DateRange {
-        start: Stamp {
-            time,
-            ..range.start
-        },
-        end: range.end.map(|end| Stamp { time, ..end }),
     }
 }
 
@@ -328,13 +294,18 @@ impl Records {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        cx.observe(&library, |records, _, cx| {
+            records.refresh_popover(cx);
+            cx.notify();
+        })
+        .detach();
         Self {
             library,
             database: database.to_owned(),
             view,
             only: None,
             editing: None,
+            over: None,
             focus: cx.focus_handle(),
             limit: FIRST,
             month: month::first_of(Stamp::today().date),
@@ -436,7 +407,6 @@ impl Records {
             spot,
             task,
             field,
-            index: 0,
             _events: events,
         });
         cx.notify();
@@ -476,17 +446,10 @@ impl Records {
             }
             PropertyKind::Select { .. }
             | PropertyKind::MultiSelect { .. }
-            | PropertyKind::Status { .. } => {
-                self.start(spot, Task::Options, "", "Find or make an option", window, cx);
-            }
-            PropertyKind::Date => {
-                let shown = value.date().map_or(Stamp::today(), |date| date.start).date;
-                let text = as_typed(&kind, &value);
-                let task = Task::Date(month::first_of(shown));
-                self.start(spot, task, &text, "31/01/2026, or “tomorrow”", window, cx);
-            }
-            PropertyKind::Relation { .. } => {
-                self.start(spot, Task::Links, "", "Find or make a page", window, cx);
+            | PropertyKind::Status { .. }
+            | PropertyKind::Relation { .. }
+            | PropertyKind::Date => {
+                self.open_over(row, property, place, window, cx);
             }
             PropertyKind::Files => {
                 self.start(spot, Task::Files, "", "Paste a link", window, cx);
@@ -500,11 +463,17 @@ impl Records {
 
     /// Keeps what has been typed, and closes the field.
     pub fn commit(&mut self, cx: &mut Context<Self>) {
-        let Some(editing) = self.editing.take() else {
+        let (editing, over) = (self.editing.take(), self.over.take());
+        if editing.is_none() && over.is_none() {
             return;
-        };
+        }
         cx.notify();
-        self.keep(editing, cx);
+        if let Some(editing) = editing {
+            self.keep(editing, cx);
+        }
+        if let Some(Over { row, property, popover: Some(Popover::Dates(dates)), .. }) = over {
+            self.keep_typed(&row, &property, &dates.typed(), cx);
+        }
         // What ends the typing, such as a click on “New”, is a step of its own.
         self.library.update(cx, |library, _| library.settle());
     }
@@ -513,12 +482,9 @@ impl Records {
         let text = editing.field.read(cx).text().to_owned();
         let trimmed = text.trim().to_owned();
         match (editing.spot, editing.task) {
-            (Spot::Cell(row, property, _), Task::Text | Task::Date(_)) => {
-                let Some(kind) = self.property(&property, cx).map(|property| property.kind.clone())
-                else {
-                    return;
-                };
-                if kind == PropertyKind::Title {
+            (Spot::Cell(row, property, _), Task::Text) => {
+                let kind = self.property(&property, cx).map(|property| &property.kind);
+                if kind == Some(&PropertyKind::Title) {
                     let database = self.database.clone();
                     self.library.update(cx, |library, cx| {
                         library.change(&database, "rename the page", cx, |workspace| {
@@ -527,10 +493,8 @@ impl Records {
                         // The page around it may well link to it.
                         cx.emit(crate::library::Reloaded);
                     });
-                } else if let Some(value) = typed(&kind, &text)
-                    && value != self.value(&row, &property, cx)
-                {
-                    self.set(&row, &property, value, cx);
+                } else {
+                    self.keep_typed(&row, &property, &text, cx);
                 }
             }
             (Spot::Property(id), Task::RenameProperty) if !trimmed.is_empty() => {
@@ -581,6 +545,16 @@ impl Records {
         }
     }
 
+    /// Sets a value from how it was typed, if that means something and something else.
+    fn keep_typed(&mut self, row: &str, property: &str, text: &str, cx: &mut Context<Self>) {
+        let kind = self.property(property, cx).map(|property| &property.kind);
+        if let Some(value) = kind.and_then(|kind| typed(kind, text))
+            && value != self.value(row, property, cx)
+        {
+            self.set(row, property, value, cx);
+        }
+    }
+
     fn set_operand(&mut self, index: usize, mut text: String, cx: &mut Context<Self>) {
         let property = self.current(cx).and_then(|view| match rules(&view.filter).get(index) {
             Some(Filter::Rule { property, .. }) => self.property(property, cx),
@@ -619,6 +593,7 @@ impl Records {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
+        self.over = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -630,33 +605,12 @@ impl Records {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editing) = self.editing.as_mut().filter(|editing| editing.field == *field) else {
+        let Some(editing) = self.editing.as_ref().filter(|editing| editing.field == *field) else {
             return;
         };
-        let (spot, task, index) = (editing.spot.clone(), editing.task.clone(), editing.index);
-        let picks = matches!(task, Task::Options | Task::Links);
+        let (spot, task) = (editing.spot.clone(), editing.task.clone());
         match event {
-            FieldEvent::Changed => {
-                editing.index = 0;
-                if matches!(task, Task::Date(_))
-                    && let Some(range) = date(field.read(cx).text())
-                {
-                    editing.task = Task::Date(month::first_of(range.start.date));
-                }
-                cx.notify();
-            }
-            FieldEvent::Left(down) if picks => {
-                let count = self.picks(cx).len().max(1);
-                if let Some(editing) = &mut self.editing {
-                    editing.index = (index + if *down { 1 } else { count - 1 }) % count;
-                }
-                cx.notify();
-            }
-            FieldEvent::Submitted if picks => {
-                if let Some(pick) = self.picks(cx).into_iter().nth(index) {
-                    self.pick(pick, window, cx);
-                }
-            }
+            FieldEvent::Changed => cx.notify(),
             FieldEvent::Submitted if task == Task::Files => {
                 let link = field.read(cx).text().trim().to_owned();
                 if let (Spot::Cell(row, property, _), false) = (spot, link.is_empty()) {
@@ -672,12 +626,23 @@ impl Records {
                 self.commit(cx);
                 window.focus(&self.focus, cx);
                 if let Spot::Cell(row, property, place) = spot {
-                    let next = self.neighbour(&row, &property, event, cx);
-                    if let Some((row, property)) = next {
-                        self.edit_cell(&row, &property, place, window, cx);
-                    }
+                    self.go_on(&row, &property, place, event, window, cx);
                 }
             }
+        }
+    }
+
+    fn go_on(
+        &mut self,
+        row: &str,
+        property: &str,
+        place: usize,
+        event: &FieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((row, property)) = self.neighbour(row, property, event, cx) {
+            self.edit_cell(&row, &property, place, window, cx);
         }
     }
 
@@ -726,43 +691,184 @@ impl Records {
         }
     }
 
-    /// What the popover open now offers: the value to toggle, its label and colour, and whether
-    /// it is to be made first.
-    fn picks(&self, cx: &App) -> Vec<Pick> {
-        let Some(editing) = &self.editing else {
+    // ------------------------------------------------------------ popovers over cells
+
+    fn open_over(
+        &mut self,
+        row: &str,
+        property: &str,
+        place: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit(cx);
+        window.focus(&self.focus, cx);
+        self.over = Some(Over {
+            row: row.to_owned(),
+            property: property.to_owned(),
+            place,
+            anchor: SurfaceAnchor::new(),
+            popover: None,
+        });
+        cx.notify();
+    }
+
+    fn present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(over) = self.over.as_ref().filter(|over| over.popover.is_none()) else {
+            return;
+        };
+        let anchor = over.anchor.clone();
+        let (row, property) = (over.row.clone(), over.property.clone());
+        let Some(kind) = self.property(&property, cx).map(|property| property.kind.clone()) else {
+            return self.close(window, cx);
+        };
+        let records = cx.weak_entity();
+        let popover = if kind == PropertyKind::Date {
+            let range = self.value(&row, &property, cx).date();
+            let due = self.due(&row, &property, cx);
+            let tell = move |event, window: &mut Window, cx: &mut App| {
+                records.update(cx, |records, cx| records.date_event(event, window, cx)).ok();
+            };
+            dates::open(&anchor, range, due, window, cx, tell).map(Popover::Dates)
+        } else {
+            let links = matches!(kind, PropertyKind::Relation { .. });
+            let hint = if links { "Find or make a page" } else { "Find or make an option" };
+            let offers = self.offers("", cx);
+            let tell = move |event, window: &mut Window, cx: &mut App| {
+                records.update(cx, |records, cx| records.option_event(event, window, cx)).ok();
+            };
+            option_list::open(&anchor, hint, offers, window, cx, tell).map(Popover::Options)
+        };
+        match (&mut self.over, popover) {
+            (Some(over), Some(popover)) => over.popover = Some(popover),
+            _ => self.close(window, cx),
+        }
+    }
+
+    /// Has the popover show what has changed under it.
+    fn refresh_popover(&self, cx: &App) {
+        let Some(over) = &self.over else {
+            return;
+        };
+        match &over.popover {
+            Some(Popover::Options(list)) => list.show(self.offers(&list.typed(), cx)),
+            Some(Popover::Dates(dates)) => dates.show_due(self.due(&over.row, &over.property, cx)),
+            None => {}
+        }
+    }
+
+    /// What goes with a date, if it is the one that its row is due by.
+    fn due(&self, row: &str, property: &str, cx: &App) -> Option<Due> {
+        let workspace = self.workspace(cx);
+        let own = &workspace.node(row)?.row;
+        let day = self.data(cx)?.day_property()?;
+        let (_, doable) = timing::fits(workspace, row);
+        (day.id == property).then_some(Due { remind: own.remind, repeat: own.repeat, doable })
+    }
+
+    fn date_event(&mut self, event: DateEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Over { row, property, place, popover: Some(Popover::Dates(dates)), .. }) = &self.over
+        else {
+            return;
+        };
+        let (row, property, place) = (row.clone(), property.clone(), *place);
+        match event {
+            DateEvent::Picked => {
+                let typed = dates.typed();
+                self.keep_typed(&row, &property, &typed, cx);
+            }
+            DateEvent::Timing(timing) => self.act(&Act::Timing(row, timing), window, cx),
+            DateEvent::Cancelled => self.close(window, cx),
+            DateEvent::Left => self.commit(cx),
+            DateEvent::Entered | DateEvent::Tabbed(_) => {
+                self.commit(cx);
+                let event = match event {
+                    DateEvent::Tabbed(forward) => FieldEvent::Tabbed(forward),
+                    _ => FieldEvent::Submitted,
+                };
+                self.go_on(&row, &property, place, &event, window, cx);
+            }
+        }
+    }
+
+    fn option_event(&mut self, event: OptionEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Over { row, property, place, popover: Some(Popover::Options(list)), .. }) = &self.over
+        else {
+            return;
+        };
+        let (row, property, place) = (row.clone(), property.clone(), *place);
+        let typed = list.typed();
+        match event {
+            OptionEvent::Typed => self.refresh_popover(cx),
+            OptionEvent::Pick(index) => {
+                if let Some(pick) = self.picks(&typed, cx).into_iter().nth(index) {
+                    self.pick(pick, window, cx);
+                }
+            }
+            OptionEvent::Menu(index) => {
+                let pick = self.picks(&typed, cx).into_iter().nth(index);
+                let options = self.property(&property, cx).and_then(|property| property.kind.options());
+                let option = options.into_iter().flatten().find(|option| {
+                    pick.as_ref().is_some_and(|pick| pick.key == option.name)
+                });
+                // Pages, and an option yet to be made, have nothing to change here.
+                let Some(menu) = option.map(|option| Self::choice_menu(&property, option)) else {
+                    return;
+                };
+                cx.spawn_in(window, async move |records, cx| {
+                    let picked = drop_down::ask_here(&menu.entries);
+                    if let Some(Some(act)) = picked.and_then(|row| menu.picks.get(row)) {
+                        records.update_in(cx, |records, window, cx| records.act(act, window, cx)).ok();
+                    }
+                })
+                .detach();
+            }
+            OptionEvent::Closed => self.close(window, cx),
+            OptionEvent::Left => self.commit(cx),
+            OptionEvent::Tabbed(forward) => {
+                self.close(window, cx);
+                self.go_on(&row, &property, place, &FieldEvent::Tabbed(forward), window, cx);
+            }
+        }
+    }
+
+    /// The rows of the popover for what is typed there.
+    fn offers(&self, query: &str, cx: &App) -> Vec<Offer> {
+        let picks = self.picks(query, cx).into_iter();
+        picks.map(|Pick { title, mark, on, .. }| Offer { title, mark, on }).collect()
+    }
+
+    /// What there is to pick for the cell with a popover.
+    fn picks(&self, query: &str, cx: &App) -> Vec<Pick> {
+        let Some(over) = &self.over else {
             return Vec::new();
         };
-        let Spot::Cell(row, property, _) = &editing.spot else {
+        let Some(property) = self.property(&over.property, cx) else {
             return Vec::new();
         };
-        let query = editing.field.read(cx).text().trim().to_owned();
-        let Some(property) = self.property(property, cx) else {
-            return Vec::new();
-        };
-        let value = self.value(row, &property.id, cx);
+        let value = self.value(&over.row, &property.id, cx);
         let mut picks: Vec<(usize, Pick)> = Vec::new();
         let mut exact = false;
-        let mut offer = |key: &str, title: &str, color, icon: Option<String>| {
-            exact |= title.eq_ignore_ascii_case(&query);
-            if let Some(score) = matches(title, &query) {
+        let mut offer = |key: &str, title: &str, mark: Mark| {
+            exact |= title.eq_ignore_ascii_case(query);
+            if let Some(score) = matches(title, query) {
                 let pick = Pick {
                     key: key.to_owned(),
                     title: title.to_owned(),
-                    color,
-                    icon,
+                    mark,
                     on: value.items().iter().any(|item| item == key),
-                    new: false,
                 };
                 picks.push((score, pick));
             }
         };
         if let PropertyKind::Relation { database } = &property.kind {
-            for node in self.workspace(cx).children(Some(database)) {
-                offer(&node.row.id, node.title(), None, node.look.icon.clone());
+            let workspace = self.workspace(cx);
+            for node in workspace.children(Some(database)) {
+                offer(&node.row.id, node.title(), Mark::Icon(icon_of(node, workspace)));
             }
         } else {
             for option in property.kind.options().into_iter().flatten() {
-                offer(&option.name, &option.name, option.color, None);
+                offer(&option.name, &option.name, Mark::Dot(option.color));
             }
         }
         if !query.is_empty() {
@@ -771,31 +877,22 @@ impl Records {
         picks.truncate(60);
         let mut picks: Vec<Pick> = picks.into_iter().map(|(_, pick)| pick).collect();
         if !query.is_empty() && !exact {
-            picks.push(Pick {
-                key: query.clone(),
-                title: query,
-                color: None,
-                icon: None,
-                on: false,
-                new: true,
-            });
+            let (key, title) = (query.to_owned(), query.to_owned());
+            picks.push(Pick { key, title, mark: Mark::New, on: false });
         }
         picks
     }
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else {
+        let Some(over) = &self.over else {
             return;
         };
-        let Spot::Cell(row, property, _) = editing.spot.clone() else {
-            return;
-        };
-        let field = editing.field.clone();
+        let (row, property) = (over.row.clone(), over.property.clone());
         let Some(kind) = self.property(&property, cx).map(|property| property.kind.clone()) else {
             return;
         };
         let mut key = pick.key.clone();
-        if pick.new {
+        if pick.mark == Mark::New {
             if let PropertyKind::Relation { database } = &kind {
                 let made = self.library.update(cx, |library, cx| {
                     library.attempt("make a page", cx, |workspace| {
@@ -810,7 +907,6 @@ impl Records {
                 self.add_choice(&property, &key, cx);
             }
         }
-        let value = self.value(&row, &property, cx);
         let many = matches!(
             kind,
             PropertyKind::MultiSelect { .. } | PropertyKind::Relation { .. }
@@ -824,7 +920,10 @@ impl Records {
             self.set(&row, &property, value, cx);
             return self.close(window, cx);
         }
-        let mut items = value.items().to_vec();
+        if let Some(Over { popover: Some(Popover::Options(list)), .. }) = &self.over {
+            list.clear();
+        }
+        let mut items = self.value(&row, &property, cx).items().to_vec();
         if pick.on {
             items.retain(|item| *item != key);
         } else {
@@ -836,8 +935,6 @@ impl Records {
             _ => Value::Choices(items),
         };
         self.set(&row, &property, value, cx);
-        field.update(cx, |field, cx| field.set_text("", cx));
-        window.focus(&field.focus_handle(cx), cx);
     }
 
     fn add_files(&mut self, row: &str, property: &str, new: Vec<String>, cx: &mut Context<Self>) {
@@ -877,7 +974,7 @@ impl Records {
     /// Takes back the last step that is to be seen here, or does it again.
     pub fn undo(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A field that this was asked from has nothing typed in it, and may be in a row that goes.
-        if self.editing.is_some() {
+        if self.editing.is_some() || self.over.is_some() {
             self.close(window, cx);
         }
         let database = self.database.clone();
@@ -1072,7 +1169,11 @@ impl Records {
             });
             return;
         }
-        self.commit(cx);
+        // Nor does the list of options close for a change to one of them.
+        let within = matches!(act, Act::ColorChoice(..) | Act::RaiseChoice(..) | Act::DropChoice(..));
+        if !within || self.over.is_none() {
+            self.commit(cx);
+        }
         match act.clone() {
             Act::Rename(id) => {
                 let name = self.property(&id, cx).map(|property| property.name.clone());
@@ -1182,7 +1283,7 @@ impl Records {
                     })
                     .unwrap_or_default();
                 // Only a day can be read as one.
-                let text = Stamp::parse(&text).map_or(text, stamp_as_typed);
+                let text = Stamp::parse(&text).map_or(text, dates::stamp_as_typed);
                 self.start(Spot::Rule(index), Task::Operand, &text, "Value", window, cx);
             }
             Act::DropRule(index) => self.change_view(cx, |view| {
@@ -1881,7 +1982,7 @@ impl Records {
             Value::Checked(on) => div()
                 .flex()
                 .when(!wrap, |cell| cell.justify_center())
-                .child(theme::tick("square", px(15.), *on))
+                .child(theme::tick_box(*on))
                 .into_any_element(),
             Value::Choice(_) | Value::Choices(_) => {
                 // A rollup shows the choices of another database, whose colours it has not got.
@@ -1975,13 +2076,18 @@ impl Records {
         let key = format!("{place}-{}-{}", row.id, property.id);
         let spot = Spot::Cell(row.id.clone(), property.id.clone(), place);
         let editing = self.editing.as_ref().filter(|editing| editing.spot == spot);
+        let over = self.over.as_ref().filter(|over| {
+            over.row == row.id && over.property == property.id && over.place == place
+        });
         let inline = editing.filter(|editing| editing.task == Task::Text);
         let content = match inline {
             Some(editing) => editing.field.clone().into_any_element(),
             None => self.show(property, &value, wrap, cx),
         };
         let address = Self::address(property, &value);
-        let is_day = data.and_then(Database::day_property).is_some_and(|day| day.id == property.id);
+        // Without a day, there is nothing to be told of.
+        let is_day = !value.is_empty()
+            && data.and_then(Database::day_property).is_some_and(|day| day.id == property.id);
         let (id, column) = (row.id.clone(), property.id.clone());
         div()
             .id(SharedString::from(format!("value-{key}")))
@@ -2032,12 +2138,36 @@ impl Records {
                 editing.filter(|editing| editing.task != Task::Text),
                 |cell, editing| cell.child(self.draw_popover(editing, &value, cx)),
             )
+            .children(over.map(|over| self.anchor(over, cx)))
             .on_click(cx.listener(move |records, _, window, cx| {
                 let open = records.editing.as_ref().is_some_and(|editing| editing.spot == spot);
-                if !open {
+                // A click on the cell that a popover belongs to has closed that already.
+                let over = records.over.as_ref().is_some_and(|over| {
+                    over.row == id && over.property == column && over.place == place
+                });
+                if !open && !over {
                     records.edit_cell(&id, &column, place, window, cx);
                 }
             }))
+    }
+
+    /// Where a popover points to. It opens as soon as this is drawn.
+    fn anchor(&self, over: &Over, cx: &Context<Self>) -> Div {
+        let waiting = over.popover.is_none();
+        let records = cx.weak_entity();
+        let place = canvas(
+            move |_, window, cx| {
+                if waiting {
+                    window.defer(cx, move |window, cx| {
+                        records.update(cx, |records, cx| records.present(window, cx)).ok();
+                    });
+                }
+            },
+            |_, _, _, _| (),
+        );
+        // At the top of a page a cell is much wider than what is in it, which is what it is to point to.
+        let within = div().absolute().inset_0().max_w(px(180.));
+        within.child(native_anchor(&over.anchor, place.size_full()))
     }
 
     /// A small button of the system's, for what comes up over a cell.
@@ -2052,93 +2182,14 @@ impl Records {
             .rounded_md()
             .bg(theme::inset())
             .child(editing.field.clone());
-        // Dates have three buttons side by side.
-        let dated = matches!(editing.task, Task::Date(_));
         let content = panel()
             .p_2()
-            .w(px(if dated { 296. } else { 272. }))
+            .w(px(272.))
             .cursor(CursorStyle::Arrow)
             // The menu of the row below is not that of what is in here.
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|records, _, _, cx| records.commit(cx)));
         let content = match &editing.task {
-            Task::Options | Task::Links => {
-                let picks = self.picks(cx);
-                let empty = picks.is_empty();
-                content.child(field).child(
-                    div()
-                        .id("picks")
-                        .pt_1()
-                        .max_h(px(280.))
-                        .overflow_y_scroll()
-                        .children(picks.into_iter().enumerate().map(|(index, pick)| {
-                            let chosen = index == editing.index;
-                            let picked = pick.clone();
-                            let links = editing.task == Task::Links;
-                            let name = pick.key.clone();
-                            let property = match &editing.spot {
-                                Spot::Cell(_, property, _) => property.clone(),
-                                _ => String::new(),
-                            };
-                            let line = div()
-                                .id(("pick", index))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py(px(4.))
-                                .rounded_md()
-                                .cursor(CursorStyle::PointingHand)
-                                .when(chosen, |row| row.bg(theme::hover()))
-                                .hover(|style| style.bg(theme::hover()))
-                                .when(pick.new, |row| {
-                                    row.child(
-                                        div().text_color(theme::secondary()).child("Create"),
-                                    )
-                                })
-                                .children(pick.icon.as_deref().map(|own| {
-                                    icon(own, self.workspace(cx).root(), px(14.))
-                                }))
-                                .child(if links {
-                                    div().min_w_0().truncate().child(pick.title.clone())
-                                } else {
-                                    tag(&pick.title, pick.color)
-                                })
-                                .child(div().flex_1())
-                                .when(pick.on, |row| {
-                                    row.child(theme::symbol(
-                                        "checkmark",
-                                        px(12.),
-                                        SystemColor::ControlAccent,
-                                    ))
-                                })
-                                .on_click(cx.listener(move |records, _, window, cx| {
-                                    cx.stop_propagation();
-                                    records.pick(picked.clone(), window, cx);
-                                }));
-                            // Pages, and an option yet to be made, have nothing to change here.
-                            let build = move |records: &Self, cx: &App| {
-                                let kind = records.property(&property, cx).map(|p| &p.kind);
-                                let mut options = kind.and_then(|kind| kind.options()).into_iter().flatten();
-                                options
-                                    .find(|option| option.name == name)
-                                    .map(|option| Self::choice_menu(&property, option))
-                                    .unwrap_or_default()
-                            };
-                            self.menu(format!("pick-menu-{index}"), line, build, cx)
-                        }))
-                        .when(empty, |list| {
-                            list.child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .text_color(theme::secondary())
-                                    .child("Type to make the first one"),
-                            )
-                        }),
-                )
-            }
-            Task::Date(month) => content.child(field).child(self.draw_dates(editing, *month, cx)),
             Task::Files => {
                 let Spot::Cell(row, property, _) = editing.spot.clone() else {
                     return div().into_any_element();
@@ -2255,288 +2306,6 @@ impl Records {
                 .text_color(theme::alarm())
                 .child(error.to_string()),
         }
-    }
-
-    fn draw_dates(&self, editing: &Editing, month: NaiveDate, cx: &Context<Self>) -> AnyElement {
-        let range = date(editing.field.read(cx).text());
-        let today = Stamp::today().date;
-        let arrow = |id: &'static str, symbol: &'static str, forward: bool| {
-            div()
-                .id(id)
-                .p_1()
-                .rounded_md()
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
-                .child(theme::symbol(symbol, px(11.), SystemColor::SecondaryLabel))
-                .on_click(cx.listener(move |records, _, _, cx| {
-                    cx.stop_propagation();
-                    let to = if forward {
-                        month.checked_add_months(Months::new(1))
-                    } else {
-                        month.checked_sub_months(Months::new(1))
-                    };
-                    if let (Some(editing), Some(to)) = (&mut records.editing, to) {
-                        editing.task = Task::Date(to);
-                    }
-                    cx.notify();
-                }))
-        };
-        let weeks = month_grid(month.year(), month.month());
-        let days = weeks.into_iter().enumerate().map(|(index, week)| {
-            div().flex().children(week.into_iter().map(|day| {
-                let start = range.is_some_and(|range| range.start.date == day);
-                let end = range.is_some_and(|range| range.last_day() == day);
-                let within = range.is_some_and(|range| range.covers(day));
-                div()
-                    .id(SharedString::from(format!("day-{index}-{day}")))
-                    .flex_1()
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(CursorStyle::PointingHand)
-                    .rounded_md()
-                    .hover(|style| style.bg(theme::hover()))
-                    .when(day.month() != month.month(), |cell| {
-                        cell.text_color(theme::tertiary())
-                    })
-                    .when(day == today, |cell| {
-                        cell.text_color(theme::accent())
-                            .font_weight(FontWeight::BOLD)
-                    })
-                    .when(within, |cell| cell.bg(theme::accent().opacity(0.2)))
-                    .when(start || end, |cell| {
-                        cell.bg(theme::accent()).text_color(gpui::white())
-                    })
-                    .child(day.day().to_string())
-                    .on_click(cx.listener(move |records, _: &gpui::ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        records.pick_day(day, window, cx);
-                    }))
-            }))
-        });
-        let ranged = range.is_some_and(|range| range.end.is_some());
-        let timed = range.is_some_and(|range| range.start.time.is_some());
-        div()
-            .pt_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(month.format("%B %Y").to_string()),
-                    )
-                    .child(arrow("earlier", "chevron.left", false))
-                    .child(arrow("later", "chevron.right", true)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .py_1()
-                    .text_size(px(10.))
-                    .text_color(theme::secondary())
-                    .children(["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(|day| {
-                        div().flex_1().flex().justify_center().child(day)
-                    })),
-            )
-            .children(days)
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .pt_1()
-                    .child(
-                        Self::button(
-                            "range",
-                            if ranged {
-                                "Remove End Date"
-                            } else {
-                                "Add End Date"
-                            },
-                        )
-                        .on_click(cx.listener(|records, _, _, cx| {
-                            cx.stop_propagation();
-                            records.toggle_end(cx);
-                        })),
-                    )
-                    .child(
-                        Self::button("time", if timed { "Remove Time" } else { "Add Time" })
-                            .on_click(cx.listener(|records, _, window, cx| {
-                                cx.stop_propagation();
-                                records.toggle_time(window, cx);
-                            })),
-                    )
-                    .child(Self::button("clear", "Clear").on_click(cx.listener(
-                        |records, _, window, cx| {
-                            cx.stop_propagation();
-                            if let Some(editing) = &records.editing {
-                                let field = editing.field.clone();
-                                field.update(cx, |field, cx| field.set_text("", cx));
-                            }
-                            records.commit(cx);
-                            window.focus(&records.focus, cx);
-                        },
-                    ))),
-            )
-            .children(self.draw_timing(editing, timed, cx))
-            .into_any_element()
-    }
-
-    /// What else there is to say about the day a row is due by.
-    fn draw_timing(&self, editing: &Editing, timed: bool, cx: &Context<Self>) -> Option<AnyElement> {
-        let Spot::Cell(id, property, _) = &editing.spot else {
-            return None;
-        };
-        let workspace = self.workspace(cx);
-        let row = &workspace.node(id)?.row;
-        if self.data(cx)?.day_property()?.id != *property {
-            return None;
-        }
-        let (_, doable) = timing::fits(workspace, id);
-        // A menu that opens as that of a right click has AutoFill in it, as the keys go to the date.
-        let line = |key: &'static str, symbol: &'static str, name: &'static str, now: String, menu: Menu<Timing>| {
-            let menu = Rc::new(menu);
-            let id = id.clone();
-            let place = Rc::new(Cell::new(Bounds::default()));
-            let placed = place.clone();
-            div()
-                .id(key)
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .px(px(6.))
-                .h(px(28.))
-                .rounded_md()
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
-                .child(div().w(px(16.)).child(theme::symbol(symbol, px(12.), SystemColor::SecondaryLabel)))
-                .child(div().flex_1().child(name))
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| ()).absolute().size_full())
-                        .child(div().text_color(theme::secondary()).child(now))
-                        .child(theme::symbol("chevron.up.chevron.down", px(9.), SystemColor::SecondaryLabel)),
-                )
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    let (menu, id, place) = (menu.clone(), id.clone(), place.get());
-                    cx.spawn_in(window, async move |records, cx| {
-                        let picked = drop_down::ask(&menu.entries, place);
-                        let Some(Some(timing)) = picked.and_then(|row| menu.picks.get(row)) else {
-                            return;
-                        };
-                        let act = Act::Timing(id, *timing);
-                        records.update_in(cx, |records, window, cx| records.act(&act, window, cx)).ok();
-                    })
-                    .detach();
-                }))
-        };
-        let (remind, repeat) = (row.remind, row.repeat);
-        let never = || "Never".to_owned();
-        let remind = line(
-            "remind",
-            "bell",
-            "Remind Me",
-            remind.map_or_else(never, |own| own.label(timed)),
-            timing::remind_menu(remind, timed, |timing| timing),
-        );
-        let repeat = doable.then(|| {
-            let menu = timing::repeat_menu(repeat, |timing| timing);
-            line("repeat", "repeat", "Repeat", repeat.map_or_else(never, Repeat::label), menu)
-        });
-        let lines = div()
-            .mt_2()
-            .pt_1()
-            .border_t_1()
-            .border_color(theme::separator())
-            .child(remind)
-            .children(repeat);
-        Some(lines.into_any_element())
-    }
-
-    fn pick_day(&mut self, day: NaiveDate, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else {
-            return;
-        };
-        let field = editing.field.clone();
-        let old = date(field.read(cx).text());
-        let range = match old {
-            // With an end, a click later than the start moves that; any other starts afresh.
-            Some(DateRange {
-                start,
-                end: Some(end),
-            }) if day >= start.date => DateRange {
-                start,
-                end: Some(Stamp {
-                    date: day,
-                    time: end.time,
-                }),
-            },
-            Some(DateRange { start, end }) => DateRange {
-                start: Stamp {
-                    date: day,
-                    time: start.time,
-                },
-                end,
-            },
-            None => DateRange::on(Stamp::day(day)),
-        };
-        let text = as_typed(&PropertyKind::Date, &Value::Date(range));
-        field.update(cx, |field, cx| field.set_text(&text, cx));
-        if range.end.is_none() {
-            self.commit(cx);
-            window.focus(&self.focus, cx);
-        }
-        cx.notify();
-    }
-
-    fn toggle_end(&mut self, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else {
-            return;
-        };
-        let field = editing.field.clone();
-        let range = date(field.read(cx).text()).unwrap_or(DateRange::on(Stamp::today()));
-        let end = match range.end {
-            Some(_) => None,
-            None => Some(Stamp {
-                date: range.start.date + Days::new(1),
-                time: range.start.time,
-            }),
-        };
-        let range = DateRange {
-            start: range.start,
-            end,
-        };
-        let text = as_typed(&PropertyKind::Date, &Value::Date(range));
-        field.update(cx, |field, cx| field.set_text(&text, cx));
-        cx.notify();
-    }
-
-    fn toggle_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else {
-            return;
-        };
-        let field = editing.field.clone();
-        let old = date(field.read(cx).text()).unwrap_or(DateRange::on(Stamp::today()));
-        let range = time_toggled(old);
-        let text = as_typed(&PropertyKind::Date, &Value::Date(range));
-        let start = stamp_as_typed(range.start).len();
-        field.update(cx, |field, cx| {
-            field.set_text(&text, cx);
-            // The time is only a first guess, so it is selected for another to be typed over it.
-            if range.start.time.is_some() {
-                field.select(stamp_as_typed(Stamp::day(range.start.date)).len() + 1..start, cx);
-            }
-        });
-        window.focus(&field.focus_handle(cx), cx);
-        cx.notify();
     }
 
     // ------------------------------------------------------------ drawing views
@@ -3984,11 +3753,8 @@ struct Pick {
     /// A choice's name, or a page's id.
     key: String,
     title: String,
-    color: Option<Color>,
-    icon: Option<String>,
+    mark: Mark,
     on: bool,
-    /// It does not exist yet, and is made by picking it.
-    new: bool,
 }
 
 impl Render for Records {
@@ -4049,40 +3815,13 @@ mod tests {
         assert_eq!(read(number(NumberFormat::Plain), "abc"), None);
         assert_eq!(read(PropertyKind::Text, "  "), Some(Value::Empty));
         assert_eq!(read(PropertyKind::Date, "someday"), None);
-        let range = date("2026-03-01 → 2026-03-04").unwrap();
-        assert_eq!(as_typed(&PropertyKind::Date, &Value::Date(range)), "01/03/2026 → 04/03/2026");
-        assert!(date("2026-03-04 → 2026-03-01").is_none());
-        for text in [
-            "2026-03-01/2026-03-04",
-            "20260301/20260304",
-            "01/03/2026/04/03/2026",
-            "1/3/2026 to 4/3/2026",
-            "01032026 → 2026-03-04",
-        ] {
-            assert_eq!(date(text), Some(range), "{text}");
-        }
-        let day = date("01/03/2026").unwrap();
-        assert_eq!(as_typed(&PropertyKind::Date, &Value::Date(day)), "01/03/2026");
-    }
-
-    #[test]
-    fn a_time_is_added_to_both_ends_and_taken_from_both() {
-        let shown = |range| as_typed(&PropertyKind::Date, &Value::Date(range));
-        for (plain, timed) in [
-            ("01/03/2026", "01/03/2026 09:00"),
-            ("01/03/2026 → 04/03/2026", "01/03/2026 09:00 → 04/03/2026 09:00"),
-        ] {
-            let with = time_toggled(date(plain).unwrap());
-            assert_eq!(shown(with), timed);
-            // What the field shows is read back as the same.
-            assert_eq!(date(timed), Some(with));
-            assert_eq!(shown(time_toggled(with)), plain);
-        }
+        let day = read(PropertyKind::Date, "1/3/2026 18:00").unwrap();
+        assert_eq!(as_typed(&PropertyKind::Date, &day), "01/03/2026 18:00");
     }
 
     #[test]
     fn moving_a_range_keeps_its_length() {
-        let range = date("2026-02-27 → 2026-03-02").unwrap();
+        let range = dates::read("2026-02-27 → 2026-03-02").unwrap();
         let moved = range.moved_to(NaiveDate::from_ymd_opt(2026, 5, 10).unwrap());
         assert_eq!(moved.to_string(), "2026-05-10/2026-05-13");
     }

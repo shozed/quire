@@ -116,12 +116,6 @@ impl Field {
         cx.notify();
     }
 
-    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        self.document.place(Pos::new(0, range.start), false);
-        self.document.place(Pos::new(0, range.end), true);
-        cx.notify();
-    }
-
     pub fn caret_to_end(&mut self, cx: &mut Context<Self>) {
         self.document.place(Pos::new(0, usize::MAX), false);
         cx.notify();

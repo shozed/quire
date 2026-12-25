@@ -51,7 +51,7 @@ use them. If one is not installed, Quire shows the `tlmgr install` command to ru
 
 A date can be typed as `2026-01-31`, `20260131`, `31012026` or `31/01/2026`, with the day before the
 month, or as `tomorrow`. A time may follow, as in `31/01/2026 09:30`, and `→` or `to` makes a range.
-Add Time and Add End Date, below the calendar, do the same.
+The switches below the calendar do the same. With an end date, drag over the days or click the last one.
 Files always have it as `2026-01-31`.
 
 The date a row is due by can also have a reminder and come round again; both are below its calendar and

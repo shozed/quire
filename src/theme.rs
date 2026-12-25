@@ -7,12 +7,17 @@ use std::sync::Arc;
 
 use block2::RcBlock;
 use gpui::{
-    FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, Styled, div, px,
+    FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, Styled, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use native_gpui::tokens::{self, Appearance, SymbolColor, SystemColor, sf_symbol_colored, system_color};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSAppearance, NSColor};
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSBitmapImageRep, NSButton, NSButtonType,
+    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace,
+};
+use objc2_foundation::NSSize;
 use quire_core::Color;
 use quire_core::icon::Symbol;
 
@@ -184,14 +189,14 @@ pub fn symbol(name: &str, size: Pixels, color: SystemColor) -> gpui::AnyElement 
     symbol_weighted(name, size, FontWeight::NORMAL, color)
 }
 
-/// A box or a circle to tick. A ticked one is as the system's are, white on the accent; the symbol by
-/// itself would only have a paler shade of it around the tick.
-pub fn tick(shape: &str, size: Pixels, on: bool) -> gpui::AnyElement {
+/// A circle to tick. A ticked one is as the system's are, white on the accent; the symbol by itself would
+/// only have a paler shade of it around the tick.
+pub fn tick(size: Pixels, on: bool) -> gpui::AnyElement {
     let kind = SymbolColor::Palette(vec![SystemColor::AlternateSelectedControlText, SystemColor::ControlAccent]);
     if !on {
-        return symbol(shape, size, SystemColor::TertiaryLabel);
+        return symbol("circle", size, SystemColor::TertiaryLabel);
     }
-    let drawn = sf_symbol_colored(&format!("checkmark.{shape}.fill"), size, FontWeight::NORMAL, &kind);
+    let drawn = sf_symbol_colored("checkmark.circle.fill", size, FontWeight::NORMAL, &kind);
     div()
         .flex()
         .flex_none()
@@ -199,6 +204,78 @@ pub fn tick(shape: &str, size: Pixels, on: bool) -> gpui::AnyElement {
         .justify_center()
         .children(drawn.map(|symbol| symbol.img()))
         .into_any_element()
+}
+
+/// A box to tick, which is that of the system: AppKit draws one, and this is the picture of it. A table
+/// has too many for each to be a view of its own, and those would lie over what GPUI draws on top.
+pub fn tick_box(on: bool) -> gpui::AnyElement {
+    let Some(picture) = tick_box_picture(on) else {
+        return div().into_any_element();
+    };
+    let size = picture.size(0).map(|side| px(side.0 as f32 / SCALE as f32));
+    img(picture).flex_none().w(size.width).h(size.height).into_any_element()
+}
+
+/// Pixels to a point, as on every display of today's Macs.
+const SCALE: f64 = 2.;
+
+type Boxes = HashMap<(bool, bool, (u8, u8, u8)), Arc<RenderImage>>;
+
+fn tick_box_picture(on: bool) -> Option<Arc<RenderImage>> {
+    thread_local! {
+        static DRAWN: RefCell<Boxes> = RefCell::default();
+    }
+    let appearance = tokens::current_appearance();
+    let key = (on, appearance == Appearance::Dark, prefs::bytes(accent()));
+    if let Some(picture) = DRAWN.with_borrow(|drawn| drawn.get(&key).cloned()) {
+        return Some(picture);
+    }
+    let picture = draw_tick_box(on, appearance)?;
+    DRAWN.with_borrow_mut(|drawn| drawn.insert(key, picture.clone()));
+    Some(picture)
+}
+
+fn draw_tick_box(on: bool, appearance: Appearance) -> Option<Arc<RenderImage>> {
+    let button = NSButton::new(MainThreadMarker::new()?);
+    button.setButtonType(NSButtonType::Switch);
+    button.setImagePosition(NSCellImagePosition::ImageOnly);
+    button.setAppearance(Some(&appearance.ns_appearance()));
+    button.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+    let size = button.fittingSize();
+    let size = NSSize::new(size.width.ceil(), size.height.ceil());
+    button.setFrameSize(size);
+    let (width, height) = ((size.width * SCALE) as usize, (size.height * SCALE) as usize);
+    // SAFETY: Without planes given, it makes room for them itself.
+    let picture = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            width as isize,
+            height as isize,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            4 * width as isize,
+            32,
+        )
+    }?;
+    picture.setSize(size);
+    button.cacheDisplayInRect_toBitmapImageRep(button.bounds(), &picture);
+    // SAFETY: It is as large as was asked for, and lives until the end.
+    let bytes = unsafe { std::slice::from_raw_parts(picture.bitmapData(), 4 * width * height) };
+    let mut bytes = bytes.to_vec();
+    // GPUI wants blue first, and colours that are not multiplied with how opaque they are.
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        let alpha = u32::from(pixel[3]);
+        for part in pixel[..3].iter_mut().filter(|_| alpha > 0) {
+            *part = (u32::from(*part) * 255 / alpha).min(255) as u8;
+        }
+    }
+    let frame = Frame::new(RgbaImage::from_raw(width as u32, height as u32, bytes)?);
+    Some(Arc::new(RenderImage::new(vec![frame])))
 }
 
 /// A ticked circle in one of the colours that people can change.
