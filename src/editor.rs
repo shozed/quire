@@ -186,6 +186,8 @@ pub struct Editor {
     /// Pixels to a point of the screen the page was last drawn on.
     scale: f32,
     saved: u64,
+    /// Could not be saved, which has been told.
+    failed: Option<u64>,
     save: Option<Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -338,6 +340,7 @@ impl Editor {
             blink: None,
             scale: window.scale_factor(),
             saved: 0,
+            failed: None,
             save: None,
             _subscriptions: subscriptions,
         }
@@ -370,14 +373,22 @@ impl Editor {
         if self.saved == self.document.revision() {
             return;
         }
-        self.saved = self.document.revision();
+        let revision = self.document.revision();
         let page = self.page.clone();
         let blocks = self.document.blocks().to_vec();
-        self.library.update(cx, |library, cx| {
-            library.attempt("save the page", cx, |workspace| {
+        let again = self.failed == Some(revision);
+        let saved = self.library.update(cx, |library, cx| {
+            library.attempt_again(again, "save the page", cx, |workspace| {
                 workspace.save_blocks(&page, &blocks)
-            });
+            })
         });
+        // What could not be saved stays here, for when it can be.
+        if saved.is_some() {
+            self.saved = revision;
+            self.failed = None;
+        } else {
+            self.failed = Some(revision);
+        }
     }
 
     /// To be called after anything that may have changed the page or moved the caret.

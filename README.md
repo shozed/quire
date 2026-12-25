@@ -58,6 +58,9 @@ The date a row is due by can also have a reminder and come round again; both are
 in the row's menu. macOS gives the reminder, also while Quire is closed. When a row that repeats is
 ticked off, the next one is made below it.
 
+macOS has to allow the reminders, and the calendars below. Quire asks when it is first opened, and
+Settings has both under Permissions.
+
 ## Templates
 
 Page > Use as Template makes a page one to start others from, with File > New from Template… (⌥⌘N). In

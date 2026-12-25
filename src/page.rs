@@ -452,6 +452,8 @@ impl PageView {
                 .flex()
                 .items_center()
                 .gap_1()
+                // What is lit up under the pointer reaches out, so that the text is in line.
+                .ml(px(-4.))
                 .text_size(px(12.))
                 .text_color(theme::secondary())
                 .children(ancestors.into_iter().enumerate().map(|(index, node)| {
@@ -634,7 +636,7 @@ impl Render for PageView {
         // An icon reaches up into the cover, over where the path would be. The path goes below it
         // then, in place of the buttons, as there is nothing left to add.
         let (above, extras) = if has_cover && shown.is_some() && path.is_some() {
-            let row = div().flex().items_center().h(px(24.)).ml(px(-4.));
+            let row = div().flex().items_center().h(px(24.));
             (None, row.children(path))
         } else {
             (path, extras)

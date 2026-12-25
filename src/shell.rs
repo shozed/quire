@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, CursorStyle, Entity, FocusHandle, Focusable, FontWeight, Pixels,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Pixels,
     Render, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use native_gpui::sidebar::{
@@ -32,7 +32,7 @@ use quire_core::icon::Symbol;
 use quire_core::store::{Node, Overview, Typeface, Workspace};
 
 use crate::agenda::{Agenda, AgendaEvent};
-use crate::ask;
+use crate::ask::{self, Trouble};
 use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
 use crate::emblem;
@@ -44,9 +44,11 @@ use crate::menus;
 use crate::nesting::{self, Nested, Row};
 use crate::page::{PageEvent, PageView};
 use crate::pdf;
+use crate::permissions::{self, Permissions};
 use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
 use crate::prefs;
 use crate::settings::Settings;
+use crate::settings_window;
 use crate::tab_bar::{Face, Shown, TabBar, TabEvent};
 use crate::tabs::{Place, Tab, Tabs};
 use crate::tex;
@@ -128,6 +130,8 @@ enum Found {
 pub struct Shell {
     settings: Settings,
     library: Option<Entity<Library>>,
+    /// The folder that was chosen at first, while the person is asked for permissions.
+    setup: Option<(PathBuf, Entity<Permissions>)>,
     sidebar: Option<NativeSidebar>,
     /// Ids of the favourites, where the sidebar's menus can see them.
     favorites: Rc<RefCell<Vec<String>>>,
@@ -149,7 +153,9 @@ pub struct Shell {
     colors: prefs::Palette,
     /// The sidebar or toolbar no longer shows what is there.
     stale: bool,
-    trouble: Option<String>,
+    /// Went wrong, and has yet to be told.
+    trouble: Option<Trouble>,
+    telling: bool,
     subscriptions: Vec<gpui::Subscription>,
     page_events: Option<gpui::Subscription>,
     watch: Option<gpui::Task<()>>,
@@ -159,6 +165,29 @@ impl Focusable for Shell {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// A step on the way in, for what there is to do in it to follow.
+fn greeting(symbol: &'static str, title: &'static str, text: &'static str) -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .bg(theme::paper())
+        .text_color(theme::label())
+        .child(theme::symbol(symbol, px(64.), SystemColor::ControlAccent))
+        .child(div().text_size(px(30.)).font_weight(FontWeight::BOLD).child(title))
+        .child(
+            div()
+                .max_w(px(420.))
+                .text_center()
+                .text_size(px(14.))
+                .text_color(theme::secondary())
+                .child(text),
+        )
 }
 
 /// `whole` for the toolbar's menu, which has what is about the page itself too.
@@ -293,6 +322,7 @@ impl Shell {
     pub fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut shell = Self {
             library: None,
+            setup: None,
             sidebar: None,
             favorites: Rc::default(),
             databases: Rc::default(),
@@ -309,6 +339,7 @@ impl Shell {
             focus: cx.focus_handle(),
             stale: true,
             trouble: None,
+            telling: false,
             subscriptions: Vec::new(),
             page_events: None,
             watch: None,
@@ -319,7 +350,10 @@ impl Shell {
             if folder.is_dir() {
                 shell.open_folder(folder, window, cx);
             } else {
-                shell.trouble = Some(format!("{} cannot be found.", folder.display()));
+                shell.trouble = Some(Trouble::new(
+                    "Your folder cannot be found.",
+                    format!("It was at {}", folder.display()),
+                ));
             }
         }
         window.focus(&shell.focus, cx);
@@ -331,7 +365,10 @@ impl Shell {
         let mut workspace = match Workspace::open(&folder) {
             Ok(workspace) => workspace,
             Err(error) => {
-                self.trouble = Some(format!("Could not open {}: {error}", folder.display()));
+                self.trouble = Some(Trouble::new(
+                    format!("Quire could not open {}.", folder.display()),
+                    error,
+                ));
                 return cx.notify();
             }
         };
@@ -344,7 +381,10 @@ impl Shell {
                     first = Some(id);
                 }
                 Err(error) => {
-                    self.trouble = Some(format!("Could not write to {}: {error}", folder.display()));
+                    self.trouble = Some(Trouble::new(
+                        format!("Quire could not write to {}.", folder.display()),
+                        error,
+                    ));
                     return cx.notify();
                 }
             }
@@ -352,6 +392,7 @@ impl Shell {
         let library = cx.new(|cx| {
             let mut library = Library::new(workspace);
             library.calendars_soon(cx);
+            library.reminders_soon(cx);
             library
         });
         self.subscriptions = vec![
@@ -362,6 +403,9 @@ impl Shell {
             cx.observe_window_activation(window, |shell, window, cx| {
                 if window.is_window_active() {
                     shell.refresh(cx);
+                    if let Some(library) = &shell.library {
+                        library.update(cx, |library, cx| library.retry_reminders(cx));
+                    }
                 }
             }),
         ];
@@ -451,15 +495,38 @@ impl Shell {
             if let Ok(Ok(Some(paths))) = asked.await
                 && let Some(folder) = paths.into_iter().next()
             {
+                let first = shell.read_with(cx, |shell, _| shell.library.is_none()).unwrap_or(false);
+                let asks = first && permissions::any_open().await;
                 shell
                     .update_in(cx, |shell, window, cx| {
                         shell.settings.fleeting = false;
-                        shell.open_folder(folder, window, cx);
+                        if asks {
+                            shell.set_up(folder, window, cx);
+                        } else {
+                            shell.open_folder(folder, window, cx);
+                        }
                     })
                     .ok();
             }
         })
         .detach();
+    }
+
+    /// The second step on the way in, before the folder is opened.
+    fn set_up(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let permissions = cx.new(|cx| Permissions::new(window, cx));
+        cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
+        self.setup = Some((folder, permissions));
+        self.trouble = None;
+        cx.notify();
+    }
+
+    /// What the button of a step on the way in does.
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.setup.take() {
+            Some((folder, _)) => self.open_folder(folder, window, cx),
+            None => self.ask_for_folder(window, cx),
+        }
     }
 
     // ------------------------------------------------------------ going places
@@ -556,7 +623,7 @@ impl Shell {
         }
         if let (Place::Page(id), Some(library)) = (tab.place.clone(), &self.library) {
             if library.read(cx).workspace.node(&id).is_none() {
-                self.trouble = Some("That page is no longer here.".into());
+                self.trouble = Some(Trouble::new("That page is no longer here.", "It may have been moved or deleted."));
                 self.tabs.here_mut().place = Place::Nothing;
                 return cx.notify();
             }
@@ -957,7 +1024,7 @@ impl Shell {
             {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.trouble = Some(format!("Could not export: {error}"));
+                        shell.trouble = Some(Trouble::new("Quire could not export the page.", error));
                         cx.notify();
                     })
                     .ok();
@@ -1000,7 +1067,7 @@ impl Shell {
             if let Err(error) = done {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.trouble = Some(format!("Could not export: {error}"));
+                        shell.trouble = Some(Trouble::new("Quire could not export the page.", error));
                         cx.notify();
                     })
                     .ok();
@@ -1477,6 +1544,7 @@ impl Shell {
         }
         let overviews = overviews.iter().filter_map(Place::id);
         rows.splice(0..0, overviews.map(|id| Row::new(id, [])));
+        let was_bare = nesting::is_bare();
         if nesting::fill(rows) {
             reload(sidebar, cx);
         }
@@ -1484,6 +1552,9 @@ impl Shell {
         sidebar.update(&items);
         if !had_favorites {
             sidebar.set_expanded("group:favorites", true);
+        }
+        if was_bare {
+            sidebar.set_expanded(PAGES, true);
         }
         let here = self.tabs.here().place.id();
         sidebar.set_selected(here);
@@ -1727,96 +1798,58 @@ impl Shell {
     }
 
     fn draw_welcome(&self, cx: &Context<Self>) -> AnyElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .bg(theme::paper())
-            .text_color(theme::label())
-            .child(theme::symbol(
-                "book.fill",
-                px(64.),
-                SystemColor::ControlAccent,
-            ))
-            .child(
-                div()
-                    .text_size(px(30.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Welcome to Quire"),
-            )
-            .child(
-                div()
-                    .max_w(px(420.))
-                    .text_center()
-                    .text_size(px(14.))
-                    .text_color(theme::secondary())
-                    .child(
-                        "Choose a folder for your notes and databases. They are kept there as \
-                         ordinary Markdown files that you can read, sync and back up yourself.",
-                    ),
-            )
+        let choose = native_button("choose", "Choose Folder…").default_button(true).on_click(
+            cx.listener(|shell, _, window, cx| shell.go_on(window, cx)),
+        );
+        let text = "Choose a folder for your notes and databases. They are kept there as ordinary \
+                    Markdown files that you can read, sync and back up yourself.";
+        greeting("book.fill", "Welcome to Quire", text)
             .children(self.trouble.clone().map(|trouble| {
-                div()
-                    .text_size(px(13.))
-                    .text_color(theme::alarm())
-                    .child(trouble)
+                div().text_size(px(13.)).text_color(theme::alarm()).child(format!("{} {}", trouble.title, trouble.detail))
             }))
-            .child(
-                div().pt_3().child(
-                    native_button("choose", "Choose Folder…")
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.ask_for_folder(window, cx);
-                        })),
-                ),
-            )
+            .child(div().pt_3().child(choose))
             .into_any_element()
     }
 
-    fn draw_trouble(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let library = self.library.as_ref()?;
-        let trouble = self
-            .trouble
-            .clone()
-            .or_else(|| library.read(cx).trouble.clone())?;
-        let symbol = "exclamationmark.triangle.fill";
-        Some(
-            div()
-                .absolute()
-                .bottom(px(20.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    panel()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_4()
-                        .py_2()
-                        .max_w(px(560.))
-                        .child(theme::symbol(symbol, px(16.), SystemColor::SystemOrange))
-                        .child(div().flex_1().min_w_0().child(trouble))
-                        .child(
-                            div()
-                                .id("dismiss")
-                                .cursor(CursorStyle::PointingHand)
-                                .text_color(theme::accent())
-                                .child("OK")
-                                .on_click(cx.listener(|shell, _, _, cx| {
-                                    shell.trouble = None;
-                                    if let Some(library) = &shell.library {
-                                        library.update(cx, |library, _| library.trouble = None);
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .into_any_element(),
-        )
+    fn draw_permissions(&self, permissions: &Entity<Permissions>, cx: &Context<Self>) -> AnyElement {
+        let go_on = native_button("continue", "Continue").default_button(true).on_click(
+            cx.listener(|shell, _, window, cx| shell.go_on(window, cx)),
+        );
+        let text = "Quire can do more if macOS lets it. Both can wait: you will be asked when they are \
+                    needed, and can change them in Settings.";
+        let rows = settings_window::group(permissions::rows(permissions, cx));
+        greeting("checkmark.shield.fill", "Permissions", text)
+            .child(div().pt_3().w(px(460.)).text_size(px(13.)).child(rows))
+            .child(div().pt_3().child(go_on))
+            .into_any_element()
+    }
+
+    /// Tells what went wrong, one thing at a time.
+    fn tell_trouble(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // Before there is a library, the welcome screen says it.
+        let Some(library) = self.library.clone().filter(|_| !self.telling) else {
+            return;
+        };
+        let Some(own) = chrome_host(window).window() else {
+            return;
+        };
+        let trouble = self.trouble.take();
+        let trouble = trouble.or_else(|| library.update(cx, |library, _| library.trouble.take()));
+        let Some(trouble) = trouble else {
+            return;
+        };
+        self.telling = true;
+        cx.spawn(async move |shell, cx| {
+            ask::tell(trouble, &own, cx).await;
+            shell
+                .update(cx, |shell, cx| {
+                    shell.telling = false;
+                    // There may be more by now.
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
     }
 
     fn find(&mut self, step: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1944,7 +1977,10 @@ impl Render for Shell {
             window.set_window_title(&self.title(cx));
         }
         let content = match (&self.library, &self.tabs.here().place, &self.page) {
-            (None, _, _) => self.draw_welcome(cx),
+            (None, _, _) => match &self.setup {
+                Some((_, permissions)) => self.draw_permissions(permissions, cx),
+                None => self.draw_welcome(cx),
+            },
             (_, Place::Trash, _) => self.draw_trash(top, window, cx),
             (_, Place::Calendar | Place::Tasks, _) => match &self.agenda {
                 Some(agenda) => {
@@ -1960,13 +1996,21 @@ impl Render for Shell {
             _ => div().into_any_element(),
         };
         let palette = self.draw_palette(window, cx);
-        let trouble = self.draw_trouble(cx);
+        self.tell_trouble(window, cx);
         let hint = self.draw_hint(left, top, cx);
         let root = div()
             .relative()
             .size_full()
             .key_context("Shell")
             .track_focus(&self.focus)
+            // The keys go to GPUI, so AppKit does not press the button for Return.
+            .when(self.library.is_none(), |root| {
+                root.on_key_down(cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter" && !event.is_held {
+                        shell.go_on(window, cx);
+                    }
+                }))
+            })
             .font_family(prefs::font(crate::line::Face::System))
             .on_action(cx.listener(|shell, _: &NewPage, window, cx| {
                 shell.create(None, "", false, window, cx);
@@ -2081,8 +2125,7 @@ impl Render for Shell {
                     .child(content)
                     .children(bar)
                     .children(palette)
-                    .children(hint)
-                    .children(trouble),
+                    .children(hint),
             ),
         )
     }

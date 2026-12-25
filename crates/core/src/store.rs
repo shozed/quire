@@ -1382,7 +1382,15 @@ impl Workspace {
         if node.body == body {
             return Ok(());
         }
-        self.update(id, |node| node.body = body)
+        let before = node.body.clone();
+        let saved = self.update(id, |node| node.body = body);
+        // Or it would seem to be saved when it is tried again.
+        if saved.is_err()
+            && let Some(node) = self.nodes.get_mut(id)
+        {
+            node.body = before;
+        }
+        saved
     }
 
     /// Sets a value of a row. If the row is done with that and is to be done again some day, there
@@ -2315,6 +2323,23 @@ mod tests {
 
     fn titles<'a>(nodes: impl Iterator<Item = &'a Node>) -> Vec<String> {
         nodes.map(|node| node.title().to_owned()).collect()
+    }
+
+    #[test]
+    fn what_could_not_be_saved_is_saved_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let page = workspace.add_page(None, "Page").unwrap();
+        let lock = |mode| fs::set_permissions(&folder.0, fs::Permissions::from_mode(mode)).unwrap();
+        let words = [Block::paragraph("words")];
+        lock(0o500);
+        let first = workspace.save_blocks(&page, &words);
+        let second = workspace.save_blocks(&page, &words);
+        lock(0o700);
+        assert!(first.is_err() && second.is_err());
+        workspace.save_blocks(&page, &words).unwrap();
+        assert!(folder.open().markdown(&page).unwrap().contains("words"));
     }
 
     #[test]

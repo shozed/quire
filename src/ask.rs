@@ -1,14 +1,18 @@
-//! Asking before something goes that cannot be brought back.
+//! What macOS shows as an alert on the window: a question before something goes that cannot be brought
+//! back, and word of what went wrong.
 
 use block2::RcBlock;
 use futures::channel::oneshot;
 use gpui::AsyncApp;
 use objc2::MainThreadMarker;
+use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponse,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponse, NSWindow,
 };
 use objc2_foundation::NSString;
 use std::cell::Cell;
+
+use crate::permissions::Permission;
 
 /// True if it is to be done. Return does not do it, as it would with the first button of an alert.
 ///
@@ -23,24 +27,100 @@ pub async fn destroys(message: String, detail: &str, verb: &str, _: &AsyncApp) -
         return false;
     };
     let answered = {
-        let alert = NSAlert::new(mtm);
-        alert.setAlertStyle(NSAlertStyle::Warning);
-        alert.setMessageText(&NSString::from_str(&message));
-        alert.setInformativeText(&NSString::from_str(detail));
+        let alert = alert(&message, detail, mtm);
         let does = alert.addButtonWithTitle(&NSString::from_str(verb));
         does.setHasDestructiveAction(true);
         does.setKeyEquivalent(&NSString::new());
         // AppKit gives a button of this name the Escape key by itself.
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-        let (tell, answered) = oneshot::channel();
-        let tell = Cell::new(Some(tell));
-        let done = RcBlock::new(move |response: NSModalResponse| {
-            if let Some(tell) = tell.take() {
-                tell.send(response == NSAlertFirstButtonReturn).ok();
-            }
-        });
-        alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
-        answered
+        show(&alert, &window)
     };
     answered.await.unwrap_or(false)
+}
+
+/// Something that went wrong, or that macOS does not let the app do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trouble {
+    pub title: String,
+    pub detail: String,
+    /// What it takes to put it right.
+    missing: Option<Permission>,
+}
+
+impl Trouble {
+    pub fn new(title: impl Into<String>, detail: impl ToString) -> Self {
+        Self { title: title.into(), detail: sentence(&detail.to_string()), missing: None }
+    }
+
+    pub fn refused(permission: Permission) -> Self {
+        let (title, detail) = permission.refusal();
+        Self { missing: Some(permission), ..Self::new(title, detail) }
+    }
+}
+
+/// Errors come as anything from a few words to whole sentences.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    let mut letters = text.chars();
+    let Some(first) = letters.next() else {
+        return String::new();
+    };
+    let end = if text.ends_with(['.', '!', '?', '…']) { "" } else { "." };
+    format!("{}{}{end}", first.to_uppercase(), letters.as_str())
+}
+
+/// Tells of it on the window, until it is dismissed. As above, for a task of its own.
+pub async fn tell(trouble: Trouble, window: &NSWindow, cx: &AsyncApp) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let answered = {
+        let alert = alert(&trouble.title, &trouble.detail, mtm);
+        if trouble.missing.is_some() {
+            alert.addButtonWithTitle(&NSString::from_str("Open System Settings…"));
+            let later = alert.addButtonWithTitle(&NSString::from_str("Not Now"));
+            later.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+        } else {
+            alert.addButtonWithTitle(&NSString::from_str("OK"));
+        }
+        show(&alert, window)
+    };
+    let first = answered.await.unwrap_or(false);
+    if let Some(permission) = trouble.missing.filter(|_| first) {
+        cx.update(|cx| cx.open_url(&permission.place()));
+    }
+}
+
+fn alert(message: &str, detail: &str, mtm: MainThreadMarker) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str(message));
+    alert.setInformativeText(&NSString::from_str(detail));
+    alert
+}
+
+/// Shows it on the window, and says whether its first button was pressed.
+fn show(alert: &NSAlert, window: &NSWindow) -> oneshot::Receiver<bool> {
+    let (tell, answered) = oneshot::channel();
+    let tell = Cell::new(Some(tell));
+    let done = RcBlock::new(move |response: NSModalResponse| {
+        if let Some(tell) = tell.take() {
+            tell.send(response == NSAlertFirstButtonReturn).ok();
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(window, Some(&done));
+    answered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_read_as_sentences() {
+        assert_eq!(sentence("permission denied (os error 13)"), "Permission denied (os error 13).");
+        assert_eq!(sentence("There is no room."), "There is no room.");
+        assert_eq!(sentence("übrig"), "Übrig.");
+        assert_eq!(sentence(" "), "");
+    }
 }

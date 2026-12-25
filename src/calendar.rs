@@ -11,14 +11,13 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use block2::RcBlock;
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone};
 use futures::channel::oneshot;
+use futures::executor::block_on;
 use gpui::{Context, Task};
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::Bool;
 use objc2_event_kit::{
-    EKAuthorizationStatus, EKCalendar, EKEntityType, EKEvent, EKEventStore, EKSource, EKSourceType,
+    EKCalendar, EKEntityType, EKEvent, EKEventStore, EKSource, EKSourceType,
     EKSpan,
 };
 use objc2_foundation::{NSArray, NSDate, NSError, NSString, NSURL};
@@ -27,7 +26,9 @@ use quire_core::date::{DateRange, Stamp};
 use quire_core::store::Workspace;
 use serde_json::{Value as Json, json};
 
+use crate::ask::Trouble;
 use crate::library::Library;
+use crate::permissions::Permission;
 
 const LINK: &str = "quire://page/";
 /// Changes come in bursts, and are passed on together.
@@ -154,7 +155,7 @@ pub struct Calendars {
     /// Databases that were there since the folder was opened.
     seen: HashSet<String>,
     /// What has been said to have gone wrong, so as not to say it over and over.
-    told: Option<String>,
+    told: Option<Fault>,
     worker: Option<mpsc::Sender<Job>>,
     soon: Option<Task<()>>,
 }
@@ -206,7 +207,7 @@ impl Calendars {
         self.links.iter().any(|link| link.database == database && link.view == view)
     }
 
-    fn ask(&mut self, task: Work) -> oneshot::Receiver<Result<Answer, String>> {
+    fn ask(&mut self, task: Work) -> oneshot::Receiver<Result<Answer, Fault>> {
         let (reply, answer) = oneshot::channel();
         let worker = self.worker.get_or_insert_with(|| {
             let (jobs, waiting) = mpsc::channel::<Job>();
@@ -255,7 +256,7 @@ impl Library {
                         Ok(_) => {}
                         Err(error) => {
                             library.trouble =
-                                Some(format!("Could not show this in Apple Calendar: {error}"));
+                                Some(error.trouble("Quire could not show this in Apple Calendar."));
                         }
                     }
                     library.calendars_soon(cx);
@@ -268,7 +269,8 @@ impl Library {
 
     fn save_calendars(&mut self) {
         if let Err(error) = self.calendars.save() {
-            self.trouble = Some(format!("Could not remember what is in Apple Calendar: {error}"));
+            self.trouble =
+                Some(Trouble::new("Quire could not remember what is in Apple Calendar.", error));
         }
     }
 
@@ -298,9 +300,9 @@ impl Library {
         .detach();
     }
 
-    fn tell_calendar(&mut self, error: String) {
+    fn tell_calendar(&mut self, error: Fault) {
         if self.calendars.told.as_ref() != Some(&error) {
-            self.trouble = Some(format!("Could not bring Apple Calendar up to date: {error}"));
+            self.trouble = Some(error.trouble("Quire could not bring Apple Calendar up to date."));
             self.calendars.told = Some(error);
         }
     }
@@ -349,9 +351,10 @@ impl Library {
                             library.calendars.links.retain(|link| link.key() != key);
                             library.calendars.sent.remove(&key);
                             library.save_calendars();
-                            library.trouble = Some(
-                                "A calendar made by Quire is no longer in Apple Calendar, so its view is not shown there any more.".into(),
-                            );
+                            library.trouble = Some(Trouble::new(
+                                "A calendar made by Quire is no longer in Apple Calendar.",
+                                "Its view is not shown there any more.",
+                            ));
                             cx.notify();
                         }
                         Ok(_) => library.calendars.told = None,
@@ -372,7 +375,7 @@ impl Library {
 
 struct Job {
     task: Work,
-    reply: oneshot::Sender<Result<Answer, String>>,
+    reply: oneshot::Sender<Result<Answer, Fault>>,
 }
 
 enum Work {
@@ -388,11 +391,39 @@ enum Answer {
     Gone,
 }
 
+/// Why there is no answer.
+#[derive(Clone, Debug, PartialEq)]
+enum Fault {
+    Refused,
+    Other(String),
+}
+
+impl Fault {
+    fn trouble(&self, title: &str) -> Trouble {
+        match self {
+            Self::Refused => Trouble::refused(Permission::Calendars),
+            Self::Other(error) => Trouble::new(title, error),
+        }
+    }
+}
+
+impl From<String> for Fault {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<&str> for Fault {
+    fn from(error: &str) -> Self {
+        Self::Other(error.into())
+    }
+}
+
 fn say(error: Retained<NSError>) -> String {
     error.localizedDescription().to_string()
 }
 
-fn work(task: Work) -> Result<Answer, String> {
+fn work(task: Work) -> Result<Answer, Fault> {
     allowed()?;
     // A new one each time, as an old one may not know what has changed since.
     let store = unsafe { EKEventStore::new() };
@@ -407,12 +438,15 @@ fn work(task: Work) -> Result<Answer, String> {
                 if let Some(calendar) = find(&id) {
                     unsafe { store.removeCalendar_commit_error(&calendar, true) }.ok();
                 }
-                return Err(error);
+                return Err(error.into());
             }
             Ok(Answer::Made(id))
         }
         Work::Follow(id, content) => match find(&id) {
-            Some(calendar) => follow(&store, &calendar, &content).map(|()| Answer::Done),
+            Some(calendar) => {
+                follow(&store, &calendar, &content)?;
+                Ok(Answer::Done)
+            }
             None => Ok(Answer::Gone),
         },
         Work::Stop(id) => {
@@ -435,21 +469,11 @@ fn work(task: Work) -> Result<Answer, String> {
 }
 
 /// Asks for access if that was never done.
-fn allowed() -> Result<(), String> {
-    let status = || unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Event) };
-    if status() == EKAuthorizationStatus::NotDetermined {
-        let store = unsafe { EKEventStore::new() };
-        let (told, answer) = mpsc::channel();
-        let done = RcBlock::new(move |_: Bool, _: *mut NSError| {
-            told.send(()).ok();
-        });
-        unsafe { store.requestFullAccessToEventsWithCompletion(RcBlock::as_ptr(&done)) };
-        answer.recv().ok();
-    }
-    if status() == EKAuthorizationStatus::FullAccess {
+fn allowed() -> Result<(), Fault> {
+    if block_on(Permission::Calendars.ask()) {
         return Ok(());
     }
-    Err("Quire has no full access to it. You can allow that in System Settings, under Privacy & Security > Calendars.".into())
+    Err(Fault::Refused)
 }
 
 /// Makes a calendar where new events go, or else wherever one can be made.

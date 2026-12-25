@@ -21,6 +21,7 @@ mod month;
 mod nesting;
 mod page;
 mod pdf;
+mod permissions;
 mod pick_list;
 mod pinned;
 mod prefs;

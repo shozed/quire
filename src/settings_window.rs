@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, FocusHandle, FontWeight, Render,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, Render, ScrollHandle,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_family};
@@ -13,14 +13,18 @@ use native_gpui::{
 };
 use quire_core::Color;
 
+use crate::bounce::Bounce;
 use crate::icon_picker::{self, IconEvent, IconPicker};
 use crate::keys::{CloseTab, CloseWindow, Escape};
 use crate::line::Face;
 use crate::page::icon;
+use crate::permissions::{self, Permissions};
 use crate::{prefs, theme};
 
 const WIDTH: f32 = 520.;
-const HEIGHT: f32 = 640.;
+const HEIGHT: f32 = 784.;
+/// Left free above and below the window on a small screen, for the menu bar and the Dock.
+const ROOM: f32 = 140.;
 /// All pop-up buttons are as wide.
 const CHOICE: f32 = 220.;
 
@@ -33,6 +37,9 @@ pub struct SettingsView {
     icons: Option<IconPicker>,
     /// The button that opens them.
     icon_place: SurfaceAnchor,
+    permissions: Entity<Permissions>,
+    scroll: ScrollHandle,
+    bounce: Bounce,
     focus: FocusHandle,
 }
 
@@ -43,7 +50,9 @@ pub fn open(cx: &mut App) {
         window.update(cx, |_, window, _| window.activate_window()).ok();
         return;
     }
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    let screen = cx.primary_display().map_or(px(HEIGHT + ROOM), |screen| screen.bounds().size.height);
+    let height = px(HEIGHT).min(screen - px(ROOM));
+    let bounds = Bounds::centered(None, size(px(WIDTH), height), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some("Settings".into()), ..Default::default() }),
@@ -56,11 +65,16 @@ pub fn open(cx: &mut App) {
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            let permissions = cx.new(|cx| Permissions::new(window, cx));
+            cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
             SettingsView {
                 families: prefs::families(false),
                 mono: prefs::families(true),
                 icons: None,
                 icon_place: SurfaceAnchor::new(),
+                permissions,
+                scroll: ScrollHandle::new(),
+                bounce: Bounce::default(),
                 focus,
             }
         })
@@ -70,19 +84,24 @@ pub fn open(cx: &mut App) {
     }
 }
 
-/// Rows in a box of their own, under what they are about.
-fn section(title: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
+/// Rows in a box of their own.
+pub fn group(rows: Vec<AnyElement>) -> gpui::Div {
     let rows = rows.into_iter().enumerate().map(|(index, row)| {
         div()
             .when(index > 0, |row| row.border_t_1().border_color(theme::separator()))
             .child(row)
     });
+    div().rounded(px(10.)).px(px(12.)).bg(theme::label().opacity(0.04)).children(rows)
+}
+
+/// The same under what they are about.
+fn section(title: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
         .gap(px(6.))
         .child(div().px(px(10.)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().rounded(px(10.)).px(px(12.)).bg(theme::label().opacity(0.04)).children(rows))
+        .child(group(rows))
 }
 
 fn row(title: &'static str, control: impl IntoElement) -> gpui::Div {
@@ -267,12 +286,26 @@ impl SettingsView {
             .child(section("Inline Code", vec![self.draw_code()]))
             .child(section("Colours", vec![self.draw_colors()]))
             .child(section("New Pages", vec![self.draw_icon(cx)]))
+            .child(section("Permissions", permissions::rows(&self.permissions, cx)))
             .into_any_element()
     }
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stretch = self.bounce.stretch(self.scroll.bounds().size.height, window);
+        // Only a small screen has less room than all of it takes.
+        let all = div()
+            .id("settings")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll_wheel(cx.listener(|view, event, _, cx| {
+                if view.bounce.wheel(event, &view.scroll) {
+                    cx.notify();
+                }
+            }))
+            .child(div().relative().top(stretch).p(px(20.)).child(self.draw_sections(cx)));
         native_root(
             div()
                 .size_full()
@@ -282,11 +315,10 @@ impl Render for SettingsView {
                 .font_family(system_font_family())
                 .text_size(px(13.))
                 .text_color(theme::label())
-                .p(px(20.))
                 .on_action(|_: &CloseTab, window, _| window.remove_window())
                 .on_action(|_: &CloseWindow, window, _| window.remove_window())
                 .on_action(|_: &Escape, window, _| window.remove_window())
-                .child(self.draw_sections(cx)),
+                .child(all),
         )
     }
 }

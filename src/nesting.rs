@@ -101,6 +101,13 @@ pub fn fill(rows: Vec<Row>) -> bool {
     })
 }
 
+/// Whether it was last filled without any pages. AppKit closes a group with nothing in it.
+pub fn is_bare() -> bool {
+    SIDEBAR.with_borrow(|sidebar| {
+        sidebar.rows.iter().any(|row| row.id == sidebar.pages && row.inner.is_empty())
+    })
+}
+
 /// AppKit makes room for the arrows of pages with others in them once it has such a page, but looks
 /// for one only when it loads all rows, and not while it still moves them. Those that are open stay
 /// so, but none is selected after this.

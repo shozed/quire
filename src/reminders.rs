@@ -5,19 +5,18 @@
 
 use std::time::Duration;
 
-use block2::RcBlock;
 use chrono::{Datelike, Local, NaiveDateTime, Timelike};
-use futures::channel::oneshot;
 use gpui::{Context, Task};
-use objc2::runtime::Bool;
-use objc2_foundation::{NSBundle, NSDateComponents, NSError, NSString};
+use objc2_foundation::{NSDateComponents, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNCalendarNotificationTrigger, UNMutableNotificationContent,
-    UNNotificationRequest, UNNotificationSound, UNUserNotificationCenter,
+    UNCalendarNotificationTrigger, UNMutableNotificationContent, UNNotificationRequest,
+    UNNotificationSound,
 };
 use quire_core::store::Workspace;
 
+use crate::ask::Trouble;
 use crate::library::Library;
+use crate::permissions::{Access, Permission, notifications};
 
 /// The system forgets some if it is given more than it wants to hold.
 const MOST: usize = 60;
@@ -63,6 +62,8 @@ pub struct Reminders {
     /// What the system was last told to hold. `None` before that.
     sent: Option<Vec<Reminder>>,
     refused: bool,
+    /// The person knows that they will not be reminded.
+    told: bool,
     soon: Option<Task<()>>,
 }
 
@@ -70,7 +71,7 @@ impl Library {
     /// Has the system's notifications follow what has changed, in a moment.
     pub fn reminders_soon(&mut self, cx: &mut Context<Self>) {
         // There are none for a program that is not in an app, such as while it is being worked on.
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        if notifications().is_none() {
             return;
         }
         self.reminders.soon = Some(cx.spawn(async move |library, cx| {
@@ -81,31 +82,44 @@ impl Library {
         }));
     }
 
+    /// To be called when the person comes back, perhaps from allowing them.
+    pub fn retry_reminders(&mut self, cx: &mut Context<Self>) {
+        if self.reminders.refused {
+            self.reminders_soon(cx);
+        }
+    }
+
     fn update_reminders(&mut self, cx: &mut Context<Self>) {
         let coming = coming(&self.workspace, Local::now().naive_local());
-        if self.reminders.sent.as_ref() == Some(&coming) {
+        // Once refused, it may have been allowed since.
+        if self.reminders.sent.as_ref() == Some(&coming) && !self.reminders.refused {
             return;
         }
-        self.reminders.sent = Some(coming.clone());
+        // To say no is fine, and not to be brought up until the person asks for another reminder.
+        let before = self.reminders.sent.replace(coming.clone());
+        let wanted = before.is_some_and(|before| coming.iter().any(|one| !before.contains(one)));
         if coming.is_empty() {
-            return center().removeAllPendingNotificationRequests();
+            if let Some(center) = notifications() {
+                center.removeAllPendingNotificationRequests();
+            }
+            return;
         }
-        let allowed = ask();
         cx.spawn(async move |library, cx| {
-            let allowed = allowed.await.unwrap_or(false);
+            let access = Permission::Notifications.access().await;
+            let allowed = Permission::Notifications.ask().await;
             library
                 .update(cx, |library, cx| {
                     // Something may have changed while the person was asked.
                     if let Some(sent) = library.reminders.sent.as_ref().filter(|_| allowed) {
                         send(sent);
                     }
-                    if !allowed && !library.reminders.refused {
-                        library.trouble = Some(
-                            "Quire is not allowed to remind you. You can change that in System Settings, under Notifications.".into(),
-                        );
+                    if wanted && access == Access::Refused && !library.reminders.told {
+                        library.reminders.told = true;
+                        library.trouble = Some(Trouble::refused(Permission::Notifications));
                         cx.notify();
                     }
                     library.reminders.refused = !allowed;
+                    library.reminders.told &= !allowed;
                 })
                 .ok();
         })
@@ -113,26 +127,10 @@ impl Library {
     }
 }
 
-fn center() -> objc2::rc::Retained<UNUserNotificationCenter> {
-    UNUserNotificationCenter::currentNotificationCenter()
-}
-
-/// Whether notifications may be shown. The system only asks the person the first time.
-fn ask() -> oneshot::Receiver<bool> {
-    let (told, answer) = oneshot::channel();
-    let told = std::sync::Mutex::new(Some(told));
-    let done = RcBlock::new(move |allowed: Bool, _: *mut NSError| {
-        if let Some(told) = told.lock().ok().and_then(|mut told| told.take()) {
-            told.send(allowed.as_bool()).ok();
-        }
-    });
-    let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
-    center().requestAuthorizationWithOptions_completionHandler(options, &done);
-    answer
-}
-
 fn send(reminders: &[Reminder]) {
-    let center = center();
+    let Some(center) = notifications() else {
+        return;
+    };
     center.removeAllPendingNotificationRequests();
     for Reminder { page, title, text, when } in reminders {
         let content = UNMutableNotificationContent::new();
