@@ -9,7 +9,7 @@ use gpui::{
     FontWeight, MouseButton, MouseMoveEvent, ObjectFit, Pixels, Render, ScrollHandle, SharedString,
     Stateful, Window, div, img, prelude::*, px,
 };
-use native_gpui::MenuEntry;
+use native_gpui::{ControlSize, MenuEntry, NativeButton, native_button};
 use native_gpui::tokens::SystemColor;
 use quire_core::Color;
 use quire_core::database::{
@@ -255,9 +255,13 @@ fn as_typed(kind: &PropertyKind, value: &Value) -> String {
     }
 }
 
-/// As files have it, but with a space before the time.
+/// The way people write a day here, and not the way files have it.
 fn stamp_as_typed(stamp: Stamp) -> String {
-    stamp.to_string().replace('T', " ")
+    let day = stamp.date.format("%d/%m/%Y");
+    match stamp.time {
+        Some(time) => format!("{day} {}", time.format("%H:%M")),
+        None => day.to_string(),
+    }
 }
 
 /// Gives both ends of a range a time, or takes it away from them if the first has one.
@@ -477,7 +481,7 @@ impl Records {
                 let shown = value.date().map_or(Stamp::today(), |date| date.start).date;
                 let text = as_typed(&kind, &value);
                 let task = Task::Date(month::first_of(shown));
-                self.start(spot, task, &text, "2026-01-31, or “tomorrow”", window, cx);
+                self.start(spot, task, &text, "31/01/2026, or “tomorrow”", window, cx);
             }
             PropertyKind::Relation { .. } => {
                 self.start(spot, Task::Links, "", "Find or make a page", window, cx);
@@ -1113,6 +1117,8 @@ impl Records {
                         _ => None,
                     })
                     .unwrap_or_default();
+                // Only a day can be read as one.
+                let text = Stamp::parse(&text).map_or(text, stamp_as_typed);
                 self.start(Spot::Rule(index), Task::Operand, &text, "Value", window, cx);
             }
             Act::DropRule(index) => self.change_view(cx, |view| {
@@ -1288,6 +1294,7 @@ impl Records {
         self.commit(cx);
         self.view = Some(id.clone());
         self.limit = FIRST;
+        self.across.set_offset(Default::default());
         cx.emit(RecordsEvent::Viewed(id));
         cx.notify();
     }
@@ -1758,15 +1765,12 @@ impl Records {
         };
         match value {
             Value::Empty => div().into_any_element(),
-            Value::Checked(on) => theme::symbol(
-                if *on { "checkmark.square.fill" } else { "square" },
-                px(15.),
-                if *on {
-                    SystemColor::ControlAccent
-                } else {
-                    SystemColor::TertiaryLabel
-                },
-            ),
+            // In a column of them they are in the middle, and elsewhere where the text starts.
+            Value::Checked(on) => div()
+                .flex()
+                .when(!wrap, |cell| cell.justify_center())
+                .child(theme::tick("square", px(15.), *on))
+                .into_any_element(),
             Value::Choice(_) | Value::Choices(_) => {
                 // A rollup shows the choices of another database, whose colours it has not got.
                 let options = property.kind.options();
@@ -1921,16 +1925,9 @@ impl Records {
             }))
     }
 
-    fn button(id: impl Into<SharedString>, title: &'static str) -> Stateful<Div> {
-        div()
-            .id(id.into())
-            .px_2()
-            .py(px(3.))
-            .rounded_md()
-            .cursor(CursorStyle::PointingHand)
-            .text_color(theme::accent())
-            .hover(|style| style.bg(theme::hover()))
-            .child(title)
+    /// A small button of the system's, for what comes up over a cell.
+    fn button(id: &'static str, title: &'static str) -> NativeButton {
+        native_button(id, title).control_size(ControlSize::Small)
     }
 
     fn draw_popover(&self, editing: &Editing, value: &Value, cx: &Context<Self>) -> AnyElement {
@@ -2088,14 +2085,14 @@ impl Records {
                         )
                 });
                 let files: Vec<_> = files.collect();
-                content.children(files).child(field).child(
+                content.children(files).child(field).child(div().flex().pt_2().child(
                     Self::button("add-file", "Choose File…").on_click(cx.listener(
                         move |records, _, _, cx| {
                             cx.stop_propagation();
                             records.ask_for_files(row.clone(), property.clone(), cx);
                         },
                     )),
-                )
+                ))
             }
             Task::Formula => {
                 let text = editing.field.read(cx).text().to_owned();
@@ -2116,10 +2113,11 @@ impl Records {
         below(content.into_any_element())
     }
 
-    /// What the formula being typed gives for the first row, or what is wrong with it.
+    /// What the formula being typed gives for the row that is open, or else the first, or what is wrong with it.
     fn try_formula(&self, own: &str, source: &str, cx: &App) -> Div {
         let workspace = self.workspace(cx);
-        let row = workspace.rows(&self.database).next();
+        let open = |row: &&Row| self.only.as_ref().is_none_or(|only| row.id == *only);
+        let row = workspace.rows(&self.database).find(open);
         let line = div().px_2().pt_2().text_size(px(12.));
         let (Some(data), Some(row)) = (self.data(cx), row) else {
             return line;
@@ -2442,15 +2440,15 @@ impl Records {
                 div()
                     .id("tabs")
                     .flex()
-                    .flex_1()
                     .min_w_0()
                     .items_center()
                     .gap_1()
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
-                    .children(tabs.map(|tab| tab.flex_none().whitespace_nowrap()))
-                    .child(div().flex_none().child(more)),
+                    .children(tabs.map(|tab| tab.flex_none().whitespace_nowrap())),
             )
+            .child(div().flex_none().child(more))
+            .child(div().flex_1())
             .child(options)
             .child(
                 div()
@@ -2506,7 +2504,7 @@ impl Records {
                     chip(symbol, property.name.clone()),
                     move |_, _| {
                         Menu::new()
-                            .item("Turn Around", "arrow.up.arrow.down", Act::FlipSort(index))
+                            .item("Reverse Order", "arrow.up.arrow.down", Act::FlipSort(index))
                             .item("Remove Sort", "trash", Act::DropSort(index))
                     },
                     cx,
@@ -2902,7 +2900,7 @@ impl Records {
                     .children(lines)
                     .when(more > 0, |table| {
                         table.child(
-                            Self::button(format!("more-{place}"), "Show More").on_click(
+                            native_button(SharedString::from(format!("more-{place}")), "Show More").on_click(
                                 cx.listener(|records, _, _, cx| {
                                     records.limit += FIRST * 5;
                                     cx.notify();
@@ -3397,14 +3395,26 @@ impl Records {
                 )
             });
             let items: Vec<_> = items.collect();
+            let add = move |records: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let value = Value::Date(DateRange::on(Stamp::day(day)));
+                records.add_row(vec![(new.clone(), value)], true, window, cx);
+            };
+            let again = add.clone();
             let plus = editable.then(|| {
                 month::plus(day).on_click(cx.listener(move |records, _, window, cx| {
-                    let value = Value::Date(DateRange::on(Stamp::day(day)));
-                    records.add_row(vec![(new.clone(), value)], true, window, cx);
+                    cx.stop_propagation();
+                    add(records, window, cx);
                 }))
             });
             month::day(day, self.month, plus.map(IntoElement::into_any_element))
                 .children(items)
+                .when(editable, |cell| {
+                    cell.on_click(cx.listener(move |records, event, window, cx| {
+                        if month::adds(event) {
+                            again(records, window, cx);
+                        }
+                    }))
+                })
                 .on_drop(cx.listener(move |records, dragged: &DraggedRow, _, cx| {
                     records.drop_on_day(dragged, &id, day, cx);
                 }))
@@ -3802,7 +3812,7 @@ mod tests {
         assert_eq!(read(PropertyKind::Text, "  "), Some(Value::Empty));
         assert_eq!(read(PropertyKind::Date, "someday"), None);
         let range = date("2026-03-01 → 2026-03-04").unwrap();
-        assert_eq!(as_typed(&PropertyKind::Date, &Value::Date(range)), "2026-03-01 → 2026-03-04");
+        assert_eq!(as_typed(&PropertyKind::Date, &Value::Date(range)), "01/03/2026 → 04/03/2026");
         assert!(date("2026-03-04 → 2026-03-01").is_none());
         for text in [
             "2026-03-01/2026-03-04",
@@ -3814,15 +3824,15 @@ mod tests {
             assert_eq!(date(text), Some(range), "{text}");
         }
         let day = date("01/03/2026").unwrap();
-        assert_eq!(as_typed(&PropertyKind::Date, &Value::Date(day)), "2026-03-01");
+        assert_eq!(as_typed(&PropertyKind::Date, &Value::Date(day)), "01/03/2026");
     }
 
     #[test]
     fn a_time_is_added_to_both_ends_and_taken_from_both() {
         let shown = |range| as_typed(&PropertyKind::Date, &Value::Date(range));
         for (plain, timed) in [
-            ("2026-03-01", "2026-03-01 09:00"),
-            ("2026-03-01 → 2026-03-04", "2026-03-01 09:00 → 2026-03-04 09:00"),
+            ("01/03/2026", "01/03/2026 09:00"),
+            ("01/03/2026 → 04/03/2026", "01/03/2026 09:00 → 04/03/2026 09:00"),
         ] {
             let with = time_toggled(date(plain).unwrap());
             assert_eq!(shown(with), timed);

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,7 +15,13 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 use native_gpui::tokens::SystemColor;
-use native_gpui::{MenuEntry, focus_gpui, native_text_field};
+use native_gpui::{
+    MenuEntry, TrackingMode, focus_gpui, native_button, native_search_field, native_segmented,
+    native_text_field,
+};
+use objc2::AnyThread;
+use objc2_app_kit::NSImage;
+use objc2_foundation::NSString;
 use quire_core::block::{Table, ordinal, parent, subtree, visible};
 use quire_core::date::Stamp;
 use quire_core::edit::{Document, Pos, Unit};
@@ -34,7 +40,7 @@ use crate::page::small_icon;
 use crate::pick_list::{Dress, List, ListEvent, Row, pick_list};
 use crate::prefs;
 use crate::records::{Records, RecordsEvent};
-use crate::style_bar;
+use crate::style_bar::{self, Sign};
 use crate::tex::{self, Problem, Shown, Tones};
 use crate::theme;
 
@@ -53,10 +59,11 @@ pub enum EditorEvent {
 
 /// Looking for words on the page.
 struct Finding {
-    field: Entity<Field>,
+    typed: String,
     hits: Vec<(usize, Range<usize>)>,
     at: usize,
-    _events: gpui::Subscription,
+    /// Set for its field to be given the focus.
+    asks: std::cell::Cell<bool>,
 }
 
 struct Embed {
@@ -167,6 +174,8 @@ pub struct Editor {
     cell: Option<Cell>,
     link: Option<LinkBar>,
     finding: Option<Finding>,
+    /// How wide pictures are by themselves, by where they are.
+    widths: RefCell<HashMap<PathBuf, Option<Pixels>>>,
     /// The databases shown on the page, by their blocks.
     embeds: HashMap<BlockId, Embed>,
     drop: Option<(BlockId, Side)>,
@@ -321,6 +330,7 @@ impl Editor {
             cell: None,
             link: None,
             finding: None,
+            widths: RefCell::default(),
             embeds: HashMap::new(),
             drop: None,
             reveal: false,
@@ -483,18 +493,16 @@ impl Editor {
             }
         };
         self.pressed = pos;
-        // Below the last block, a click starts a new line there.
-        let end = self.document.blocks().len() - 1;
-        let past = self
-            .rows
-            .borrow()
-            .get(&self.document.blocks()[end].id)
-            .is_some_and(|row| event.position.y > row.bottom() + px(8.));
-        let last = &self.document.blocks()[end];
-        if past && !(last.kind == BlockKind::Paragraph && last.text.is_empty()) {
-            self.document.place(Pos::new(end, usize::MAX), false);
-            self.document
-                .insert_blocks(vec![Block::default()]);
+        // Below all that is there, a click starts a new line. The last block need not be the lowest
+        // when there are columns.
+        let past = {
+            let rows = self.rows.borrow();
+            let shown = self.document.blocks().iter().filter_map(|block| rows.get(&block.id));
+            let bottom = shown.map(|row| row.bottom()).reduce(Pixels::max);
+            bottom.is_some_and(|bottom| event.position.y > bottom + px(8.))
+        };
+        if past {
+            self.document.start_below();
             return self.touched(cx);
         }
         if let Some((range, link)) = self.document.link_at(pos)
@@ -586,6 +594,48 @@ impl Editor {
         self.touched(cx);
     }
 
+    /// Where the row of text with the caret starts or ends, if that is not where its block does.
+    fn row_edge(&self, end: bool) -> Option<usize> {
+        let head = self.document.selection.head;
+        let block = &self.document.blocks()[head.block];
+        let laid = self.laid.borrow();
+        let laid = laid.get(&block.id)?;
+        let row = laid.point_of(head.at).y;
+        let x = if end { laid.bounds.right() } else { laid.bounds.left() };
+        let mut edge = laid.offset_at(point(x, row + laid.line_height / 2.));
+        // Where a row wraps is also where the next one starts, and that is where the caret would be.
+        if end && laid.point_of(edge).y > row {
+            let edge_of_next = Pos::new(head.block, edge);
+            edge = self.document.step_from(edge_of_next, Unit::Character, false).at;
+        }
+        let own = if end { block.text.len() } else { 0 };
+        (edge != own).then_some(edge)
+    }
+
+    fn go_in_row(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        let Some(edge) = self.row_edge(end) else {
+            return self.go(Unit::Block, end, extend, cx);
+        };
+        self.goal = None;
+        let block = self.document.selection.head.block;
+        self.document.place(Pos::new(block, edge), extend);
+        self.narrow(cx);
+        self.touched(cx);
+    }
+
+    fn erase_to_row_start(&mut self, cx: &mut Context<Self>) {
+        let head = self.document.selection.head;
+        match self.row_edge(false).filter(|_| self.document.selection.is_caret()) {
+            None => self.erase(Unit::Block, false, cx),
+            // At the start of a row, what is before it is the end of the one above.
+            Some(edge) if edge == head.at => self.erase(Unit::Character, false, cx),
+            Some(edge) => {
+                self.document.place(Pos::new(head.block, edge), true);
+                self.erase(Unit::Block, false, cx);
+            }
+        }
+    }
+
     fn vertical(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
         if self.popup.is_some() && !extend {
             return self.step_popup(down, cx);
@@ -625,8 +675,10 @@ impl Editor {
                 Some(Pos::new(next.block, at.unwrap_or(0)))
             })
         };
+        let below = down && !extend && self.document.is_shut_in();
         match target {
             Some(pos) => self.document.place(pos, extend),
+            None if below => self.document.start_below(),
             None if !down && !extend => cx.emit(EditorEvent::LeftTop),
             None => self.document.go(Unit::Block, down, extend),
         }
@@ -1054,6 +1106,9 @@ impl Editor {
                 blocks.extend(column());
                 blocks.extend(column());
                 self.document.insert_blocks(blocks);
+                // One starts in the first of them.
+                let last = self.document.selection.head.block;
+                self.document.place(Pos::new(last - 2, 0), false);
             }
             kind if kind.has_text() && (empty || !kind.is_verbatim()) => {
                 self.document.turn_into(kind);
@@ -1157,35 +1212,21 @@ impl Editor {
 
     // ------------------------------------------------------------ finding
 
-    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(finding) = &self.finding {
-            window.focus(&finding.field.focus_handle(cx), cx);
-            finding.field.update(cx, |field, cx| field.select_all(cx));
-            return;
-        }
-        let field = cx.new(|cx| {
-            Field::new("", Look::new(px(13.)), window, cx)
-                .single()
-                .placeholder("Find on this page")
-        });
-        let events = cx.subscribe_in(&field, window, |editor, _, event, window, cx| match event {
-            FieldEvent::Changed => editor.find(cx),
-            FieldEvent::Submitted => editor.find_step(true, cx),
-            FieldEvent::Left(down) => editor.find_step(*down, cx),
-            FieldEvent::Cancelled => {
-                editor.finding = None;
-                window.focus(&editor.focus, cx);
-                cx.notify();
-            }
-            _ => {}
-        });
-        window.focus(&field.focus_handle(cx), cx);
-        self.finding = Some(Finding {
-            field,
+    pub fn open_find(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let finding = self.finding.get_or_insert_with(|| Finding {
+            typed: String::new(),
             hits: Vec::new(),
             at: 0,
-            _events: events,
+            asks: Default::default(),
         });
+        finding.asks.set(true);
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finding = None;
+        focus_gpui(window);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -1193,7 +1234,7 @@ impl Editor {
         let Some(finding) = &mut self.finding else {
             return;
         };
-        let query = finding.field.read(cx).text().to_owned();
+        let query = finding.typed.clone();
         let blocks = self.document.blocks().iter().enumerate();
         finding.hits = blocks
             .flat_map(|(index, block)| {
@@ -1242,49 +1283,50 @@ impl Editor {
     fn draw_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let finding = self.finding.as_ref()?;
         let view = self.scroll.bounds();
-        let place = point(view.right() - px(320.), view.top() + px(60.));
-        let count = if finding.hits.is_empty() {
-            "None".to_owned()
-        } else {
-            format!("{} of {}", finding.at + 1, finding.hits.len())
+        let place = point(view.right() - px(412.), view.top() + px(60.));
+        let found = finding.hits.len();
+        let count = match (found, finding.typed.is_empty()) {
+            (_, true) => String::new(),
+            (0, _) => "Not found".to_owned(),
+            _ => format!("{} of {found}", finding.at + 1),
         };
-        let step = |id: &'static str, symbol: &'static str| {
-            div()
-                .id(id)
-                .p_1()
-                .rounded_md()
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
-                .child(theme::symbol(symbol, px(11.), SystemColor::SecondaryLabel))
-        };
+        let mut field = native_search_field("find-field", &finding.typed)
+            .placeholder("Find on This Page")
+            .stretch()
+            .on_change(cx.listener(|editor, typed: &String, _, cx| {
+                if let Some(finding) = &mut editor.finding {
+                    finding.typed.clone_from(typed);
+                }
+                editor.find(cx);
+            }))
+            .on_submit(cx.listener(|editor, _: &String, _, cx| editor.find_step(true, cx)))
+            .on_cancel(cx.listener(|editor, _: &String, window, cx| editor.close_find(window, cx)));
+        if finding.asks.take() {
+            field = field.editing(0..finding.typed.chars().count());
+        }
+        let steps = native_segmented("find-steps", usize::MAX)
+            .symbols(["chevron.left", "chevron.right"])
+            .tracking_mode(TrackingMode::Momentary)
+            .enabled(found > 0)
+            .on_change(cx.listener(|editor, step: &usize, _, cx| editor.find_step(*step == 1, cx)));
+        let done = native_button("find-done", "Done")
+            .on_click(cx.listener(|editor, _, window, cx| editor.close_find(window, cx)));
         let content = panel()
-            .w(px(300.))
-            .px_2()
+            .w(px(392.))
+            .p_2()
             .flex()
             .items_center()
-            .gap_1()
-            .child(div().flex_1().min_w_0().child(finding.field.clone()))
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(field))
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(11.))
                     .text_color(theme::secondary())
                     .child(count),
             )
-            .child(
-                step("find-previous", "chevron.up")
-                    .on_click(cx.listener(|editor, _, _, cx| editor.find_step(false, cx))),
-            )
-            .child(
-                step("find-next", "chevron.down")
-                    .on_click(cx.listener(|editor, _, _, cx| editor.find_step(true, cx))),
-            )
-            .child(step("find-close", "xmark").on_click(cx.listener(
-                |editor, _, window, cx| {
-                    editor.finding = None;
-                    window.focus(&editor.focus, cx);
-                    cx.notify();
-                },
-            )));
+            .child(steps)
+            .child(done);
         Some(floating(place, content.into_any_element()))
     }
 
@@ -1409,11 +1451,31 @@ impl Editor {
 
     // ------------------------------------------------------------ dragging
 
+    /// How wide a picture is by itself, in points, so that one from a sharp screen is not twice as
+    /// large as what it shows.
+    fn width_of(&self, path: &Path) -> Option<Pixels> {
+        if let Some(width) = self.widths.borrow().get(path) {
+            return *width;
+        }
+        let file = NSString::from_str(&path.to_string_lossy());
+        let picture = NSImage::initWithContentsOfFile(NSImage::alloc(), &file);
+        let width = picture.map(|picture| px(picture.size().width as f32)).filter(|width| *width > px(0.));
+        self.widths.borrow_mut().insert(path.to_owned(), width);
+        width
+    }
+
     fn drag_over(&mut self, block: BlockId, place: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(row) = self.rows.borrow().get(&block).copied() else {
             return;
         };
-        if !row.contains(&place) {
+        // Its handle is beside it, where the pointer still is when a block is dragged straight up or
+        // down. What is there may also be the end of the column before.
+        let margin = Bounds::new(point(row.left() - GRIP, row.top()), size(GRIP, row.size.height));
+        let beside = margin.contains(&place)
+            && !self.document.blocks().iter().any(|other| {
+                self.rows.borrow().get(&other.id).is_some_and(|row| row.contains(&place))
+            });
+        if !row.contains(&place) && !beside {
             if self.drop.is_some_and(|(over, _)| over == block) {
                 self.drop = None;
                 cx.notify();
@@ -1421,7 +1483,7 @@ impl Editor {
             return;
         }
         let edge = px(36.).min(row.size.width * 0.15);
-        let side = if place.x < row.left() + edge {
+        let side = if place.x < margin.left() + px(14.) {
             Side::Before
         } else if place.x > row.right() - edge {
             Side::After
@@ -1827,15 +1889,10 @@ impl Editor {
             }
             BlockKind::Todo { checked } => {
                 let checked = *checked;
-                let (name, color) = if checked {
-                    ("checkmark.circle.fill", SystemColor::ControlAccent)
-                } else {
-                    ("circle", SystemColor::TertiaryLabel)
-                };
                 slot()
                     .id(("todo", id.0))
                     .cursor(CursorStyle::PointingHand)
-                    .child(theme::symbol(name, px(17.), color))
+                    .child(theme::tick("circle", px(17.), checked))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         editor.document.change_block(id, |block| {
@@ -1994,11 +2051,12 @@ impl Editor {
             BlockKind::Image { source, width } => {
                 let source = source.clone();
                 let web = source.starts_with("https://") || source.starts_with("http://");
-                let picture = if web {
-                    img(SharedString::from(source))
+                let (picture, own) = if web {
+                    (img(SharedString::from(source)), None)
                 } else {
                     let path = self.library.read(cx).workspace.root().join(&source);
-                    img(path)
+                    let own = self.width_of(&path).filter(|_| width.is_none());
+                    (img(path), own)
                 };
                 div()
                     .flex()
@@ -2008,6 +2066,8 @@ impl Editor {
                     .child(
                         div()
                             .w(relative(width.unwrap_or(1.).clamp(0.1, 1.)))
+                            // A small one is not blown up unless it was asked to be.
+                            .when_some(own, |frame, own| frame.max_w(own + px(4.)))
                             .rounded_lg()
                             .overflow_hidden()
                             .border_2()
@@ -2479,11 +2539,11 @@ impl Editor {
                     });
                 }
             }
-            BlockAct::Width(share) => {
+            BlockAct::Width(chosen) => {
                 let id = self.block().id;
                 self.document.change_block(id, |block| {
                     if let BlockKind::Image { width, .. } = &mut block.kind {
-                        *width = Some(share);
+                        *width = chosen;
                     }
                 });
             }
@@ -2610,6 +2670,17 @@ impl Editor {
         if !focused || selection.is_caret() || self.selecting || block.kind.is_verbatim() {
             return None;
         }
+        // What was found is selected only to be seen.
+        let is_hit = |finding: &Finding| {
+            let hit = finding.hits.get(finding.at);
+            let (start, end) = (selection.start(), selection.end());
+            hit.is_some_and(|(at, range)| {
+                start == Pos::new(*at, range.start) && end == Pos::new(*at, range.end)
+            })
+        };
+        if self.finding.as_ref().is_some_and(is_hit) {
+            return None;
+        }
         type Flag = fn(&mut Style) -> &mut bool;
         let flags: [(&str, Flag); 6] = [
             ("bold", |style| &mut style.bold),
@@ -2620,11 +2691,19 @@ impl Editor {
             ("function", |style| &mut style.math),
         ];
         let styles = flags.map(|(symbol, flag)| style_bar::Button {
-            symbol,
+            sign: Sign::Symbol(symbol),
             on: self.document.has_style(flag),
         });
-        let others = ["link", "paintpalette", "highlighter"];
-        let others = others.map(|symbol| style_bar::Button { symbol, on: false });
+        // Without a colour of its own, the text gets what a pen and a marker mostly have.
+        let paint = |background, usual| {
+            theme::dot(self.document.color(background).flatten().unwrap_or(usual))
+        };
+        let others = [
+            Sign::Symbol("link"),
+            Sign::Text(paint(false, Color::Red)),
+            Sign::Background(paint(true, Color::Yellow)),
+        ];
+        let others = others.map(|sign| style_bar::Button { sign, on: false });
         let buttons: Vec<_> = styles.into_iter().chain(others).collect();
         let contents = style_bar::Contents::Buttons(buttons);
         let width = style_bar::WIDTH;
@@ -2949,7 +3028,7 @@ fn color_choices(query: &str) -> Vec<Choice> {
         for background in [false, true] {
             let name = color.label();
             out.push(Choice {
-                icon: Icon::Symbol(if background { "highlighter" } else { "paintpalette" }),
+                icon: Icon::Chosen(color_symbol(background).to_owned(), Some(color)),
                 title: if background { format!("{name} Background") } else { name.to_owned() }.into(),
                 detail: SharedString::default(),
                 pick: Pick::Color(Some(color), background),
@@ -2969,17 +3048,22 @@ enum BlockAct {
     Up,
     Down,
     Bookmark,
-    /// How wide a picture is, as a share of the page.
-    Width(f32),
+    /// How wide a picture is, as a share of the page, or as wide as it is by itself.
+    Width(Option<f32>),
     Turn(BlockKind),
     Color(Option<Color>, bool),
+}
+
+/// A letter, or one on a patch of colour, as the bar over a selection has them.
+fn color_symbol(background: bool) -> &'static str {
+    if background { "a.square.fill" } else { "character" }
 }
 
 /// Text and background colours; the flag says which.
 fn color_menu() -> Menu<(Option<Color>, bool)> {
     Menu::new()
-        .submenu("Text Colour", "paintpalette", colors(None, |color| (color, false)))
-        .submenu("Background", "highlighter", colors(None, |color| (color, true)))
+        .submenu("Text Colour", color_symbol(false), colors(None, |color| (color, false)))
+        .submenu("Background", color_symbol(true), colors(None, |color| (color, true)))
 }
 
 fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
@@ -3003,11 +3087,13 @@ fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
         ..
     }) = block
     {
-        let sizes = Menu::new().each([25, 50, 75, 100], |menu, percent| {
+        let own = MenuEntry::item("Original Size").checked(width.is_none());
+        let sizes = Menu::new().entry(own, BlockAct::Width(None)).separator();
+        let sizes = sizes.each([25, 50, 75, 100], |menu, percent| {
             let share = percent as f32 / 100.;
-            let on = (width.unwrap_or(1.) - share).abs() < 0.01;
+            let on = width.is_some_and(|width| (width - share).abs() < 0.01);
             let entry = MenuEntry::item(format!("{percent}%")).checked(on);
-            menu.entry(entry, BlockAct::Width(share))
+            menu.entry(entry, BlockAct::Width(Some(share)))
         });
         menu = menu.submenu("Width", "arrow.left.and.right", sizes);
     }
@@ -3069,15 +3155,23 @@ fn find_in(text: &str, query: &str) -> Vec<Range<usize>> {
 }
 
 /// The look shared by everything that floats over a page.
+/// What comes up over the page, rounded and shaded as the system's menus are.
 pub fn panel() -> gpui::Div {
+    let shade = |y: f32, blur: f32, dark: f32| gpui::BoxShadow {
+        color: gpui::black().opacity(dark),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    };
     div()
         .occlude()
-        .p_1()
-        .rounded_lg()
-        .bg(theme::paper())
+        .p(px(5.))
+        .rounded(px(13.))
+        .bg(theme::raised())
         .border_1()
         .border_color(theme::separator())
-        .shadow_lg()
+        .shadow(vec![shade(8., 28., 0.2), shade(1., 3., 0.1)])
         .text_size(px(13.))
         .text_color(theme::label())
 }
@@ -3334,10 +3428,10 @@ impl Render for Editor {
             WordRight => |e, cx| e.go(Unit::Word, true, false, cx),
             SelectWordLeft => |e, cx| e.go(Unit::Word, false, true, cx),
             SelectWordRight => |e, cx| e.go(Unit::Word, true, true, cx),
-            LineStart => |e, cx| e.go(Unit::Block, false, false, cx),
-            LineEnd => |e, cx| e.go(Unit::Block, true, false, cx),
-            SelectLineStart => |e, cx| e.go(Unit::Block, false, true, cx),
-            SelectLineEnd => |e, cx| e.go(Unit::Block, true, true, cx),
+            LineStart => |e, cx| e.go_in_row(false, false, cx),
+            LineEnd => |e, cx| e.go_in_row(true, false, cx),
+            SelectLineStart => |e, cx| e.go_in_row(false, true, cx),
+            SelectLineEnd => |e, cx| e.go_in_row(true, true, cx),
             Up => |e, cx| e.vertical(false, false, cx),
             Down => |e, cx| e.vertical(true, false, cx),
             SelectUp => |e, cx| e.vertical(false, true, cx),
@@ -3349,7 +3443,7 @@ impl Render for Editor {
             Backspace => |e, cx| e.erase(Unit::Character, false, cx),
             Delete => |e, cx| e.erase(Unit::Character, true, cx),
             DeleteWord => |e, cx| e.erase(Unit::Word, false, cx),
-            DeleteToStart => |e, cx| e.erase(Unit::Block, false, cx),
+            DeleteToStart => |e, cx| e.erase_to_row_start(cx),
         );
         let page = actions_on!(page, cx,
             SoftEnter => |e, cx| { e.document.insert_plain("\n"); e.touched(cx) },

@@ -131,6 +131,11 @@ pub fn day(day: NaiveDate, month: NaiveDate, plus: Option<AnyElement>) -> Statef
         .drag_over::<DraggedRow>(|style, _, _, _| style.bg(theme::accent().opacity(0.1)))
 }
 
+/// Whether a click on a day is the second of two, which adds to it as in Apple's Calendar.
+pub fn adds(event: &gpui::ClickEvent) -> bool {
+    event.click_count() == 2
+}
+
 /// Seen while the pointer is over the day.
 pub fn plus(day: NaiveDate) -> Stateful<Div> {
     div()

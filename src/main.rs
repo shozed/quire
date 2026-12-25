@@ -1,6 +1,7 @@
 //! Quire: pages and databases in a folder of your own.
 
 mod agenda;
+mod ask;
 mod bounce;
 mod calendar;
 mod color_menu;

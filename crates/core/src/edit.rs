@@ -956,6 +956,31 @@ impl Document {
         self.settle();
     }
 
+    /// Whether there is no way on from the end of the caret's block but for Return, which stays in
+    /// it, or in its column.
+    pub fn is_shut_in(&self) -> bool {
+        let Pos { block, at } = self.selection.head;
+        let own = &self.blocks[block];
+        let in_column = std::iter::successors(parent(&self.blocks, block), |&up| parent(&self.blocks, up))
+            .any(|up| self.blocks[up].kind.is_layout());
+        at == own.text.len()
+            && self.neighbour(block, true).is_none()
+            && (own.kind.is_verbatim() || in_column)
+    }
+
+    /// Goes to an empty line below everything, making one if there is none.
+    pub fn start_below(&mut self) {
+        let last = self.blocks.len() - 1;
+        let block = &self.blocks[last];
+        if block.kind == BlockKind::Paragraph && block.text.is_empty() && block.indent == 0 {
+            return self.place(Pos::new(last, 0), false);
+        }
+        self.remember(Change::Other);
+        self.blocks.push(Block::default());
+        self.selection = Selection::caret(Pos::new(last + 1, 0));
+        self.settle();
+    }
+
     fn can_outdent(&self, index: usize) -> bool {
         parent(&self.blocks, index)
             .is_some_and(|parent| !matches!(self.blocks[parent].kind, BlockKind::Column { .. }))
@@ -1806,5 +1831,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn there_is_a_way_out_of_what_a_page_ends_with() {
+        let code = Block::new(BlockKind::Code { language: String::new() }, "let x");
+        let mut page = Document::new(vec![Block::default(), code]);
+        page.place(Pos::new(1, 0), false);
+        assert!(!page.is_shut_in());
+        page.place(Pos::new(1, 5), false);
+        assert!(page.is_shut_in());
+        page.start_below();
+        assert_eq!(page.blocks.len(), 3);
+        assert_eq!(page.selection.head, Pos::new(2, 0));
+        // An empty line that is there already is as good as another.
+        page.start_below();
+        assert_eq!(page.blocks.len(), 3);
+        assert!(!page.is_shut_in());
+    }
+
+    #[test]
+    fn what_is_started_below_columns_is_in_none_of_them() {
+        let mut page = Document::new(vec![Block::new(BlockKind::Paragraph, "a"), Block::new(BlockKind::Paragraph, "b")]);
+        page.move_beside(1..2, 0, true);
+        let last = page.blocks.len() - 1;
+        page.place(Pos::new(last, 1), false);
+        assert!(page.is_shut_in());
+        page.start_below();
+        let below = page.blocks.last().unwrap();
+        assert_eq!((below.indent, &below.kind), (0, &BlockKind::Paragraph));
     }
 }

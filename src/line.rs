@@ -167,9 +167,21 @@ impl Laid {
         self.lines.lines.iter().rev().find(|line| line.start <= at)
     }
 
-    /// The top left of the caret before the byte at `at`.
+    /// The top left of the caret before the byte at `at`. Where a row wraps, that is at the start of
+    /// the next one and not at the end of this.
     pub fn point_of(&self, at: usize) -> Point<Pixels> {
-        self.blank_point(self.lines.to_blank(at))
+        self.start_point(self.lines.to_blank(at))
+    }
+
+    fn start_point(&self, at: usize) -> Point<Pixels> {
+        let wrapped = self.line_of(at).and_then(|line| {
+            let mut starts = line.shaped.wrap_boundaries().iter().map(|boundary| {
+                line.shaped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index
+            });
+            let above = starts.position(|start| line.start + start == at)?;
+            Some(point(px(0.), line.top + self.line_height * (above + 1) as f32))
+        });
+        wrapped.map_or_else(|| self.blank_point(at), |inner| self.bounds.origin + inner)
     }
 
     fn blank_point(&self, at: usize) -> Point<Pixels> {
@@ -236,7 +248,7 @@ impl Laid {
             if (range.start >= end || range.end <= line.start) && !empty {
                 continue;
             }
-            let start = self.blank_point(range.start.max(line.start));
+            let start = self.start_point(range.start.max(line.start));
             let stop = self.blank_point(range.end.min(end));
             let mut top = start.y;
             while top <= stop.y {

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, CursorStyle, Entity, FocusHandle, Focusable, FontWeight, Pixels,
-    PromptLevel, Render, ScrollHandle, SharedString, Window, div, prelude::*, px,
+    Render, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use native_gpui::sidebar::{
     NativeSidebar, SidebarExpand, SidebarItem, SidebarMetrics, SidebarMove, SidebarOptions,
@@ -31,6 +31,7 @@ use quire_core::icon::Symbol;
 use quire_core::store::{Node, Overview, Typeface, Workspace};
 
 use crate::agenda::{Agenda, AgendaEvent};
+use crate::ask;
 use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
 use crate::emblem;
@@ -38,6 +39,7 @@ use crate::ink::{Icon, icon_of};
 use crate::keys::*;
 use crate::library::Library;
 use crate::menu::Menu;
+use crate::menus;
 use crate::nesting::{self, Nested, Row};
 use crate::page::{PageEvent, PageView};
 use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
@@ -455,6 +457,38 @@ impl Shell {
         }
     }
 
+    /// As `follow`. One without a title has just been made, or still wants one.
+    fn follow_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow(Place::Page(id.to_owned()), window, cx);
+        let library = self.library.as_ref().map(|library| library.read(cx));
+        let untitled = library.is_some_and(|library| {
+            library.workspace.node(id).is_some_and(|node| node.row.title.is_empty())
+        });
+        if untitled
+            && self.current().as_deref() == Some(id)
+            && let Some(page) = &self.page
+        {
+            page.update(cx, |page, cx| page.focus_title(window, cx));
+        }
+    }
+
+    /// What the menu bar shows about the page that is open.
+    fn tell_menus(&self, cx: &App) {
+        let tab = self.tabs.here();
+        let workspace = self.library.as_ref().map(|library| &library.read(cx).workspace);
+        let node = self.current().zip(workspace).and_then(|(id, workspace)| {
+            Some((workspace.node(&id)?, workspace.is_favorite(&id)))
+        });
+        menus::tell(menus::Here {
+            back: tab.at > 0,
+            onward: tab.at + 1 < tab.history.len(),
+            page: node.is_some(),
+            text: node.is_some_and(|(node, _)| node.database.is_none()),
+            favorite: node.is_some_and(|(_, favorite)| favorite),
+            look: node.map(|(node, _)| node.look.clone()).unwrap_or_default(),
+        });
+    }
+
     fn show(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.here().place == place {
             self.palette = None;
@@ -488,7 +522,7 @@ impl Shell {
             agenda.read(cx).scroll.set_offset(tab.scroll);
             let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| {
                 let AgendaEvent::Open(id) = event;
-                shell.follow(Place::Page(id.clone()), window, cx);
+                shell.follow_page(id, window, cx);
             });
             self.page_events = Some(events);
             self.agenda = Some(agenda);
@@ -503,7 +537,7 @@ impl Shell {
             page.read(cx).scroll.set_offset(tab.scroll);
             let events = cx.subscribe_in(&page, window, |shell, _, event, window, cx| {
                 let PageEvent::Open(id) = event;
-                shell.follow(Place::Page(id.clone()), window, cx);
+                shell.follow_page(id, window, cx);
             });
             self.page_events = Some(events);
             self.page = Some(page);
@@ -1443,8 +1477,14 @@ impl Shell {
                 &thrown.title
             };
             let today = Stamp::today().date;
-            let when = Stamp::parse(&thrown.when)
-                .map_or(thrown.when.clone(), |when| when.label(today));
+            let when = Stamp::parse(&thrown.when).map_or(thrown.when.clone(), |when| {
+                let day = Stamp::day(when.date).label(today);
+                let day = day.replace("Today", "today").replace("Yesterday", "yesterday");
+                match when.time {
+                    Some(time) => format!("{day} at {}", time.format("%H:%M")),
+                    None => day,
+                }
+            });
             div()
                 .flex()
                 .items_center()
@@ -1466,7 +1506,7 @@ impl Shell {
                             div()
                                 .text_size(px(11.))
                                 .text_color(theme::secondary())
-                                .child(format!("Thrown away: {when}")),
+                                .child(format!("Deleted {when}")),
                         ),
                 )
                 .child(
@@ -1483,8 +1523,8 @@ impl Shell {
                 )
                 .child(
                     native_button(("erase", index), "Delete…").on_click(cx.listener(
-                        move |shell, _, window, cx| {
-                            shell.erase(vec![gone.clone()], window, cx);
+                        move |shell, _, _, cx| {
+                            shell.erase(vec![gone.clone()], cx);
                         },
                     )),
                 )
@@ -1526,12 +1566,12 @@ impl Shell {
                             )
                             .when(!empty, |head| {
                                 head.child(native_button("empty", "Empty Bin…").on_click(
-                                    cx.listener(|shell, _, window, cx| {
+                                    cx.listener(|shell, _, _, cx| {
                                         let all = shell.library.as_ref().map(|library| {
                                             let trash = library.read(cx).workspace.trash();
                                             trash.iter().map(|thrown| thrown.id.clone()).collect()
                                         });
-                                        shell.erase(all.unwrap_or_default(), window, cx);
+                                        shell.erase(all.unwrap_or_default(), cx);
                                     }),
                                 ))
                             }),
@@ -1541,28 +1581,30 @@ impl Shell {
                         list.child(
                             div()
                                 .text_color(theme::secondary())
-                                .child("Pages you throw away wait here until you delete them."),
+                                .child("Pages you move to the Bin stay here until you delete them."),
                         )
                     }),
             )
             .into_any_element()
     }
 
-    fn erase(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let what = match ids.len() {
-            0 => return,
-            1 => "Delete this page for good?".to_owned(),
-            count => format!("Delete {count} pages for good?"),
+    fn erase(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let Some(library) = &self.library else {
+            return;
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &what,
-            Some("This cannot be undone."),
-            &["Delete", "Cancel"],
-            cx,
-        );
+        let trash = library.read(cx).workspace.trash();
+        let title = |id: &String| {
+            let thrown = trash.iter().find(|thrown| thrown.id == *id)?;
+            Some(thrown.title.clone()).filter(|title| !title.is_empty())
+        };
+        let what = match &ids[..] {
+            [] => return,
+            [id] => title(id).map_or("this page".to_owned(), |title| format!("“{title}”")),
+            ids => format!("the {} pages in the Bin", ids.len()),
+        };
+        let message = format!("Are you sure you want to permanently delete {what}?");
         cx.spawn(async move |shell, cx| {
-            if answer.await == Ok(0) {
+            if ask::destroys(message, "You can’t undo this action.", "Delete", cx).await {
                 shell
                     .update(cx, |shell, cx| {
                         for id in ids {
@@ -1735,6 +1777,7 @@ fn adjust_toolbar(window: &Window) {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tell_menus(cx);
         if window.focused(cx).is_none() {
             // Menu commands go to what has the focus, so something always must.
             window.focus(&self.focus, cx);

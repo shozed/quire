@@ -10,12 +10,13 @@ use native_gpui::{Layer, NativeHost};
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSEvent, NSGlassEffectView, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSBezierPath, NSColor, NSEvent, NSGlassEffectView, NSStringDrawing, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
-use objc2_foundation::{NSPoint, NSRect};
+use objc2_foundation::{NSPoint, NSRect, NSString};
 
 use crate::glass::{SHADE, cast_shadow, panel};
-use crate::ink::{Icon, Icons, contains, rect};
+use crate::ink::{Icon, Icons, contains, medium, rect};
 
 /// Tells it apart from the other native views of the window.
 const KEY: u64 = u64::from_be_bytes(*b"quirebar");
@@ -37,9 +38,21 @@ const HOVER: f64 = 28.;
 const ICON: f64 = 24.;
 const TEXT: f64 = 15.;
 
+/// Red, green and blue.
+type Paint = (u8, u8, u8);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sign {
+    Symbol(&'static str),
+    /// A letter with a line of this colour under it, for the colour of the text.
+    Text(Paint),
+    /// A letter on a patch of this colour, for the one behind it.
+    Background(Paint),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Button {
-    pub symbol: &'static str,
+    pub sign: Sign,
     /// Whether the selection has this style already.
     pub on: bool,
 }
@@ -161,6 +174,16 @@ fn slot(index: usize) -> NSRect {
     rect(left, 0., f64::from(BUTTON), f64::from(HEIGHT))
 }
 
+fn painted((red, green, blue): Paint) -> Retained<NSColor> {
+    let [red, green, blue] = [red, green, blue].map(|byte| f64::from(byte) / 255.);
+    NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.)
+}
+
+/// Whether black is easier to read on it than white, by how bright each part looks.
+fn is_bright((red, green, blue): Paint) -> bool {
+    0.299 * f32::from(red) + 0.587 * f32::from(green) + 0.114 * f32::from(blue) > 170.
+}
+
 impl Face {
     fn button_under(&self, event: &NSEvent) -> Option<usize> {
         let place = self.convertPoint_fromView(event.locationInWindow(), None);
@@ -194,6 +217,47 @@ impl Face {
         self.ivars().icons.draw(&Icon::Plain(symbol), into, TEXT, color);
     }
 
+    /// Draws the letter that shows a colour, higher by `up` than the middle of a button.
+    fn draw_letter(slot: NSRect, up: f64, points: f64, color: &NSColor) {
+        let letter = NSString::from_str("A");
+        let look = medium(points, color);
+        let size = unsafe { letter.sizeWithAttributes(Some(&look)) };
+        let x = slot.origin.x + (slot.size.width - size.width) / 2.;
+        let y = slot.origin.y + (slot.size.height - size.height) / 2. + up;
+        unsafe { letter.drawAtPoint_withAttributes(NSPoint::new(x, y), Some(&look)) };
+    }
+
+    fn draw_sign(&self, sign: Sign, slot: NSRect, color: &NSColor) {
+        /// The line under the letter, and how far its middle is below that of the button.
+        const LINE: (f64, f64, f64) = (14., 3., 8.);
+        const PATCH: f64 = 17.;
+        let middle = NSPoint::new(
+            slot.origin.x + slot.size.width / 2.,
+            slot.origin.y + slot.size.height / 2.,
+        );
+        let fill = |paint: Paint, (width, high): (f64, f64), down: f64, corner: f64| {
+            let area = rect(middle.x - width / 2., middle.y - down - high / 2., width, high);
+            painted(paint).setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, corner, corner).fill();
+        };
+        match sign {
+            Sign::Symbol(symbol) => self.draw_symbol(symbol, slot, color),
+            Sign::Text(paint) => {
+                fill(paint, (LINE.0, LINE.1), LINE.2, LINE.1 / 2.);
+                Self::draw_letter(slot, 2., 14., color);
+            }
+            Sign::Background(paint) => {
+                fill(paint, (PATCH, PATCH), 0., 4.5);
+                let letter = if is_bright(paint) {
+                    NSColor::blackColor().colorWithAlphaComponent(0.85)
+                } else {
+                    NSColor::whiteColor()
+                };
+                Self::draw_letter(slot, 0., 12.5, &letter);
+            }
+        }
+    }
+
     fn draw_buttons(&self, buttons: &[Button]) {
         let hovered = self.ivars().hovered.get();
         let label = NSColor::labelColor();
@@ -214,7 +278,7 @@ impl Face {
                 NSBezierPath::fillRect(rect(left, (size.height - LINE) / 2., 1., LINE));
             }
             let color = if button.on { &NSColor::controlAccentColor() } else { &label };
-            self.draw_symbol(button.symbol, slot(index), color);
+            self.draw_sign(button.sign, slot(index), color);
         }
     }
 }
@@ -280,6 +344,13 @@ mod tests {
         let selected = Bounds::new(point(px(left), px(top)), size(px(wide), px(high)));
         let page = Bounds::new(point(px(200.), px(0.)), size(px(700.), px(600.)));
         place(selected, 300., page).map(|at| (at.x.into(), at.y.into()))
+    }
+
+    #[test]
+    fn the_letter_can_be_read_on_any_patch() {
+        assert!(is_bright((255, 204, 0)));
+        assert!(!is_bright((0, 122, 255)));
+        assert!(!is_bright((40, 40, 40)));
     }
 
     #[test]

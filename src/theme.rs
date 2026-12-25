@@ -41,6 +41,12 @@ pub fn paper() -> Hsla {
     system_color(SystemColor::TextBackground)
 }
 
+/// What lies over a page, which in the dark is a little lighter than it.
+pub fn raised() -> Hsla {
+    let paper = paper();
+    if paper.l > 0.5 { paper } else { Hsla { l: paper.l + 0.045, ..paper } }
+}
+
 pub fn accent() -> Hsla {
     system_color(SystemColor::ControlAccent)
 }
@@ -171,6 +177,41 @@ pub fn symbol_inked(name: &str, size: Pixels, color: Color) -> gpui::AnyElement 
 
 pub fn symbol(name: &str, size: Pixels, color: SystemColor) -> gpui::AnyElement {
     symbol_weighted(name, size, FontWeight::NORMAL, color)
+}
+
+/// A box or a circle to tick. A ticked one is as the system's are, white on the accent; the symbol by
+/// itself would only have a paler shade of it around the tick.
+pub fn tick(shape: &str, size: Pixels, on: bool) -> gpui::AnyElement {
+    let kind = SymbolColor::Palette(vec![SystemColor::AlternateSelectedControlText, SystemColor::ControlAccent]);
+    if !on {
+        return symbol(shape, size, SystemColor::TertiaryLabel);
+    }
+    let drawn = sf_symbol_colored(&format!("checkmark.{shape}.fill"), size, FontWeight::NORMAL, &kind);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .children(drawn.map(|symbol| symbol.img()))
+        .into_any_element()
+}
+
+/// A ticked circle in one of the colours that people can change.
+pub fn tick_inked(size: Pixels, color: Color) -> gpui::AnyElement {
+    let white = SystemColor::AlternateSelectedControlText;
+    div()
+        .relative()
+        .child(symbol_inked("circle.fill", size, color))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(symbol_weighted("checkmark", size * 0.55, FontWeight::BOLD, white)),
+        )
+        .into_any_element()
 }
 
 /// A symbol that was chosen for an icon, in a square of `size`.

@@ -1,9 +1,17 @@
 //! The menu bar.
 
-use native_gpui::{MenuCommand as Command, MenuSection, TextCommand, add_menu, extend_menu, set_menu};
+use std::cell::RefCell;
+
+use gpui::Action;
+use native_gpui::{
+    MenuCommand as Command, MenuSection, TextCommand, add_menu, extend_menu, on_menu_enabled,
+    on_menu_state, on_menu_title, set_menu,
+};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
 use objc2_foundation::NSString;
+
+use quire_core::store::{Look, Typeface};
 
 use crate::keys::*;
 
@@ -11,7 +19,73 @@ use crate::keys::*;
 const SPELLINGS: [(&str, &str); 2] =
     [("Customize Toolbar…", "Customise Toolbar…"), ("Minimize", "Minimise")];
 
+/// What there is to do with what is open, for the rows that depend on it.
+#[derive(Default)]
+pub struct Here {
+    pub back: bool,
+    pub onward: bool,
+    pub page: bool,
+    /// Whether it has text, and is not a database.
+    pub text: bool,
+    pub favorite: bool,
+    pub look: Look,
+}
+
+thread_local! {
+    /// AppKit asks about the rows while GPUI is busy, so the answers have to be there already.
+    static HERE: RefCell<Here> = RefCell::default();
+}
+
+pub fn tell(here: Here) {
+    HERE.set(here);
+}
+
+fn is_ticked(action: &dyn Action, here: &Here) -> Option<bool> {
+    let action = action.as_any();
+    let font = |face| here.text && here.look.typeface == face;
+    if action.is::<ToggleSmallText>() {
+        Some(here.text && here.look.small_text)
+    } else if action.is::<ToggleFullWidth>() {
+        Some(here.text && here.look.full_width)
+    } else if action.is::<FontSystem>() {
+        Some(font(Typeface::System))
+    } else if action.is::<FontSerif>() {
+        Some(font(Typeface::Serif))
+    } else if action.is::<FontMono>() {
+        Some(font(Typeface::Mono))
+    } else {
+        None
+    }
+}
+
+fn is_enabled(action: &dyn Action, here: &Here) -> bool {
+    let action = action.as_any();
+    macro_rules! any {
+        ($($kind:ty),*) => { $(action.is::<$kind>())||* };
+    }
+    if action.is::<Back>() {
+        here.back
+    } else if action.is::<Forward>() {
+        here.onward
+    } else if any!(ToggleSmallText, ToggleFullWidth, FontSystem, FontSerif, FontMono) {
+        here.text
+    } else if any!(
+        ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
+        NewSubpage, RevealInFinder, ExportMarkdown, ExportHtml, FindInPage
+    ) {
+        here.page
+    } else {
+        true
+    }
+}
+
 pub fn install() {
+    on_menu_state(|action| HERE.with_borrow(|here| is_ticked(action, here)));
+    on_menu_enabled(|action| HERE.with_borrow(|here| is_enabled(action, here)));
+    on_menu_title(|action| {
+        let favorite = action.as_any().is::<ToggleFavorite>();
+        favorite.then(|| HERE.with_borrow(|here| star(here.favorite)).into())
+    });
     set_menu(
         "File",
         [
@@ -95,7 +169,7 @@ pub fn install() {
             Command::new("Back", Back).key("cmd-["),
             Command::new("Forward", Forward).key("cmd-]"),
             Command::separator(),
-            Command::new("Add to or Remove from Favourites", ToggleFavorite),
+            Command::new(star(false), ToggleFavorite),
             Command::new("Change Icon…", EditIcon),
             Command::submenu(
                 "Font",
@@ -132,6 +206,10 @@ pub fn install() {
         [Command::new("Settings…", OpenSettings).key("cmd-,"), Command::separator()],
     );
     respell();
+}
+
+fn star(favorite: bool) -> &'static str {
+    if favorite { "Remove from Favourites" } else { "Add to Favourites" }
 }
 
 fn respell() {

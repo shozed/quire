@@ -291,52 +291,27 @@ impl Agenda {
         Some(self.menu(id, button, build, cx).opens_on_click().into_any_element())
     }
 
+    fn title(&self) -> &'static str {
+        match self.overview {
+            Overview::Calendar => "Calendar",
+            Overview::Tasks => "Tasks",
+        }
+    }
+
     fn draw_head(&self, sources: &[Source], cx: &Context<Self>) -> AnyElement {
-        let button = |id: &'static str| {
-            div()
-                .id(id)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(5.))
-                .px(px(11.))
-                .py(px(4.))
-                .rounded_full()
-                .cursor(CursorStyle::PointingHand)
-        };
-        let choices: Vec<_> = sources
-            .iter()
-            .map(|source| {
-                let node = source.node;
-                (node.row.id.clone(), node.title().to_owned(), source.color, source.chosen)
-            })
-            .collect();
-        let choose = button("databases")
-            .bg(theme::label().opacity(0.06))
-            .hover(|style| style.bg(theme::label().opacity(0.1)))
-            .child(theme::symbol("square.stack.3d.up", px(12.), SystemColor::Label))
-            .child("Databases");
-        let choose = (!choices.is_empty()).then(|| {
-            let build = move |_: &App| {
-                choices.iter().fold(Menu::new(), |menu, (id, title, color, on)| {
-                    let entry =
-                        MenuEntry::item(title.clone()).dot(theme::dot(*color)).checked(*on);
-                    menu.entry(entry, Act::Choose(id.clone(), !on))
-                })
-            };
-            self.menu("databases-menu", choose, build, cx).opens_on_click()
-        });
-        let new = button("new-row")
+        let new = div()
+            .id("new-row")
+            .flex_none()
+            .px(px(11.))
+            .py(px(4.))
+            .rounded_full()
+            .cursor(CursorStyle::PointingHand)
             .bg(theme::accent())
             .hover(|style| style.opacity(0.88))
             .text_color(gpui::white())
             .font_weight(FontWeight::MEDIUM)
             .child("New");
         let day = (self.overview == Overview::Calendar).then(|| Stamp::today().date);
-        let title = match self.overview {
-            Overview::Calendar => "Calendar",
-            Overview::Tasks => "Tasks",
-        };
         div()
             .flex()
             .items_center()
@@ -347,18 +322,29 @@ impl Agenda {
                     .text_size(px(34.))
                     .line_height(px(42.))
                     .font_weight(FontWeight::BOLD)
-                    .child(title),
+                    .child(self.title()),
             )
-            .children(choose)
             .children(self.adds(new, "new-menu".into(), day, sources, cx))
             .into_any_element()
     }
 
-    /// The databases that are shown, each with its colour. A click leads to it, and a right click to
-    /// other colours.
+    /// The databases that are shown, each with its colour, and a button to add others. A click leads to
+    /// one, and a right click to other colours and to taking it out again.
     fn draw_legend(&self, sources: &[Source], cx: &Context<Self>) -> AnyElement {
         let workspace = &self.library.read(cx).workspace;
-        let root = workspace.root();
+        let (root, title) = (workspace.root(), self.title());
+        let chip = |id: SharedString| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .px(px(8.))
+                .py(px(2.))
+                .rounded_full()
+                .cursor(CursorStyle::PointingHand)
+                .text_size(px(12.))
+        };
         let chips = sources.iter().filter(|source| source.chosen).map(|source| {
             let id = source.node.row.id.clone();
             let (own, name) = (workspace.color(&id), format!("source-menu-{id}"));
@@ -376,20 +362,17 @@ impl Agenda {
                             "paintpalette",
                             colors(own, |color| Act::Color(id.clone(), color)),
                         )
+                        .separator()
+                        .item(
+                            format!("Remove from {title}"),
+                            "minus.circle",
+                            Act::Choose(id.clone(), false),
+                        )
                 }
             };
-            let chip = div()
-                .id(SharedString::from(format!("source-{id}")))
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .px(px(8.))
-                .py(px(2.))
-                .rounded_full()
+            let chip = chip(format!("source-{id}").into())
                 .bg(theme::wash(source.color))
                 .hover(|style| style.bg(theme::ink(source.color).opacity(0.28)))
-                .cursor(CursorStyle::PointingHand)
-                .text_size(px(12.))
                 .child(small_icon(source.node, root, px(13.)))
                 .child(source.node.title().to_owned())
                 .on_click(cx.listener(move |_, _, _, cx| {
@@ -397,7 +380,36 @@ impl Agenda {
                 }));
             self.menu(name, chip, menu, cx)
         });
-        div().flex().flex_wrap().gap(px(6.)).children(chips.collect::<Vec<_>>()).into_any_element()
+        let chips: Vec<_> = chips.collect();
+        let add = (!sources.is_empty()).then(|| {
+            let button = chip("add-source".into())
+                .bg(theme::label().opacity(0.06))
+                .hover(|style| style.bg(theme::label().opacity(0.1)))
+                .child(theme::symbol("plus", px(10.), SystemColor::Label))
+                .child("Add");
+            self.menu("add-source-menu", button, self.add_menu(sources), cx).opens_on_click()
+        });
+        div().flex().flex_wrap().gap(px(6.)).children(chips).children(add).into_any_element()
+    }
+
+    /// The databases that could be shown too.
+    fn add_menu(&self, sources: &[Source]) -> impl Fn(&App) -> Menu<Act> + 'static {
+        let others = sources.iter().filter(|source| !source.chosen).map(|source| {
+            let node = source.node;
+            (node.row.id.clone(), node.title().to_owned(), source.color)
+        });
+        let others: Vec<_> = others.collect();
+        let none = match self.overview {
+            Overview::Calendar => "No Other Databases with a Date",
+            Overview::Tasks => "No Other Databases with a Status or Checkbox",
+        };
+        move |_| {
+            let menu = Menu::new().when(others.is_empty(), |menu| menu.note(none));
+            menu.each(&others, |menu, (id, title, color)| {
+                let entry = MenuEntry::item(title.clone()).dot(theme::dot(*color));
+                menu.entry(entry, Act::Choose(id.clone(), true))
+            })
+        }
     }
 
     fn row_menu(id: &str, done: Option<bool>) -> impl Fn(&App) -> Menu<Act> + 'static {
@@ -442,9 +454,20 @@ impl Agenda {
             });
             let cards: Vec<_> = cards.collect();
             let plus = self.adds(month::plus(day), format!("add-{day}"), Some(day), sources, cx);
-            month::day(day, self.month, plus).children(cards).on_drop(cx.listener(
-                move |agenda, dragged: &DraggedRow, _, cx| agenda.drop_on_day(&dragged.id, day, cx),
-            ))
+            let into = sources
+                .iter()
+                .find(|source| source.chosen && editable(source.data).is_some())
+                .map(|source| Act::New(source.node.row.id.clone(), Some(day)));
+            month::day(day, self.month, plus)
+                .children(cards)
+                .on_click(cx.listener(move |agenda, event, _, cx| {
+                    if let Some(act) = into.as_ref().filter(|_| month::adds(event)) {
+                        agenda.act(act, cx);
+                    }
+                }))
+                .on_drop(cx.listener(move |agenda, dragged: &DraggedRow, _, cx| {
+                    agenda.drop_on_day(&dragged.id, day, cx);
+                }))
         });
         let step = cx.listener(|agenda, step: &month::Step, _, cx| {
             agenda.month = step.from(agenda.month);
@@ -558,7 +581,7 @@ impl Agenda {
                     .flex_none()
                     .p(px(3.))
                     .child(if done {
-                        theme::symbol_inked("checkmark.circle.fill", px(16.), source.color)
+                        theme::tick_inked(px(16.), source.color)
                     } else {
                         theme::symbol("circle", px(16.), SystemColor::TertiaryLabel)
                     })
@@ -628,7 +651,7 @@ impl Render for Agenda {
                 _ if sources.is_empty() => {
                     hint("Databases with a status or a checkbox can be seen here, all in one list.")
                 }
-                _ if !chosen => hint("Choose the databases to see here with the button above."),
+                _ if !chosen => hint("Add the databases to see here with the button above."),
                 Overview::Calendar => self.draw_calendar(&sources, cx),
                 Overview::Tasks => self.draw_tasks(&sources, cx),
             };

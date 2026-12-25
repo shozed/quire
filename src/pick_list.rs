@@ -650,7 +650,12 @@ impl PickList {
         let middle = origin.y + size.height / 2.;
         let icon = rect(origin.x + sizes.pad, middle - sizes.icon / 2., sizes.icon, sizes.icon);
         let points = if menu { sizes.text } else { sizes.text + 1. };
-        self.ivars().icons.draw(&row.icon, icon, points, &strong);
+        // A colour of its own could be lost on the accent colour.
+        let shown = match &row.icon {
+            Icon::Chosen(name, Some(_)) if menu && chosen => Icon::Chosen(name.clone(), None),
+            own => own.clone(),
+        };
+        self.ivars().icons.draw(&shown, icon, points, &strong);
 
         let left = icon.origin.x + sizes.icon + sizes.gap;
         let right = origin.x + size.width - sizes.pad;

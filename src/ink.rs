@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontWeight, NSFontWeightBold,
-    NSFontWeightRegular, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
+    NSFontWeightMedium, NSFontWeightRegular, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
     NSImageSymbolConfiguration, NSLineBreakMode, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSStringDrawing,
 };
@@ -59,6 +59,10 @@ pub type Look = Retained<NSDictionary<NSString, AnyObject>>;
 
 pub fn attributes(size: f64, color: &NSColor) -> Look {
     weighted(size, unsafe { NSFontWeightRegular }, color)
+}
+
+pub fn medium(size: f64, color: &NSColor) -> Look {
+    weighted(size, unsafe { NSFontWeightMedium }, color)
 }
 
 fn weighted(size: f64, weight: NSFontWeight, color: &NSColor) -> Look {
