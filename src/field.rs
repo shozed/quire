@@ -89,6 +89,10 @@ impl Field {
         self
     }
 
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
+        self.placeholder = text.into();
+    }
+
     pub fn single(mut self) -> Self {
         self.single = true;
         self

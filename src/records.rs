@@ -25,6 +25,7 @@ use crate::field::{Field, FieldEvent};
 use crate::library::Library;
 use crate::line::Look;
 use crate::menu::{Menu, colors, menu_on};
+use crate::month;
 use crate::page::{below, icon};
 use crate::theme;
 
@@ -122,11 +123,17 @@ enum Act {
 
 /// A row on its way to another group, day or place.
 #[derive(Clone)]
-struct DraggedRow {
-    id: String,
+pub struct DraggedRow {
+    pub id: String,
     /// The group it came from, which it leaves if it is one of several.
     from: Option<Value>,
     title: SharedString,
+}
+
+impl DraggedRow {
+    pub fn new(row: &Row, from: Option<Value>) -> Self {
+        Self { id: row.id.clone(), from, title: title_of(row).to_owned().into() }
+    }
 }
 
 impl Render for DraggedRow {
@@ -174,12 +181,8 @@ impl Focusable for Records {
     }
 }
 
-fn first_of(date: NaiveDate) -> NaiveDate {
-    date.with_day(1).unwrap_or(date)
-}
-
 /// A choice as a small coloured label.
-fn tag(name: &str, color: Option<Color>) -> Div {
+pub fn tag(name: &str, color: Option<Color>) -> Div {
     div()
         .flex_none()
         .max_w_full()
@@ -273,7 +276,7 @@ fn time_toggled(range: DateRange) -> DateRange {
 }
 
 /// Moves a range of days so that it starts on `day`, at the same time and for as long.
-fn moved_to(range: DateRange, day: NaiveDate) -> DateRange {
+pub fn moved_to(range: DateRange, day: NaiveDate) -> DateRange {
     let by = day - range.start.date;
     let shift = |stamp: Stamp| Stamp {
         date: stamp.date + by,
@@ -285,7 +288,7 @@ fn moved_to(range: DateRange, day: NaiveDate) -> DateRange {
     }
 }
 
-fn title_of(row: &Row) -> &str {
+pub fn title_of(row: &Row) -> &str {
     if row.title.is_empty() {
         UNTITLED
     } else {
@@ -329,7 +332,7 @@ impl Records {
             editing: None,
             focus: cx.focus_handle(),
             limit: FIRST,
-            month: first_of(Stamp::today().date),
+            month: month::first_of(Stamp::today().date),
             resize: None,
             width: None,
             folded: HashSet::new(),
@@ -473,7 +476,7 @@ impl Records {
             PropertyKind::Date => {
                 let shown = value.date().map_or(Stamp::today(), |date| date.start).date;
                 let text = as_typed(&kind, &value);
-                let task = Task::Date(first_of(shown));
+                let task = Task::Date(month::first_of(shown));
                 self.start(spot, task, &text, "2026-01-31, or “tomorrow”", window, cx);
             }
             PropertyKind::Relation { .. } => {
@@ -625,7 +628,7 @@ impl Records {
                 if matches!(task, Task::Date(_))
                     && let Some(range) = date(field.read(cx).text())
                 {
-                    editing.task = Task::Date(first_of(range.start.date));
+                    editing.task = Task::Date(month::first_of(range.start.date));
                 }
                 cx.notify();
             }
@@ -2136,7 +2139,7 @@ impl Records {
                 formula::show(&value, Stamp::today().date)
             )),
             Err(error) => line
-                .text_color(theme::ink(Color::Red))
+                .text_color(theme::alarm())
                 .child(error.to_string()),
         }
     }
@@ -2627,14 +2630,6 @@ impl Records {
             }))
     }
 
-    fn dragged(row: &Row, from: Option<Value>) -> DraggedRow {
-        DraggedRow {
-            id: row.id.clone(),
-            from,
-            title: title_of(row).to_owned().into(),
-        }
-    }
-
     fn draw_table(
         &self,
         data: &Database,
@@ -2778,7 +2773,7 @@ impl Records {
                 .border_color(line)
                 .hover(|style| style.bg(theme::label().opacity(0.025)))
                 .children(cells)
-                .on_drag(Self::dragged(row, from.clone()), |dragged, _, _, cx| {
+                .on_drag(DraggedRow::new(row, from.clone()), |dragged, _, _, cx| {
                     cx.new(|_| dragged.clone())
                 })
                 .when(!sorted && group.is_none(), |line| {
@@ -3023,7 +3018,7 @@ impl Records {
                     }),
             )
             .on_drag(
-                Self::dragged(row, group.map(|(_, value)| value.clone())),
+                DraggedRow::new(row, group.map(|(_, value)| value.clone())),
                 |dragged, _, _, cx| cx.new(|_| dragged.clone()),
             )
             .on_click(cx.listener(move |records, _, _, cx| {
@@ -3364,48 +3359,6 @@ impl Records {
             .into_any_element()
     }
 
-    fn month_bar(&self, title: String, cx: &Context<Self>) -> Div {
-        let step = |id: &'static str, symbol: &'static str, by: i32| {
-            div()
-                .id(id)
-                .p(px(5.))
-                .rounded_md()
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
-                .child(theme::symbol(symbol, px(12.), SystemColor::SecondaryLabel))
-                .on_click(cx.listener(move |records, _, _, cx| {
-                    let months = Months::new(by.unsigned_abs());
-                    let to = if by > 0 {
-                        records.month.checked_add_months(months)
-                    } else {
-                        records.month.checked_sub_months(months)
-                    };
-                    records.month = to.unwrap_or(records.month);
-                    cx.notify();
-                }))
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .py_1()
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(step("earlier", "chevron.left", -1))
-            .child(
-                Self::button("today", "Today").on_click(cx.listener(|records, _, _, cx| {
-                    records.month = first_of(Stamp::today().date);
-                    cx.notify();
-                })),
-            )
-            .child(step("later", "chevron.right", 1))
-    }
-
     fn draw_calendar(
         &self,
         data: &Database,
@@ -3417,147 +3370,54 @@ impl Records {
             return self.hint("Add a date property to see rows on a calendar.");
         };
         let workspace = self.workspace(cx);
-        let today = Stamp::today().date;
         let dated: Vec<(&Row, DateRange)> = rows
             .iter()
             .filter_map(|row| Some((*row, value_of(workspace, data, row, property).date()?)))
             .collect();
-        let line = theme::separator();
         let editable = property.kind == PropertyKind::Date;
-        let weeks = month_grid(self.month.year(), self.month.month());
-        let weeks = weeks.into_iter().map(|week| {
-            div()
-                .flex()
-                .border_b_1()
-                .border_color(line)
-                .children(week.into_iter().map(|day| {
-                    let mut here: Vec<&(&Row, DateRange)> =
-                        dated.iter().filter(|(_, range)| range.covers(day)).collect();
-                    here.sort_by_key(|(_, range)| *range);
-                    let id = property.id.clone();
-                    let new = property.id.clone();
-                    let group = SharedString::from(format!("day-{day}"));
-                    let items = here.into_iter().map(|(row, range)| {
-                        let (open, menu) = (row.id.clone(), row.id.clone());
-                        let time = range.start.time.filter(|_| range.start.date == day);
-                        let card = div()
-                            .id(SharedString::from(format!("entry-{day}-{}", row.id)))
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(5.))
-                            .bg(theme::accent().opacity(0.16))
-                            .hover(|style| style.bg(theme::accent().opacity(0.26)))
-                            .cursor(CursorStyle::PointingHand)
-                            .text_size(px(12.))
-                            .truncate()
-                            .child(match time {
-                                Some(time) => {
-                                    format!("{} {}", time.format("%H:%M"), title_of(row))
-                                }
-                                None => title_of(row).to_owned(),
-                            })
-                            .on_drag(Self::dragged(row, None), |dragged, _, _, cx| {
-                                cx.new(|_| dragged.clone())
-                            })
-                            .on_click(cx.listener(move |records, _, _, cx| {
-                                cx.stop_propagation();
-                                records.commit(cx);
-                                cx.emit(RecordsEvent::Open(open.clone()));
-                            }));
-                        self.menu(
-                            format!("entry-menu-{day}-{}", row.id),
-                            card,
-                            move |records, cx| records.row_menu(&menu, cx),
-                            cx,
-                        )
-                    });
-                    let items: Vec<_> = items.collect();
-                    div()
-                        .id(SharedString::from(format!("cell-{day}")))
-                        .group(group.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .min_h(px(98.))
-                        .p(px(4.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .border_r_1()
-                        .border_color(line)
-                        .when(day.month() != self.month.month(), |cell| {
-                            cell.text_color(theme::tertiary())
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("plus-{day}")))
-                                        .invisible()
-                                        .when(editable, |plus| {
-                                            plus.group_hover(group, |style| style.visible())
-                                        })
-                                        .cursor(CursorStyle::PointingHand)
-                                        .child(theme::symbol(
-                                            "plus",
-                                            px(11.),
-                                            SystemColor::SecondaryLabel,
-                                        ))
-                                        .on_click(cx.listener(move |records, _, window, cx| {
-                                            let value =
-                                                Value::Date(DateRange::on(Stamp::day(day)));
-                                            let with = vec![(new.clone(), value)];
-                                            records.add_row(with, true, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .min_w(px(20.))
-                                        .px(px(5.))
-                                        .rounded_full()
-                                        .text_size(px(12.))
-                                        .when(day == today, |number| {
-                                            number
-                                                .bg(theme::ink(Color::Red))
-                                                .text_color(gpui::white())
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                        })
-                                        .child(day.day().to_string()),
-                                ),
-                        )
-                        .children(items)
-                        .drag_over::<DraggedRow>(|style, _, _, _| {
-                            style.bg(theme::accent().opacity(0.1))
-                        })
-                        .on_drop(cx.listener(move |records, dragged: &DraggedRow, _, cx| {
-                            records.drop_on_day(dragged, &id, day, cx);
-                        }))
+        let grid = month::grid(self.month, |day| {
+            let mut here: Vec<&(&Row, DateRange)> =
+                dated.iter().filter(|(_, range)| range.covers(day)).collect();
+            here.sort_by_key(|(_, range)| *range);
+            let id = property.id.clone();
+            let new = property.id.clone();
+            let items = here.into_iter().map(|(row, range)| {
+                let (open, menu) = (row.id.clone(), row.id.clone());
+                let card = month::entry(day, row, *range, theme::accent())
+                    .on_click(cx.listener(move |records, _, _, cx| {
+                        cx.stop_propagation();
+                        records.commit(cx);
+                        cx.emit(RecordsEvent::Open(open.clone()));
+                    }));
+                self.menu(
+                    format!("entry-menu-{day}-{}", row.id),
+                    card,
+                    move |records, cx| records.row_menu(&menu, cx),
+                    cx,
+                )
+            });
+            let items: Vec<_> = items.collect();
+            let plus = editable.then(|| {
+                month::plus(day).on_click(cx.listener(move |records, _, window, cx| {
+                    let value = Value::Date(DateRange::on(Stamp::day(day)));
+                    records.add_row(vec![(new.clone(), value)], true, window, cx);
+                }))
+            });
+            month::day(day, self.month, plus.map(IntoElement::into_any_element))
+                .children(items)
+                .on_drop(cx.listener(move |records, dragged: &DraggedRow, _, cx| {
+                    records.drop_on_day(dragged, &id, day, cx);
                 }))
         });
-        let weeks: Vec<_> = weeks.collect();
-        div()
-            .child(self.month_bar(self.month.format("%B %Y").to_string(), cx))
-            .child(
-                div()
-                    .border_t_1()
-                    .border_l_1()
-                    .border_color(line)
-                    .child(
-                        div()
-                            .flex()
-                            .border_b_1()
-                            .border_r_1()
-                            .border_color(line)
-                            .text_size(px(11.))
-                            .text_color(theme::secondary())
-                            .children(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(
-                                |day| div().flex_1().py_1().flex().justify_center().child(day),
-                            )),
-                    )
-                    .children(weeks),
-            )
-            .into_any_element()
+        div().child(self.month_bar(self.month.format("%B %Y").to_string(), cx)).child(grid).into_any_element()
+    }
+
+    fn month_bar(&self, title: String, cx: &Context<Self>) -> Div {
+        let step = cx.listener(|records, step: &month::Step, _, cx| {
+            records.month = step.from(records.month);
+            cx.notify();
+        });
+        month::bar(title, step)
     }
 
     fn draw_timeline(
@@ -3592,7 +3452,7 @@ impl Records {
                 .justify_center()
                 .text_size(px(11.))
                 .text_color(if *day == today {
-                    theme::ink(Color::Red)
+                    theme::alarm()
                 } else {
                     theme::secondary()
                 })
@@ -3624,7 +3484,7 @@ impl Records {
                     .border_r_1()
                     .border_color(line.opacity(0.4))
                     .when(weekend, |cell| cell.bg(theme::label().opacity(0.025)))
-                    .when(day == today, |cell| cell.bg(theme::ink(Color::Red).opacity(0.1)))
+                    .when(day == today, |cell| cell.bg(theme::alarm().opacity(0.1)))
                     .drag_over::<DraggedRow>(|style, _, _, _| {
                         style.bg(theme::accent().opacity(0.25))
                     })
@@ -3655,7 +3515,7 @@ impl Records {
                         .text_color(gpui::white())
                         .whitespace_nowrap()
                         .when(fits, |bar| bar.child(title_of(row).to_owned()))
-                        .on_drag(Self::dragged(row, None), |dragged, _, _, cx| {
+                        .on_drag(DraggedRow::new(row, None), |dragged, _, _, cx| {
                             cx.new(|_| dragged.clone())
                         })
                         .on_click(cx.listener(move |records, _, _, cx| {

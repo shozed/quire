@@ -1,6 +1,9 @@
 //! Emoji where the sidebar has its icons. It takes only the names of system symbols for those, and
 //! asks AppKit for them, so AppKit is taught names for emoji as well. In the title an emoji would
 //! hop, as AppKit draws it a little higher in the row that is selected.
+//!
+//! It takes only the colours of the system for symbols too, so what it answers to AppKit about those is
+//! changed to what people have chosen.
 
 use std::sync::OnceLock;
 
@@ -8,8 +11,13 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{ClassType, sel};
-use objc2_app_kit::{NSFont, NSFontAttributeName, NSImage, NSStringDrawing};
+use objc2_app_kit::{
+    NSFont, NSFontAttributeName, NSImage, NSOutlineView, NSStringDrawing, NSTintConfiguration,
+};
 use objc2_foundation::{NSDictionary, NSRect, NSString};
+use quire_core::Color;
+
+use crate::{prefs, theme};
 
 /// What the names of emoji start with. No symbol has a colon in its name.
 const EMOJI: &str = "emoji:";
@@ -57,6 +65,52 @@ unsafe extern "C-unwind" fn find_any(
         return Retained::autorelease_ptr(draw(emoji));
     }
     unsafe { SYMBOL.wait()(class, selector, name, description) }
+}
+
+type Tint = unsafe extern "C-unwind" fn(
+    &AnyObject,
+    Sel,
+    &NSOutlineView,
+    &AnyObject,
+) -> *mut NSTintConfiguration;
+
+/// How NativeGPUI itself answers what colour a row has.
+static TINT: OnceLock<Tint> = OnceLock::new();
+
+/// To be called when there is a sidebar whose rows can be dragged.
+pub fn install_tints() {
+    TINT.get_or_init(|| {
+        let class = AnyClass::get(c"NGSidebarReorderSource").expect("the sidebar has been made");
+        let tint = sel!(outlineView:tintConfigurationForItem:);
+        let method = class.instance_method(tint).expect("it is asked about colours");
+        // SAFETY: Both are of the type that AppKit declares for this method. It is only called on
+        // the main thread, so not before this is done.
+        unsafe {
+            std::mem::transmute::<Imp, Tint>(
+                method.set_implementation(std::mem::transmute::<Tint, Imp>(tint_of)),
+            )
+        }
+    });
+}
+
+unsafe extern "C-unwind" fn tint_of(
+    this: &AnyObject,
+    selector: Sel,
+    outline: &NSOutlineView,
+    item: &AnyObject,
+) -> *mut NSTintConfiguration {
+    let theirs = unsafe { TINT.wait()(this, selector, outline, item) };
+    // SAFETY: It is none or a configuration that lives as long as AppKit's pool.
+    let base = unsafe { theirs.as_ref() }.and_then(|tint| tint.baseTintColor());
+    let own = base.and_then(|base| {
+        let mut changed = Color::ALL.into_iter().filter(|color| prefs::color(*color).is_some());
+        changed.find(|color| theme::system(*color).ns_color() == base)
+    });
+    let Some(own) = own else {
+        return theirs;
+    };
+    let own = NSTintConfiguration::tintConfigurationWithFixedColor(&theme::ns_color(own));
+    Retained::autorelease_ptr(own)
 }
 
 fn draw(emoji: &str) -> Retained<NSImage> {

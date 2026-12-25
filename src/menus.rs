@@ -122,8 +122,14 @@ pub fn install() {
             Command::new("Show Next Tab", NextTab).key("ctrl-tab"),
             Command::new("Show Previous Tab", PreviousTab).key("ctrl-shift-tab"),
             Command::separator(),
+            Command::new("Show Calendar", ShowCalendar),
+            Command::new("Show Tasks", ShowTasks),
             Command::new("Show Bin", ShowTrash),
         ],
+    );
+    extend_menu(
+        MenuSection::App,
+        [Command::new("Settings…", OpenSettings).key("cmd-,"), Command::separator()],
     );
     respell();
 }

@@ -15,7 +15,7 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 use native_gpui::tokens::SystemColor;
-use native_gpui::MenuEntry;
+use native_gpui::{MenuEntry, focus_gpui, native_text_field};
 use quire_core::block::{Table, ordinal, parent, subtree, visible};
 use quire_core::date::Stamp;
 use quire_core::edit::{Document, Pos, Unit};
@@ -23,14 +23,18 @@ use quire_core::marks::Mark;
 use quire_core::store::Typeface;
 use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, markdown};
 
+use crate::color_menu;
 use crate::field::{Field, FieldEvent, from_utf16, to_utf16};
 use crate::ink::{Icon, icon_of};
 use crate::keys::*;
 use crate::library::Library;
 use crate::line::{Face, Laid, Look, Math, text_line};
 use crate::menu::{Menu, colors, menu_on, plain_menu_on};
+use crate::page::small_icon;
 use crate::pick_list::{Dress, List, ListEvent, Row, pick_list};
+use crate::prefs;
 use crate::records::{Records, RecordsEvent};
+use crate::style_bar;
 use crate::tex::{self, Problem, Shown, Tones};
 use crate::theme;
 
@@ -135,8 +139,12 @@ struct Cell {
 struct LinkBar {
     range: Range<usize>,
     block: BlockId,
-    field: Entity<Field>,
-    _events: gpui::Subscription,
+    typed: String,
+    /// Has the keys as far as GPUI knows, so that none of them are for the page.
+    focus: FocusHandle,
+    /// Where the selection starts once its field, which is one of AppKit, is given them. It goes on to
+    /// the end of the text.
+    asks: std::cell::Cell<Option<usize>>,
 }
 
 pub struct Editor {
@@ -665,7 +673,7 @@ impl Editor {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.popup.take().is_none() && self.link.take().is_none() {
+        if self.popup.take().is_none() {
             // Takes the whole block, as a first step to moving or deleting it.
             let block = self.document.selection.head.block;
             self.document.select_block(block);
@@ -1066,44 +1074,35 @@ impl Editor {
             }
             _ => return,
         };
-        let look = Look::new(px(13.));
-        let field = cx.new(|cx| {
-            Field::new(&address, look, window, cx)
-                .single()
-                .placeholder("Paste or type a link")
-        });
-        field.update(cx, |field, cx| field.select_all(cx));
-        let events = cx.subscribe_in(&field, window, |editor, _, event, window, cx| {
-            match event {
-                FieldEvent::Submitted => editor.finish_link(window, cx),
-                FieldEvent::Cancelled => {
-                    editor.link = None;
-                    window.focus(&editor.focus, cx);
-                }
-                _ => return,
-            }
-            cx.notify();
-        });
-        window.focus(&field.focus_handle(cx), cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         self.link = Some(LinkBar {
             range,
             block: self.document.blocks()[end.block].id,
-            field,
-            _events: events,
+            typed: address,
+            focus,
+            asks: Some(0).into(),
         });
         cx.notify();
     }
 
-    fn finish_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bar) = self.link.take() else {
+    /// Gives the keys back to the page.
+    fn leave_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<LinkBar> {
+        let bar = self.link.take()?;
+        focus_gpui(window);
+        window.focus(&self.focus, cx);
+        cx.notify();
+        Some(bar)
+    }
+
+    fn finish_link(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.leave_link(window, cx) else {
             return;
         };
-        window.focus(&self.focus, cx);
         let Some(block) = self.document.index_of(bar.block) else {
             return;
         };
-        let address = bar.field.read(cx).text().trim().to_owned();
-        let address = match address {
+        let address = match address.trim().to_owned() {
             address if address.is_empty() || address.contains(':') => address,
             address => format!("https://{address}"),
         };
@@ -1712,24 +1711,42 @@ impl Editor {
         }
     }
 
+    /// What is selected of a block's text.
+    fn selected_in(&self, index: usize) -> Option<Range<usize>> {
+        let selection = self.document.selection;
+        let (from, to) = (selection.start(), selection.end());
+        if selection.is_caret() || !(from.block..=to.block).contains(&index) {
+            return None;
+        }
+        let start = if from.block == index { from.at } else { 0 };
+        let end = if to.block == index {
+            to.at
+        } else {
+            // One more, to show that the break after it is selected too.
+            self.document.blocks()[index].text.len() + 1
+        };
+        Some(start..end)
+    }
+
+    /// Around all that is selected, as it was last painted.
+    fn selected_bounds(&self) -> Option<Bounds<Pixels>> {
+        let selection = self.document.selection;
+        let (laid, rows) = (self.laid.borrow(), self.rows.borrow());
+        (selection.start().block..=selection.end().block)
+            .flat_map(|index| {
+                let id = self.document.blocks()[index].id;
+                match (laid.get(&id), self.selected_in(index)) {
+                    (Some(laid), Some(range)) => laid.boxes(range),
+                    _ => rows.get(&id).copied().into_iter().collect(),
+                }
+            })
+            .reduce(|all, next| all.union(&next))
+    }
+
     fn text(&self, index: usize, focused: bool, cx: &mut App) -> AnyElement {
         let block = &self.document.blocks()[index];
         let selection = self.document.selection;
-        let covered = (selection.start().block..=selection.end().block).contains(&index);
-        let selected = (covered && !selection.is_caret()).then(|| {
-            let start = if selection.start().block == index {
-                selection.start().at
-            } else {
-                0
-            };
-            let end = if selection.end().block == index {
-                selection.end().at
-            } else {
-                // One more, to show that the break after it is selected too.
-                block.text.len() + 1
-            };
-            start..end
-        });
+        let selected = self.selected_in(index);
         let has_caret = focused
             && self.caret_on
             && selection.is_caret()
@@ -2081,7 +2098,7 @@ impl Editor {
                 let library = self.library.read(cx);
                 let node = library.workspace.node(page);
                 let title = node.map_or("This page is gone", |node| node.title()).to_owned();
-                let icon = node.and_then(|node| node.look.icon.clone());
+                let icon = node.map(|node| small_icon(node, library.workspace.root(), px(16.)));
                 let database = node.is_some_and(|node| node.is_database());
                 let link = format!("page:{page}");
                 let line = div()
@@ -2099,12 +2116,8 @@ impl Editor {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::label())
                     .child(match icon {
-                        Some(icon) => div().child(icon).into_any_element(),
-                        None => theme::symbol(
-                            if database { "tablecells" } else { "doc.text" },
-                            px(15.),
-                            SystemColor::SecondaryLabel,
-                        ),
+                        Some(icon) => icon,
+                        None => theme::symbol("doc.text", px(15.), SystemColor::SecondaryLabel),
                     })
                     .child(div().truncate().child(title))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2593,23 +2606,10 @@ impl Editor {
     /// The bar over a selection, for styling it with the mouse.
     fn draw_bar(&self, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let selection = self.document.selection;
-        let laid = self.laid.borrow();
-        if let Some(bar) = &self.link {
-            let line = laid.get(&bar.block)?;
-            let place = line.point_of(bar.range.start) + point(px(0.), line.line_height + px(4.));
-            let content = panel()
-                .w(px(320.))
-                .px_3()
-                .py_2()
-                .child(bar.field.clone())
-                .into_any_element();
-            return Some(floating(place, content));
-        }
         let block = &self.document.blocks()[selection.start().block];
         if !focused || selection.is_caret() || self.selecting || block.kind.is_verbatim() {
             return None;
         }
-        let place = laid.get(&block.id)?.point_of(selection.start().at) - point(px(0.), px(42.));
         type Flag = fn(&mut Style) -> &mut bool;
         let flags: [(&str, Flag); 6] = [
             ("bold", |style| &mut style.bold),
@@ -2619,65 +2619,145 @@ impl Editor {
             ("chevron.left.forwardslash.chevron.right", |style| &mut style.code),
             ("function", |style| &mut style.math),
         ];
-        let button = |name: &str, on: bool| {
-            let color = if on {
-                SystemColor::ControlAccent
-            } else {
-                SystemColor::Label
-            };
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(28.))
-                .h(px(26.))
-                .rounded_md()
-                .hover(|style| style.bg(theme::hover()))
-                .child(theme::symbol(name, px(13.), color))
-        };
-        let bar = panel()
+        let styles = flags.map(|(symbol, flag)| style_bar::Button {
+            symbol,
+            on: self.document.has_style(flag),
+        });
+        let others = ["link", "paintpalette", "highlighter"];
+        let others = others.map(|symbol| style_bar::Button { symbol, on: false });
+        let buttons: Vec<_> = styles.into_iter().chain(others).collect();
+        let contents = style_bar::Contents::Buttons(buttons);
+        let width = style_bar::WIDTH;
+        let place = style_bar::place(self.selected_bounds()?, width, self.scroll.bounds())?;
+
+        // These take the clicks, and are drawn by the bar over them.
+        let button = || div().h_full().w(px(style_bar::BUTTON));
+        let bar = div()
+            .occlude()
+            .relative()
             .flex()
-            .items_center()
-            .children(flags.into_iter().enumerate().map(|(index, (name, flag))| {
-                button(name, self.document.has_style(flag))
-                    .id(("style", index))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |editor, _, _, cx| {
-                            cx.stop_propagation();
-                            editor.style(flag, cx);
-                        }),
-                    )
-            }))
-            .child(
-                button("link", false).id("link").on_mouse_down(
+            .w(px(width))
+            .h(px(style_bar::HEIGHT))
+            .px(px(style_bar::EDGE))
+            .child(div().absolute().inset_0().child(style_bar::style_bar(contents)))
+            .children(flags.into_iter().enumerate().map(|(index, (_, flag))| {
+                button().id(("style", index)).on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|editor, _, window, cx| {
+                    cx.listener(move |editor, _, _, cx| {
                         cx.stop_propagation();
-                        editor.open_link(window, cx);
-                    }),
-                ),
-            )
-            .child(
-                menu_on(
-                    "colors",
-                    button("paintpalette", false),
-                    |_| color_menu(),
-                    cx.listener(|editor, &(color, background): &(Option<Color>, bool), _, cx| {
-                        editor.document.restyle(|style| {
-                            if background {
-                                style.background = color;
-                            } else {
-                                style.color = color;
-                            }
-                        });
-                        editor.touched(cx);
+                        editor.style(flag, cx);
                     }),
                 )
-                .opens_on_click(),
-            )
+            }))
+            .child(button().id("link").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|editor, _, window, cx| {
+                    cx.stop_propagation();
+                    editor.open_link(window, cx);
+                }),
+            ))
+            .children([false, true].map(|background| {
+                let index = 7 + usize::from(background);
+                let left = place.x + px(style_bar::EDGE + index as f32 * style_bar::BUTTON);
+                let area = size(px(style_bar::BUTTON), px(style_bar::HEIGHT));
+                let area = Bounds::new(point(left, place.y), area);
+                button().id(("color", index)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, _, window, cx| {
+                        cx.stop_propagation();
+                        editor.pick_color(background, area, window, cx);
+                    }),
+                )
+            }))
             .into_any_element();
         Some(floating(place, bar))
+    }
+
+    /// Opens the menu for the colour of the text, or for the one behind it.
+    fn pick_color(
+        &self,
+        background: bool,
+        button: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.document.color(background);
+        cx.spawn_in(window, async move |editor, cx| {
+            let Some(color) = color_menu::ask(current, button) else {
+                return;
+            };
+            let _ = editor.update(cx, |editor, cx| {
+                editor.document.restyle(|style| {
+                    *if background { &mut style.background } else { &mut style.color } = color;
+                });
+                editor.touched(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Where the address of a link is typed, in place of the bar.
+    fn draw_link(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let bar = self.link.as_ref()?;
+        let boxes = self.laid.borrow().get(&bar.block)?.boxes(bar.range.clone());
+        let linked = boxes.into_iter().reduce(|all, next| all.union(&next))?;
+        let Some(place) = style_bar::place(linked, style_bar::WIDTH, self.scroll.bounds()) else {
+            // The field is gone while its text is scrolled away.
+            bar.asks.set(Some(usize::MAX));
+            return None;
+        };
+        let mut field = native_text_field("link-field", &bar.typed)
+            .placeholder("Paste or type a link")
+            .borderless()
+            .font_size(13.)
+            .stretch()
+            .on_change(cx.listener(|editor, typed: &String, _, cx| {
+                if let Some(bar) = &mut editor.link {
+                    bar.typed.clone_from(typed);
+                    cx.notify();
+                }
+            }))
+            .on_submit(cx.listener(|editor, typed: &String, window, cx| {
+                editor.finish_link(typed, window, cx);
+            }))
+            .on_cancel(cx.listener(|editor, _: &String, window, cx| {
+                editor.leave_link(window, cx);
+            }))
+            // Tab has nowhere to go from here, and is taken for it to stay.
+            .on_command(&["insertTab:", "insertBacktab:"], |_, _, _, _| {});
+        if let Some(start) = bar.asks.take() {
+            let end = bar.typed.chars().count();
+            field = field.editing(start.min(end)..end);
+        }
+        let contents = style_bar::Contents::Field { symbol: "link" };
+        let content = div()
+            .id("link-bar")
+            .track_focus(&bar.focus)
+            .occlude()
+            .relative()
+            .flex()
+            .items_center()
+            .w(px(style_bar::WIDTH))
+            .h(px(style_bar::HEIGHT))
+            .pl(px(style_bar::FIELD_LEFT))
+            .pr_3()
+            // AppKit has the text above the middle of its field.
+            .pt(px(8.))
+            // A click beside the field takes the keys from it.
+            .on_any_mouse_down(cx.listener(|editor, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(bar) = &editor.link {
+                    bar.asks.set(Some(usize::MAX));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down_out(cx.listener(|editor, _, window, cx| {
+                editor.leave_link(window, cx);
+            }))
+            .child(div().absolute().inset_0().child(style_bar::style_bar(contents)))
+            .child(field)
+            .into_any_element();
+        Some(floating(place, content))
     }
 
     fn bring_caret_into_view(&mut self) {
@@ -2735,7 +2815,7 @@ fn notice(id: BlockId, problem: &Problem) -> AnyElement {
             .py_1()
             .rounded_md()
             .bg(theme::inset())
-            .child(div().flex_1().min_w_0().font_family("Menlo").child(command))
+            .child(div().flex_1().min_w_0().font_family(prefs::font(Face::Mono)).child(command))
             .child(button("copy-command", "Copy").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
             }))
@@ -3159,6 +3239,11 @@ impl Render for Editor {
         self.scale = window.scale_factor();
         self.embed(window, cx);
         self.bring_caret_into_view();
+        // Something else has the keys now. AppKit has to know while the field is still there.
+        if self.link.as_ref().is_some_and(|bar| !bar.focus.is_focused(window)) {
+            self.link = None;
+            focus_gpui(window);
+        }
         let focused = self.focus.is_focused(window);
         self.show_marks(focused, window, cx);
         let shown = visible(self.document.blocks());
@@ -3175,7 +3260,7 @@ impl Render for Editor {
         self.rows.borrow_mut().retain(|id, _| live.contains(id));
         let rows = self.draw(0..count, 0, &shown, focused, cx);
         let popup = self.draw_popup(window, cx);
-        let bar = self.draw_bar(focused, cx);
+        let bar = self.draw_link(cx).or_else(|| self.draw_bar(focused, cx));
         let math = self.draw_math(focused, cx);
         let entity = cx.entity();
         let focus = self.focus.clone();

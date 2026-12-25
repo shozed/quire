@@ -38,6 +38,19 @@ impl Choice {
             stage: None,
         }
     }
+
+    /// Whether it stands for a stage. One that was made by hand does not say, but its name may.
+    fn is_at(&self, stage: Stage) -> bool {
+        let named = || {
+            let name = self.name.to_lowercase();
+            match name.trim() {
+                "done" | "complete" | "completed" | "finished" => Stage::Done,
+                "in progress" | "doing" | "started" => Stage::InProgress,
+                _ => Stage::Todo,
+            }
+        };
+        self.stage.unwrap_or_else(named) == stage
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1109,6 +1122,52 @@ impl Database {
                 .flatten()
         };
         chosen.or_else(fallback)
+    }
+
+    /// What says when a row is, where no view does: what its calendar goes by, or its first date.
+    pub fn day_property(&self) -> Option<&Property> {
+        let calendar = self.views.iter().find(|view| view.layout == Layout::Calendar);
+        match calendar {
+            Some(view) => self.date_property(view),
+            None => self.properties.iter().find(|property| property.kind == PropertyKind::Date),
+        }
+    }
+
+    /// What says whether a row is done: a status with a last stage or, without one, a checkbox.
+    pub fn done_property(&self) -> Option<&Property> {
+        let mut all = self.properties.iter();
+        let status = all.find(|property| match &property.kind {
+            PropertyKind::Status { options } => options.iter().any(|one| one.is_at(Stage::Done)),
+            _ => false,
+        });
+        let checkbox = |property: &&Property| property.kind == PropertyKind::Checkbox;
+        status.or_else(|| self.properties.iter().find(checkbox))
+    }
+
+    pub fn is_done(&self, row: &Row) -> bool {
+        let Some(property) = self.done_property() else {
+            return false;
+        };
+        match (&property.kind, row.values.get(&property.id)) {
+            (PropertyKind::Status { options }, Some(Value::Choice(name))) => {
+                options.iter().any(|one| one.name == *name && one.is_at(Stage::Done))
+            }
+            (_, value) => value == Some(&Value::Checked(true)),
+        }
+    }
+
+    /// The property to set for a row to be done, or to do again, and what to.
+    pub fn done_value(&self, done: bool) -> Option<(String, Value)> {
+        let property = self.done_property()?;
+        let value = match &property.kind {
+            PropertyKind::Status { options } => {
+                let stage = if done { Stage::Done } else { Stage::Todo };
+                let option = options.iter().find(|one| one.is_at(stage));
+                option.map_or(Value::Empty, |one| Value::Choice(one.name.clone()))
+            }
+            _ => Value::Checked(done),
+        };
+        Some((property.id.clone(), value))
     }
 
     pub fn date_property(&self, view: &View) -> Option<&Property> {

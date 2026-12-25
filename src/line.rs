@@ -13,13 +13,9 @@ use gpui::{
 use quire_core::marks::Mark;
 use quire_core::{RichText, Style};
 
+use crate::prefs;
 use crate::tex::Drawn;
 use crate::theme;
-
-const MONO: &str = "Menlo";
-/// New York. The system has it for all apps, but under its own name it is only there for those who have
-/// installed it themselves.
-const SERIF: &str = ".AppleSystemUIFontSerif";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Face {
@@ -27,6 +23,21 @@ pub enum Face {
     System,
     Serif,
     Mono,
+    /// That of the app itself, whatever pages are written in.
+    App,
+}
+
+impl Face {
+    /// The family it is written in, unless another was chosen in the settings.
+    pub fn usual(self) -> &'static str {
+        match self {
+            Face::System | Face::App => native_gpui::tokens::system_font_family(),
+            // New York. The system has it for all apps, but under its own name it is only there for
+            // those who have installed it themselves.
+            Face::Serif => ".AppleSystemUIFontSerif",
+            Face::Mono => "Menlo",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -331,13 +342,7 @@ impl TextLine {
 
     fn run(&self, len: usize, style: &Style, marked: bool) -> TextRun {
         let mono = style.code || style.math || self.look.face == Face::Mono;
-        let mut font = if mono {
-            gpui::font(MONO)
-        } else if self.look.face == Face::Serif {
-            gpui::font(SERIF)
-        } else {
-            gpui::font(native_gpui::tokens::system_font_family())
-        };
+        let mut font = gpui::font(prefs::font(if mono { Face::Mono } else { self.look.face }));
         font.weight = if style.bold {
             FontWeight(self.look.weight.0.max(FontWeight::BOLD.0))
         } else {
@@ -356,7 +361,7 @@ impl TextLine {
             // There is no such page yet.
             (None, Some(_)) if is_wanted => theme::secondary(),
             (None, Some(_)) if !is_mention => theme::accent(),
-            _ if style.code => theme::ink(quire_core::Color::Red),
+            _ if style.code => prefs::get().code.map_or(self.look.color, theme::ink),
             _ => self.look.color,
         };
         let line = |color: Hsla| UnderlineStyle {
@@ -410,7 +415,7 @@ impl TextLine {
                 if math.drawn.is_none() {
                     run.underline = Some(UnderlineStyle {
                         thickness: px(1.),
-                        color: Some(theme::ink(quire_core::Color::Red)),
+                        color: Some(theme::alarm()),
                         wavy: true,
                     });
                 }

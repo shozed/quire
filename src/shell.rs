@@ -10,7 +10,7 @@ use gpui::{
     PromptLevel, Render, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use native_gpui::sidebar::{
-    NativeSidebar, SidebarExpand, SidebarItem, SidebarMetrics, SidebarMove, SidebarOptions,
+    NativeSidebar, SidebarExpand, SidebarIcon, SidebarItem, SidebarMetrics, SidebarMove, SidebarOptions,
     sidebar_group, sidebar_item,
 };
 use native_gpui::tokens::SystemColor;
@@ -27,8 +27,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObjectProtocol, NSString};
 use quire_core::date::Stamp;
-use quire_core::store::{Node, Typeface, Workspace};
+use quire_core::icon::Symbol;
+use quire_core::store::{Node, Overview, Typeface, Workspace};
 
+use crate::agenda::{Agenda, AgendaEvent};
 use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
 use crate::emblem;
@@ -39,6 +41,7 @@ use crate::menu::Menu;
 use crate::nesting::{self, Nested, Row};
 use crate::page::{PageEvent, PageView};
 use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
+use crate::prefs;
 use crate::settings::Settings;
 use crate::tab_bar::{Face, Shown, TabBar, TabEvent};
 use crate::tabs::{Place, Tab, Tabs};
@@ -48,7 +51,6 @@ use crate::trade;
 
 const FAVORITE: &str = "favorite:";
 const PAGES: &str = "group:pages";
-const TRASH: &str = "place:trash";
 /// The toolbar item to go back and forward.
 const STEPS: &str = "steps";
 /// The toolbar item with the tabs.
@@ -116,6 +118,8 @@ pub struct Shell {
     /// And those of databases.
     databases: Rc<RefCell<Vec<String>>>,
     page: Option<Entity<PageView>>,
+    /// The calendar or the tasks, if that is what is shown.
+    agenda: Option<Entity<Agenda>>,
     trash_scroll: ScrollHandle,
     trash_bounce: Bounce,
     tabs: Tabs,
@@ -125,6 +129,8 @@ pub struct Shell {
     /// Whether the palette's field had the keys. They are not given back by themselves.
     asked: bool,
     focus: FocusHandle,
+    /// The colours that the sidebar and the tabs are drawn in, which GPUI does not draw again.
+    colors: prefs::Palette,
     /// The sidebar or toolbar no longer shows what is there.
     stale: bool,
     trouble: Option<String>,
@@ -180,8 +186,12 @@ fn page_menu(node: Option<&Node>, database: bool, favorite: bool, whole: bool) -
         .item(star.0, star.1, Act::Favorite)
         .when(whole, |menu| {
             menu.when(!database, |menu| {
-                let small = MenuEntry::item("Small Text").checked(look.small_text);
-                let wide = MenuEntry::item("Full Width").checked(look.full_width);
+                let small = MenuEntry::item("Small Text")
+                    .symbol("textformat.size.smaller")
+                    .checked(look.small_text);
+                let wide = MenuEntry::item("Full Width")
+                    .symbol("arrow.left.and.right")
+                    .checked(look.full_width);
                 menu.separator()
                     .submenu("Font", "textformat", fonts)
                     .entry(small, Act::SmallText)
@@ -238,6 +248,19 @@ fn is_writing_natively() -> bool {
         .is_some_and(|responder| responder.isKindOfClass(NSText::class()))
 }
 
+/// Loads all rows of the sidebar again once AppKit is done with those it has.
+fn reload(sidebar: &NativeSidebar, cx: &App) {
+    let sidebar = sidebar.clone();
+    cx.spawn(async move |_| {
+        let selected = sidebar.selected();
+        if let Some(window) = sidebar.window_frame_window() {
+            nesting::reload(&window);
+        }
+        sidebar.set_selected(selected.as_deref());
+    })
+    .detach();
+}
+
 impl Shell {
     pub fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut shell = Self {
@@ -246,11 +269,13 @@ impl Shell {
             favorites: Rc::default(),
             databases: Rc::default(),
             page: None,
+            agenda: None,
             trash_scroll: ScrollHandle::new(),
             trash_bounce: Bounce::default(),
             tabs: Tabs::new([], 0),
             tab_bar: None,
             hint: None,
+            colors: prefs::get().colors,
             palette: None,
             asked: false,
             focus: cx.focus_handle(),
@@ -321,11 +346,15 @@ impl Shell {
         self.stale = true;
         let (pages, shown) = {
             let workspace = &library.read(cx).workspace;
-            tabs.retain(|id| workspace.node(id).is_some());
+            let exists = |id: &String| match Place::of(id) {
+                Place::Page(id) => workspace.node(&id).is_some(),
+                _ => true,
+            };
+            tabs.retain(exists);
             if tabs.is_empty() {
                 let first = first
                     .clone()
-                    .filter(|id| workspace.node(id).is_some())
+                    .filter(exists)
                     .or_else(|| workspace.children(None).next().map(|node| node.row.id.clone()));
                 tabs.extend(first);
             }
@@ -333,7 +362,7 @@ impl Shell {
             (tabs, shown.unwrap_or(0))
         };
         self.library = Some(library);
-        self.tabs = Tabs::new(pages.into_iter().map(Place::Page), shown);
+        self.tabs = Tabs::new(pages.iter().map(|id| Place::of(id)), shown);
         self.load(window, cx);
         // Other apps, and sync services, write to the folder too.
         self.watch = Some(cx.spawn(async move |shell, cx| {
@@ -446,8 +475,24 @@ impl Shell {
         self.hint = None;
         self.stale = true;
         self.page = None;
+        self.agenda = None;
         self.page_events = None;
         let tab = self.tabs.here();
+        let overview = match tab.place {
+            Place::Calendar => Some(Overview::Calendar),
+            Place::Tasks => Some(Overview::Tasks),
+            _ => None,
+        };
+        if let (Some(overview), Some(library)) = (overview, &self.library) {
+            let agenda = cx.new(|cx| Agenda::new(library.clone(), overview, cx));
+            agenda.read(cx).scroll.set_offset(tab.scroll);
+            let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| {
+                let AgendaEvent::Open(id) = event;
+                shell.follow(Place::Page(id.clone()), window, cx);
+            });
+            self.page_events = Some(events);
+            self.agenda = Some(agenda);
+        }
         if let (Place::Page(id), Some(library)) = (tab.place.clone(), &self.library) {
             if library.read(cx).workspace.node(&id).is_none() {
                 self.trouble = Some("That page is no longer here.".into());
@@ -483,7 +528,7 @@ impl Shell {
     // ------------------------------------------------------------ tabs
 
     fn remember_tabs(&mut self) {
-        (self.settings.tabs, self.settings.tab) = self.tabs.pages();
+        (self.settings.tabs, self.settings.tab) = self.tabs.places();
         self.settings.save();
     }
 
@@ -492,6 +537,9 @@ impl Shell {
         self.flush(cx);
         if let Some(page) = &self.page {
             self.tabs.here_mut().scroll = page.read(cx).scroll.offset();
+        }
+        if let Some(agenda) = &self.agenda {
+            self.tabs.here_mut().scroll = agenda.read(cx).scroll.offset();
         }
     }
 
@@ -605,13 +653,12 @@ impl Shell {
                 _ => None,
             };
             let icon = match (place, node, workspace) {
-                (Place::Trash, ..) => Icon::Symbol("trash"),
                 (_, Some(node), Some(workspace)) => icon_of(node, workspace),
-                _ => Icon::Symbol("plus.square.dashed"),
+                _ => Icon::Symbol(place.label().map_or("plus.square.dashed", |(_, symbol)| symbol)),
             };
-            let title = match place {
-                Place::Trash => "Bin".to_owned(),
-                _ => node.map_or("New Tab", Node::title).to_owned(),
+            let title = match place.label() {
+                Some((name, _)) => name.to_owned(),
+                None => node.map_or("New Tab", Node::title).to_owned(),
             };
             Face { key: tab.key, icon, title }
         };
@@ -1114,9 +1161,8 @@ impl Shell {
         let sidebar = NativeSidebar::install(window, cx, options);
         sidebar.on_select(cx.listener(|shell, id: &Option<SharedString>, window, cx| {
             let place = match id.as_deref() {
-                Some(TRASH) => Place::Trash,
                 Some(id) if id.starts_with("group:") => return,
-                Some(id) => Place::Page(id.strip_prefix(FAVORITE).unwrap_or(id).to_owned()),
+                Some(id) => Place::of(id.strip_prefix(FAVORITE).unwrap_or(id)),
                 None => return,
             };
             shell.follow(place, window, cx);
@@ -1170,6 +1216,7 @@ impl Shell {
         }));
         let shell = cx.weak_entity();
         let app = window.to_async(cx);
+        emblem::install_tints();
         nesting::install(PAGES, move |nested| {
             // AppKit is in the middle of the drop.
             let shell = shell.clone();
@@ -1230,7 +1277,17 @@ impl Shell {
             };
             let id = format!("{prefix}{}", node.row.id);
             let item = sidebar_item(id, node.title().to_owned());
-            match &node.look.icon {
+            let icon = node.look.icon.as_deref();
+            if let Some(chosen) = icon.and_then(Symbol::parse) {
+                let name = chosen.name.to_owned();
+                return match chosen.color {
+                    Some(color) => {
+                        item.icon(SidebarIcon::TintedSymbol(name.into(), theme::system(color)))
+                    }
+                    None => item.symbol(name),
+                };
+            }
+            match icon {
                 Some(icon) if !icon.contains('/') => item.symbol(emblem::name(icon)),
                 _ => item.symbol(symbol),
             }
@@ -1260,7 +1317,12 @@ impl Shell {
         let databases = workspace.nodes().filter(|node| node.is_database());
         *self.databases.borrow_mut() = databases.map(|node| node.row.id.clone()).collect();
         *self.favorites.borrow_mut() = favorites.iter().map(|node| node.row.id.clone()).collect();
-        let mut items = Vec::new();
+        let place = |place: &Place| {
+            let (name, symbol) = place.label()?;
+            Some(sidebar_item(place.id()?.to_owned(), name).symbol(symbol))
+        };
+        let overviews = [Place::Calendar, Place::Tasks];
+        let mut items: Vec<SidebarItem> = overviews.iter().filter_map(place).collect();
         if !favorites.is_empty() {
             items.push(
                 sidebar_group("group:favorites", "Favourites")
@@ -1269,35 +1331,36 @@ impl Shell {
         }
         let pages = workspace.children(None).map(|node| tree(workspace, node));
         items.push(sidebar_group(PAGES, "Pages").children(pages.collect::<Vec<_>>()));
-        let trash = sidebar_item(TRASH, "Bin").symbol("trash");
-        items.push(sidebar_group("group:more", "More").child(trash));
+        items.extend(place(&Place::Trash).map(|bin| sidebar_group("group:more", "More").child(bin)));
         let pages = workspace.children(None).map(|node| nest(workspace, node));
         let mut rows = vec![Row::new(PAGES, pages), Row::new("group:more", [])];
         if !self.favorites.borrow().is_empty() {
             rows.insert(0, Row::new("group:favorites", []));
         }
+        let overviews = overviews.iter().filter_map(Place::id);
+        rows.splice(0..0, overviews.map(|id| Row::new(id, [])));
         if nesting::fill(rows) {
-            let sidebar = sidebar.clone();
-            cx.spawn(async move |_| {
-                let selected = sidebar.selected();
-                if let Some(window) = sidebar.window_frame_window() {
-                    nesting::reload(&window);
-                }
-                sidebar.set_selected(selected.as_deref());
-            })
-            .detach();
+            reload(sidebar, cx);
         }
         let had_favorites = sidebar.is_expanded("group:favorites");
         sidebar.update(&items);
         if !had_favorites {
             sidebar.set_expanded("group:favorites", true);
         }
-        let selected = match &self.tabs.here().place {
-            Place::Page(id) => Some(id.as_str()),
-            Place::Trash => Some(TRASH),
-            Place::Nothing => None,
-        };
-        sidebar.set_selected(selected);
+        let here = self.tabs.here().place.id();
+        let elsewhere = sidebar.selected().as_deref() != here;
+        sidebar.set_selected(here);
+        let node = here.and_then(|id| workspace.node(id));
+        let icon = node.and_then(|node| node.look.icon.as_deref()).and_then(Symbol::parse);
+        if elsewhere && icon.is_some_and(|icon| icon.color.is_some()) {
+            let sidebar = sidebar.clone();
+            cx.spawn(async move |_| {
+                if let Some(window) = sidebar.window_frame_window() {
+                    nesting::reload_selected(&window);
+                }
+            })
+            .detach();
+        }
     }
 
     /// The toolbar's menu, for the page that is open.
@@ -1563,7 +1626,7 @@ impl Shell {
             .children(self.trouble.clone().map(|trouble| {
                 div()
                     .text_size(px(13.))
-                    .text_color(theme::ink(quire_core::Color::Red))
+                    .text_color(theme::alarm())
                     .child(trouble)
             }))
             .child(
@@ -1635,8 +1698,7 @@ impl Shell {
                 .node(id)
                 .map_or("Quire", Node::title)
                 .to_owned(),
-            (Place::Trash, _) => "Bin".into(),
-            _ => "Quire".into(),
+            (place, _) => place.label().map_or("Quire", |(name, _)| name).into(),
         }
     }
 }
@@ -1696,6 +1758,16 @@ impl Render for Shell {
         if self.library.is_some() && self.sidebar.is_none() {
             self.install_sidebar(window, cx);
         }
+        let colors = prefs::get().colors;
+        if self.colors != colors {
+            self.colors = colors;
+            if let Some(sidebar) = &self.sidebar {
+                reload(sidebar, cx);
+            }
+            if let Some(tabs) = &self.tab_bar {
+                tabs.setNeedsDisplay(true);
+            }
+        }
         let metrics = cx
             .try_global::<SidebarMetrics>()
             .copied()
@@ -1738,6 +1810,13 @@ impl Render for Shell {
         let content = match (&self.library, &self.tabs.here().place, &self.page) {
             (None, _, _) => self.draw_welcome(cx),
             (_, Place::Trash, _) => self.draw_trash(top, window, cx),
+            (_, Place::Calendar | Place::Tasks, _) => match &self.agenda {
+                Some(agenda) => {
+                    agenda.update(cx, |agenda, _| agenda.top = top);
+                    agenda.clone().into_any_element()
+                }
+                None => div().into_any_element(),
+            },
             (_, Place::Page(_), Some(page)) => {
                 page.update(cx, |page, _| page.top = top);
                 page.clone().into_any_element()
@@ -1752,7 +1831,7 @@ impl Render for Shell {
             .size_full()
             .key_context("Shell")
             .track_focus(&self.focus)
-            .font_family(native_gpui::tokens::system_font_family())
+            .font_family(prefs::font(crate::line::Face::System))
             .on_action(cx.listener(|shell, _: &NewPage, window, cx| {
                 shell.create(None, "", false, window, cx);
             }))
@@ -1772,6 +1851,12 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &Back, window, cx| shell.step(-1, window, cx)))
             .on_action(cx.listener(|shell, _: &Forward, window, cx| shell.step(1, window, cx)))
+            .on_action(cx.listener(|shell, _: &ShowCalendar, window, cx| {
+                shell.go(Place::Calendar, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowTasks, window, cx| {
+                shell.go(Place::Tasks, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ShowTrash, window, cx| {
                 shell.go(Place::Trash, window, cx);
             }))
@@ -1826,8 +1911,11 @@ impl Render for Shell {
         );
         let text_under = match (&self.tabs.here().place, &self.page) {
             (Place::Page(_), Some(page)) => page.read(cx).is_text_under(cx),
-            // The Bin has but a little room above its title.
-            _ => self.trash_scroll.offset().y <= px(-16.),
+            // The others have but a little room above their titles.
+            _ => {
+                let scroll = self.agenda.as_ref().map(|agenda| agenda.read(cx).scroll.offset());
+                scroll.unwrap_or(self.trash_scroll.offset()).y <= px(-16.)
+            }
         };
         let bar = self.library.is_some().then(|| {
             div()

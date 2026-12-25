@@ -110,6 +110,19 @@ pub fn reload(window: &NSWindow) {
     }
 }
 
+/// AppKit does not ask for the colour of a symbol in a row that is selected as soon as it is there.
+/// It does once the row is loaded again, which leaves it selected.
+pub fn reload_selected(window: &NSWindow) {
+    let outline = window.contentView().and_then(|view| find(&view));
+    if let Some(outline) = outline {
+        let item = outline.itemAtRow(outline.selectedRow());
+        if item.is_some() {
+            // SAFETY: It is an item of this very view.
+            unsafe { outline.reloadItem(item.as_deref()) };
+        }
+    }
+}
+
 fn find(view: &NSView) -> Option<Retained<NSOutlineView>> {
     view.subviews().iter().find_map(|inner| {
         inner.downcast_ref::<NSOutlineView>().map(Message::retain).or_else(|| find(&inner))
@@ -143,12 +156,20 @@ impl Sidebar {
         let Some(pages) = self.rows.iter().position(|row| row.id == self.pages) else {
             return Answer::Theirs;
         };
+        // The calendar and the tasks stay where they are, above the groups.
+        if from.len() == 1 {
+            return Answer::Never;
+        }
         let Some((_, parent)) = from.split_last().filter(|_| from[0] == pages && from.len() > 1)
         else {
             return Answer::Theirs;
         };
         let is_database = |path| self.row(path).is_some_and(|row| row.database);
         match onto {
+            // Above the group, by the calendar and the tasks, that is before all pages.
+            [] if index.is_some_and(|index| index <= pages) => {
+                Answer::Into(vec![pages], Some(0))
+            }
             [] => Answer::Into(vec![pages], Some(self.rows[pages].inner.len())),
             [group, ..] if *group != pages => Answer::Never,
             _ if onto.starts_with(from) => Answer::Never,
@@ -327,5 +348,22 @@ mod tests {
         assert_eq!(sidebar.answer(&d, &[0], Some(0)), Answer::Never);
         assert_eq!(sidebar.answer(&d, &[2, 0], None), Answer::Never);
         assert_eq!(sidebar.answer(&[0, 0], &d, None), Answer::Theirs);
+    }
+
+    #[test]
+    fn what_is_in_no_group_stays_there() {
+        let page = |id: &str| Row::new(id, []);
+        let sidebar = Sidebar {
+            rows: vec![page("calendar"), page("tasks"), Row::new("pages", [page("a"), page("b")])],
+            pages: "pages".into(),
+            told: None,
+        };
+        let b = [2, 1];
+        assert_eq!(sidebar.answer(&[0], &[], Some(2)), Answer::Never);
+        assert_eq!(sidebar.answer(&[0], &b, None), Answer::Never);
+        assert_eq!(sidebar.answer(&b, &[1], None), Answer::Never);
+        // Between the two, the nearest place for a page is before all others.
+        assert_eq!(sidebar.answer(&b, &[], Some(1)), Answer::Into(vec![2], Some(0)));
+        assert_eq!(sidebar.answer(&b, &[], None), Answer::Into(vec![2], Some(2)));
     }
 }

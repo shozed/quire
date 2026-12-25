@@ -1,0 +1,214 @@
+//! What people choose in the Settings window. It holds for every folder, so it is kept apart from
+//! what the app remembers of the one that is open.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui::{App, Hsla, Rgba, SharedString};
+use native_gpui::tokens::{self, Appearance};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSFontManager, NSFontTraitMask};
+use quire_core::{Color, icon};
+use serde_json::{Value as Json, json};
+
+use crate::line::Face;
+
+/// Colours that stand in for those of the system, by their place in `Color::ALL`.
+pub type Palette = [Option<Hsla>; Color::ALL.len()];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prefs {
+    /// Light or dark, whichever the system has otherwise.
+    pub appearance: Option<Appearance>,
+    /// The families to write in, by `Face`, where they are not the usual ones.
+    pub fonts: [Option<SharedString>; 3],
+    /// Code within a line. Without one it has that of the text around it.
+    pub code: Option<Color>,
+    pub colors: Palette,
+    /// What new pages have for an icon.
+    pub icon: Option<String>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            appearance: None,
+            fonts: Default::default(),
+            code: Some(Color::Red),
+            colors: Default::default(),
+            icon: None,
+        }
+    }
+}
+
+thread_local! {
+    static PREFS: RefCell<Rc<Prefs>> = RefCell::default();
+}
+
+pub fn get() -> Rc<Prefs> {
+    PREFS.with_borrow(Rc::clone)
+}
+
+/// The family that a face stands for.
+pub fn font(face: Face) -> SharedString {
+    let own = PREFS.with_borrow(|prefs| prefs.fonts.get(face as usize).cloned().flatten());
+    own.unwrap_or_else(|| face.usual().into())
+}
+
+/// What was chosen for a colour, if it is not to be the system's.
+pub fn color(color: Color) -> Option<Hsla> {
+    PREFS.with_borrow(|prefs| prefs.colors[color as usize])
+}
+
+/// Reads what was chosen before. To be called once there is an app to look it.
+pub fn load() {
+    let text = file().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default();
+    let mut prefs = Prefs::read(&serde_json::from_str(&text).unwrap_or_default());
+    // Of a font that has been removed, GPUI would make one of its own choice.
+    let all = families(false);
+    for font in &mut prefs.fonts {
+        font.take_if(|font| !all.iter().any(|family| **family == **font));
+    }
+    tokens::set_app_appearance(prefs.appearance);
+    PREFS.set(Rc::new(prefs));
+}
+
+pub fn change(cx: &mut App, change: impl FnOnce(&mut Prefs)) {
+    let before = get();
+    let mut prefs = (*before).clone();
+    change(&mut prefs);
+    if prefs == *before {
+        return;
+    }
+    // Failing to remember these loses no notes, so it passes in silence.
+    if let Some(file) = file() {
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder).ok();
+        }
+        fs::write(file, format!("{:#}\n", prefs.write())).ok();
+    }
+    if prefs.appearance != before.appearance {
+        tokens::set_app_appearance(prefs.appearance);
+    }
+    PREFS.set(Rc::new(prefs));
+    cx.refresh_windows();
+}
+
+/// The font families there are, by name, or only those with letters all of one width.
+pub fn families(mono: bool) -> Vec<String> {
+    let Some(main) = MainThreadMarker::new() else {
+        return Vec::new();
+    };
+    let manager = NSFontManager::sharedFontManager(main);
+    let all = manager.availableFontFamilies();
+    let mut all: Vec<String> = all.iter().map(|family| family.to_string()).collect();
+    if mono {
+        let fixed = manager.availableFontNamesWithTraits(NSFontTraitMask::FixedPitchFontMask);
+        let fixed: Vec<String> =
+            fixed.iter().flat_map(|names| names.iter()).map(|name| name.to_string()).collect();
+        // These are the names of single fonts, which begin with that of their family.
+        let plain = |name: &str| name.replace([' ', '-'], "").to_lowercase();
+        let mut found = HashSet::new();
+        for name in fixed.iter().map(|name| plain(name)) {
+            // That of another family can begin with it too, as Noto Sans Mono does with Noto Sans.
+            let own = all.iter().filter(|family| name.starts_with(&plain(family)));
+            found.extend(own.max_by_key(|family| family.len()).cloned());
+        }
+        all.retain(|family| found.contains(family));
+    }
+    // Those that begin with a full stop are the system's own.
+    all.retain(|family| !family.starts_with('.'));
+    all.sort_by_key(|family| family.to_lowercase());
+    all.dedup();
+    all
+}
+
+fn file() -> Option<PathBuf> {
+    Some(crate::settings::home()?.join("preferences.json"))
+}
+
+/// For inline code that has the colour of the text.
+const PLAIN: &str = "text";
+
+/// The parts of a colour, as menus and files want them.
+pub fn bytes(color: Hsla) -> (u8, u8, u8) {
+    let color = Rgba::from(color);
+    let byte = |part: f32| (part.clamp(0., 1.) * 255.).round() as u8;
+    (byte(color.r), byte(color.g), byte(color.b))
+}
+
+const FONTS: [&str; 3] = ["font", "serif_font", "mono_font"];
+
+impl Prefs {
+    fn read(json: &Json) -> Self {
+        let text = |key: &str| json[key].as_str().filter(|text| !text.is_empty());
+        Self {
+            appearance: match text("appearance") {
+                Some("light") => Some(Appearance::Light),
+                Some("dark") => Some(Appearance::Dark),
+                _ => None,
+            },
+            fonts: FONTS.map(|key| text(key).map(|font| font.to_owned().into())),
+            code: match text("inline_code_color") {
+                Some(PLAIN) => None,
+                name => name.and_then(Color::parse).or(Some(Color::Red)),
+            },
+            colors: Color::ALL.map(|color| {
+                let hex = json["colors"][color.name()].as_str()?;
+                Rgba::try_from(hex).ok().map(Hsla::from)
+            }),
+            // A picture belongs to one folder.
+            icon: text("icon")
+                .filter(|icon| icon::is_icon(icon) && !icon.contains('/'))
+                .map(str::to_owned),
+        }
+    }
+
+    fn write(&self) -> Json {
+        let colors = Color::ALL.iter().zip(&self.colors).filter_map(|(color, own)| {
+            let (red, green, blue) = bytes((*own)?);
+            Some((color.name().to_owned(), json!(format!("#{red:02x}{green:02x}{blue:02x}"))))
+        });
+        let colors = Json::Object(colors.collect());
+        let mut json = json!({
+            "appearance": self.appearance.map(|appearance| match appearance {
+                Appearance::Light => "light",
+                Appearance::Dark => "dark",
+            }),
+            "inline_code_color": self.code.map_or(PLAIN, Color::name),
+            "colors": colors,
+            "icon": self.icon,
+        });
+        for (key, font) in FONTS.into_iter().zip(&self.fonts) {
+            json[key] = json!(font.as_ref().map(|font| font.to_string()));
+        }
+        json
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_written_is_read_again() {
+        let mut colors = Palette::default();
+        colors[Color::Blue as usize] = Rgba::try_from("#12ab9f").ok().map(Hsla::from);
+        let all = Prefs {
+            colors,
+            appearance: Some(Appearance::Dark),
+            fonts: [Some("Avenir Next".into()), None, Some("Monaco".into())],
+            code: Some(Color::Green),
+            icon: Some("symbol:book.fill:blue".into()),
+        };
+        let plain = Prefs { code: None, ..Prefs::default() };
+        for prefs in [Prefs::default(), all, plain] {
+            assert_eq!(Prefs::read(&prefs.write()), prefs);
+        }
+        assert_eq!(Prefs::read(&json!({"icon": "Attachments/a.png"})), Prefs::default());
+        assert_eq!(Prefs::read(&Json::Null), Prefs::default());
+    }
+}

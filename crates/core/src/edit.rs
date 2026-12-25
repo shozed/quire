@@ -809,15 +809,23 @@ impl Document {
     }
 
     pub fn has_style(&self, flag: fn(&mut Style) -> &mut bool) -> bool {
+        self.is_styled(|style| *flag(&mut style.clone()))
+    }
+
+    /// The colour that all of the selection has, or the one behind it. That may be none, and nothing
+    /// is returned if there are several.
+    pub fn color(&self, background: bool) -> Option<Option<Color>> {
+        std::iter::once(None).chain(Color::ALL.map(Some)).find(|&color| {
+            self.is_styled(|style| color == if background { style.background } else { style.color })
+        })
+    }
+
+    fn is_styled(&self, test: impl Fn(&Style) -> bool) -> bool {
         let parts = self.styled();
         if parts.is_empty() {
-            return *flag(&mut self.typing_style());
+            return test(&self.typing_style());
         }
-        parts.into_iter().all(|(block, range)| {
-            self.blocks[block]
-                .text
-                .all(range, |style| *flag(&mut style.clone()))
-        })
+        parts.into_iter().all(|(block, range)| self.blocks[block].text.all(range, &test))
     }
 
     pub fn toggle_style(&mut self, flag: fn(&mut Style) -> &mut bool) {
@@ -1595,6 +1603,19 @@ mod tests {
             },
             "a*bc*d‸",
         );
+    }
+
+    #[test]
+    fn a_selection_has_a_colour_if_all_of_it_does() {
+        let mut page = page("‸one\n\ntwo‸");
+        assert_eq!(page.color(false), Some(None));
+        page.restyle(|style| style.color = Some(Color::Red));
+        assert_eq!(page.color(false), Some(Some(Color::Red)));
+        assert_eq!(page.color(true), Some(None));
+        page.selection.anchor = Pos::new(0, 1);
+        page.restyle(|style| style.color = None);
+        page.selection.anchor = Pos::new(0, 0);
+        assert_eq!(page.color(false), None);
     }
 
     #[test]

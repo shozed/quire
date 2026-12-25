@@ -1,10 +1,14 @@
 //! Quire: pages and databases in a folder of your own.
 
+mod agenda;
 mod bounce;
 mod calendar;
+mod color_menu;
 mod editor;
 mod emblem;
 mod field;
+mod glass;
+mod icon_picker;
 mod icons;
 mod ink;
 mod keys;
@@ -12,14 +16,19 @@ mod library;
 mod line;
 mod menu;
 mod menus;
+mod month;
 mod nesting;
 mod page;
 mod pick_list;
+mod prefs;
 mod records;
 mod settings;
+mod settings_window;
 mod shell;
 #[cfg(feature = "snapshot")]
 mod snapshot;
+mod style_bar;
+mod symbols;
 mod tab_bar;
 mod tabs;
 mod tex;
@@ -31,7 +40,7 @@ mod welcome;
 use std::path::PathBuf;
 
 use futures::StreamExt;
-use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, WindowBounds, WindowHandle, WindowOptions, prelude::*, px, size};
 use native_gpui::{install_menus, remember_frame, tokens, window_options};
 
 use crate::settings::Settings;
@@ -89,13 +98,17 @@ fn open_window(cx: &mut App) {
     }
 }
 
+/// The window with the notes. That of the settings can be there without it.
+fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
+    cx.windows().into_iter().find_map(|window| window.downcast::<Shell>())
+}
+
 /// Opens the pages that links from other apps lead to.
 fn follow_links(links: &[String], cx: &mut App) {
-    if cx.windows().is_empty() {
+    if main_window(cx).is_none() {
         open_window(cx);
     }
-    let window = cx.windows().into_iter().find_map(|window| window.downcast::<Shell>());
-    if let Some(window) = window {
+    if let Some(window) = main_window(cx) {
         for link in links {
             window.update(cx, |shell, window, cx| shell.open_link(link, window, cx)).ok();
         }
@@ -107,7 +120,7 @@ fn main() {
     let app = gpui_platform::application();
     // A click on the Dock icon after the window was closed opens it again.
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        if main_window(cx).is_none() {
             open_window(cx);
         }
     });
@@ -120,6 +133,8 @@ fn main() {
         install_menus(cx);
         keys::bind(cx);
         menus::install();
+        prefs::load();
+        cx.on_action(|_: &keys::OpenSettings, cx| settings_window::open(cx));
         open_window(cx);
         cx.activate(true);
         cx.spawn(async move |cx| {

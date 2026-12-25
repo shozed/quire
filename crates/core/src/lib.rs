@@ -9,6 +9,7 @@ pub mod edit;
 pub mod formula;
 pub mod front;
 pub mod html;
+pub mod icon;
 pub mod links;
 pub mod markdown;
 pub mod marks;

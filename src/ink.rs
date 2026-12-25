@@ -13,12 +13,20 @@ use objc2_app_kit::{
     NSImageSymbolConfiguration, NSLineBreakMode, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSStringDrawing,
 };
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use quire_core::Color;
+use quire_core::icon::Symbol;
 use quire_core::store::{Node, Workspace};
+
+use crate::theme;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Icon {
     Symbol(&'static str),
+    /// A symbol all in one colour, without the parts of it that are meant to be fainter.
+    Plain(&'static str),
+    /// A symbol that someone chose for a page, and its colour.
+    Chosen(String, Option<Color>),
     Emoji(String),
     Picture(PathBuf),
     /// A letter or two, where no symbol says it better.
@@ -29,7 +37,10 @@ pub enum Icon {
 pub fn icon_of(node: &Node, workspace: &Workspace) -> Icon {
     match &node.look.icon {
         Some(icon) if icon.contains('/') => Icon::Picture(workspace.root().join(icon)),
-        Some(icon) => Icon::Emoji(icon.clone()),
+        Some(icon) => match Symbol::parse(icon) {
+            Some(Symbol { name, color }) => Icon::Chosen(name.to_owned(), color),
+            None => Icon::Emoji(icon.clone()),
+        },
         None if node.is_database() => Icon::Symbol("tablecells"),
         None => Icon::Symbol("doc.text"),
     }
@@ -66,11 +77,18 @@ fn weighted(size: f64, weight: NSFontWeight, color: &NSColor) -> Look {
 }
 
 pub fn symbol(name: &str, points: f64, color: &NSColor) -> Option<Retained<NSImage>> {
+    tinted(name, points, &NSImageSymbolConfiguration::configurationWithHierarchicalColor(color))
+}
+
+fn tinted(
+    name: &str,
+    points: f64,
+    tint: &NSImageSymbolConfiguration,
+) -> Option<Retained<NSImage>> {
     let weight = unsafe { NSFontWeightRegular };
     let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(points, weight);
-    let tint = NSImageSymbolConfiguration::configurationWithHierarchicalColor(color);
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?
-        .imageWithSymbolConfiguration(&size.configurationByApplyingConfiguration(&tint))
+        .imageWithSymbolConfiguration(&size.configurationByApplyingConfiguration(tint))
 }
 
 /// Draws icons, and keeps the pictures among them from being read again each time.
@@ -95,6 +113,15 @@ impl Icons {
                 return write(letters, &weighted(points - 2., bold, color));
             }
             Icon::Symbol(name) => symbol(name, points - 0.5, color),
+            Icon::Chosen(name, own) => match own {
+                Some(own) => symbol(name, points - 0.5, &theme::ns_color(*own)),
+                None => symbol(name, points - 0.5, color),
+            },
+            Icon::Plain(name) => {
+                let colors = NSArray::from_slice(&[color]);
+                let tint = NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
+                tinted(name, points - 0.5, &tint)
+            }
             Icon::Picture(path) => {
                 let mut pictures = self.0.borrow_mut();
                 let load = || {

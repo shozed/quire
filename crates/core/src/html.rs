@@ -346,9 +346,8 @@ impl Writer<'_> {
             BlockKind::Table(table) => self.simple_table(table),
             BlockKind::Page { id } => {
                 let icon = self.workspace.node(id).and_then(|node| node.look.icon.clone());
-                let icon = icon.filter(|icon| !icon.contains('/'));
-                let icon = icon.unwrap_or_else(|| "📄".into());
-                self.line("div", &format!("{} {text}", escape(&icon)));
+                let icon = icon.as_deref().and_then(crate::icon::emoji).unwrap_or("📄");
+                self.line("div", &format!("{} {text}", escape(icon)));
             }
             BlockKind::Database { id, view } => {
                 let id = id.clone();

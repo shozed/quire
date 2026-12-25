@@ -13,12 +13,13 @@ use gpui::{
 use native_gpui::tokens::SystemColor;
 use native_gpui::{MenuEntry, native_scroll_bars};
 use quire_core::Color;
+use quire_core::icon::Symbol;
 use quire_core::store::Typeface;
 
 use crate::bounce::Bounce;
-use crate::editor::{Editor, EditorEvent, panel};
+use crate::editor::{Editor, EditorEvent};
 use crate::field::{Field, FieldEvent};
-use crate::icons;
+use crate::icon_picker::{IconEvent, IconPicker};
 use crate::library::{Library, Reloaded};
 use crate::line::{Face, Look};
 use crate::menu::{Menu, menu_on};
@@ -54,7 +55,7 @@ pub struct PageView {
     /// Where the icon ends, or what else is above the title, from the top of the page. Known once it
     /// has been drawn.
     head_end: Rc<Cell<Option<Pixels>>>,
-    icons: Option<(Entity<Field>, gpui::Subscription)>,
+    icons: Option<(Entity<IconPicker>, gpui::Subscription)>,
     /// Ids, icons and titles of the pages that link here.
     backlinks: Vec<(String, Option<String>, SharedString)>,
     rename: Option<Task<()>>,
@@ -71,7 +72,7 @@ fn face(typeface: Typeface) -> Face {
     }
 }
 
-/// An icon as its page has it: an emoji, or a picture in the folder.
+/// An icon as its page has it: an emoji, a symbol, or a picture in the folder.
 pub fn icon(icon: &str, root: &Path, size: Pixels) -> AnyElement {
     if icon.contains('/') {
         img(root.join(icon))
@@ -79,6 +80,8 @@ pub fn icon(icon: &str, root: &Path, size: Pixels) -> AnyElement {
             .rounded(size * 0.18)
             .object_fit(ObjectFit::Cover)
             .into_any_element()
+    } else if let Some(symbol) = Symbol::parse(icon) {
+        theme::icon(symbol, size)
     } else {
         div()
             .text_size(size * 0.86)
@@ -346,122 +349,29 @@ impl PageView {
     }
 
     pub fn open_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| {
-            Field::new("", Look::new(px(13.)), window, cx)
-                .single()
-                .placeholder("Search, or paste an emoji")
-        });
-        let events = cx.subscribe_in(&field, window, |page, field, event, window, cx| {
+        let node = self.library.read(cx).workspace.node(&self.id);
+        let current = node.and_then(|node| node.look.icon.clone());
+        let picker = cx.new(|cx| IconPicker::new(current, true, window, cx));
+        let events = cx.subscribe_in(&picker, window, |page, _, event, window, cx| {
             match event {
-                FieldEvent::Changed => return cx.notify(),
-                FieldEvent::Submitted => {
-                    let typed = field.read(cx).text().trim().to_owned();
-                    if !typed.is_empty() {
-                        // Nothing to pick leaves it open, to search for something else.
-                        let Some(icon) = icons::find(&typed).first().copied() else {
-                            return;
-                        };
-                        page.change_look(cx, |look| look.icon = Some(icon.to_owned()));
+                IconEvent::Picked { icon, done } => {
+                    page.change_look(cx, |look| look.icon = Some(icon.clone()));
+                    if !done {
+                        return;
                     }
-                    page.icons = None;
                 }
-                FieldEvent::Cancelled => page.icons = None,
-                _ => return,
+                IconEvent::Picture => page.choose_picture(false, cx),
+                IconEvent::Removed => page.change_look(cx, |look| look.icon = None),
+                IconEvent::Closed | IconEvent::Left => {}
             }
-            page.focus_title(window, cx);
+            page.icons = None;
+            if !matches!(event, IconEvent::Left) {
+                page.focus_title(window, cx);
+            }
             cx.notify();
         });
-        window.focus(&field.focus_handle(cx), cx);
-        self.icons = Some((field, events));
+        self.icons = Some((picker, events));
         cx.notify();
-    }
-
-    fn draw_icons(&self, field: &Entity<Field>, cx: &mut Context<Self>) -> AnyElement {
-        let typed = field.read(cx).text().trim().to_owned();
-        let found = icons::find(&typed);
-        let none = found.is_empty();
-        let button = |id: &'static str, title: &'static str| {
-            div()
-                .id(id)
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .cursor(CursorStyle::PointingHand)
-                .text_color(theme::accent())
-                .hover(|style| style.bg(theme::hover()))
-                .child(title)
-        };
-        let content = panel()
-            .w(px(332.))
-            .p_2()
-            .on_mouse_down_out(cx.listener(|page, _, _, cx| {
-                page.icons = None;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .mb_1()
-                    .rounded_md()
-                    .bg(theme::inset())
-                    .child(field.clone()),
-            )
-            .child(
-                div()
-                    .id("icons")
-                    .flex()
-                    .flex_wrap()
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
-                    .when(none, |list| {
-                        list.child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .text_color(theme::secondary())
-                                .child("No emoji found"),
-                        )
-                    })
-                    .children(found.into_iter().enumerate().map(|(index, emoji)| {
-                        div()
-                            .id(("icon", index))
-                            .size(px(31.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(theme::hover()))
-                            // The one that Return picks.
-                            .when(index == 0 && !typed.is_empty(), |icon| icon.bg(theme::hover()))
-                            .text_size(px(19.))
-                            .child(emoji)
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.icons = None;
-                                page.change_look(cx, |look| look.icon = Some(emoji.to_owned()));
-                            }))
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .pt_1()
-                    .child(
-                        button("picture", "Choose Picture…").on_click(cx.listener(
-                            |page, _, _, cx| {
-                                page.icons = None;
-                                page.choose_picture(false, cx);
-                            },
-                        )),
-                    )
-                    .child(button("remove", "Remove").on_click(cx.listener(|page, _, _, cx| {
-                        page.icons = None;
-                        page.change_look(cx, |look| look.icon = None);
-                    }))),
-            );
-        below(content.into_any_element())
     }
 
     fn cover_menu(&self, id: &'static str, child: AnyElement, cx: &Context<Self>) -> AnyElement {
@@ -665,7 +575,8 @@ impl Render for PageView {
                 ))
             })
             .when(!has_cover, |row| {
-                let button = quiet("Add Cover", "photo").into_any_element();
+                // Only what has an id is drawn again when the pointer comes over it.
+                let button = quiet("Add Cover", "photo").id("cover-button").into_any_element();
                 row.child(self.cover_menu("add-cover", button, cx))
             });
         let measure = self.measure_head(moved);
@@ -684,11 +595,7 @@ impl Render for PageView {
                 .child(icon(own, &root, px(60.)))
                 .on_click(cx.listener(|page, _, window, cx| page.open_icons(window, cx)))
         });
-        let icons = self
-            .icons
-            .as_ref()
-            .map(|(field, _)| field.clone())
-            .map(|field| self.draw_icons(&field, cx));
+        let icons = self.icons.as_ref().map(|(picker, _)| below(picker.clone().into_any_element()));
         let path = self.crumbs(cx);
         // An icon reaches up into the cover, over where the path would be. The path goes below it
         // then, in place of the buttons, as there is nothing left to add.

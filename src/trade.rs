@@ -26,8 +26,7 @@ pub fn html_page(workspace: &Workspace, id: &str) -> String {
     let title = html::escape(node.map_or("", |node| node.title()));
     let icon = node
         .and_then(|node| node.look.icon.clone())
-        .filter(|icon| !icon.contains('/'))
-        .map(|icon| format!("{} ", html::escape(&icon)))
+        .and_then(|icon| Some(format!("{} ", html::escape(quire_core::icon::emoji(&icon)?))))
         .unwrap_or_default();
     let body = html::body(workspace, id);
     format!(

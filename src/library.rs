@@ -6,6 +6,7 @@ use gpui::{Context, EventEmitter};
 use quire_core::store::Workspace;
 
 use crate::calendar::Calendars;
+use crate::prefs;
 
 pub struct Library {
     pub workspace: Workspace,
@@ -51,6 +52,7 @@ impl Library {
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Workspace) -> io::Result<T>,
     ) -> Option<T> {
+        self.workspace.new_icon.clone_from(&prefs::get().icon);
         let done = act(&mut self.workspace);
         self.calendars_soon(cx);
         cx.notify();

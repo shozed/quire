@@ -25,6 +25,7 @@ use crate::block::{Block, BlockKind};
 use crate::database::{Database, Library, Property, PropertyKind, Row, Value};
 use crate::date::{DateRange, Stamp};
 use crate::front::Front;
+use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
 use crate::{fresh_id, markdown};
 
@@ -168,6 +169,9 @@ struct State {
     /// Ids in the order the sidebar has them, by parent; the top level is under the empty id.
     order: BTreeMap<String, Vec<String>>,
     favorites: Vec<String>,
+    /// The databases to see together, once any were chosen.
+    calendar: Option<Vec<String>>,
+    tasks: Option<Vec<String>>,
     trash: Vec<Trashed>,
     /// Ids of files that do not say their own, by path.
     ids: BTreeMap<String, String>,
@@ -189,6 +193,27 @@ pub struct Workspace {
     types: BTreeMap<String, String>,
     /// While files are written anew whether or not they say the same already.
     renew: bool,
+    /// What new pages have for an icon, but not the rows of databases.
+    pub new_icon: Option<String>,
+}
+
+/// What shows several databases at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overview {
+    /// Rows by their date.
+    Calendar,
+    /// Rows that can be ticked off.
+    Tasks,
+}
+
+impl Overview {
+    /// Whether a database has what it takes to be in there.
+    fn fits(self, database: &Database) -> bool {
+        match self {
+            Self::Calendar => database.day_property().is_some(),
+            Self::Tasks => database.done_property().is_some(),
+        }
+    }
 }
 
 impl Library for Workspace {
@@ -348,6 +373,7 @@ impl Workspace {
             vault: String::new(),
             types: BTreeMap::new(),
             renew: false,
+            new_icon: None,
         };
         let mut old = Vec::new();
         workspace.find_old(&workspace.root.clone(), &mut old)?;
@@ -1404,6 +1430,8 @@ impl Workspace {
         let folder = self.folder_of(parent)?;
         let now = Stamp::now();
         let id = fresh_id();
+        let is_row = parent.is_some_and(|parent| self.database(parent).is_some());
+        let icon = self.new_icon.clone().filter(|_| database.is_none() && !is_row);
         let node = Node {
             row: Row {
                 id: id.clone(),
@@ -1412,7 +1440,7 @@ impl Workspace {
                 edited: now,
                 values: BTreeMap::new(),
             },
-            look: Look::default(),
+            look: Look { icon, ..Look::default() },
             parent: parent.map(str::to_owned),
             database,
             body,
@@ -1652,6 +1680,45 @@ impl Workspace {
         self.state.favorites.retain(|favorite| favorite != id);
         if on {
             self.state.favorites.push(id.to_owned());
+        }
+        self.save_state()
+    }
+
+    // ------------------------------------------------------------ several databases at once
+
+    /// The databases that can be in there, by title.
+    pub fn fitting(&self, overview: Overview) -> Vec<&Node> {
+        let fits = |node: &&Node| node.database.as_ref().is_some_and(|own| overview.fits(own));
+        let mut all: Vec<&Node> = self.nodes.values().filter(fits).collect();
+        all.sort_by_key(|node| (node.title().to_lowercase(), node.row.id.clone()));
+        all
+    }
+
+    /// Those that are, by title: the chosen ones or, as long as none were ever chosen, all.
+    pub fn chosen(&self, overview: Overview) -> Vec<&Node> {
+        let chosen = match overview {
+            Overview::Calendar => &self.state.calendar,
+            Overview::Tasks => &self.state.tasks,
+        };
+        let mut all = self.fitting(overview);
+        if let Some(chosen) = chosen {
+            all.retain(|node| chosen.contains(&node.row.id));
+        }
+        all
+    }
+
+    pub fn choose(&mut self, overview: Overview, id: &str, on: bool) -> io::Result<()> {
+        let shown = self.chosen(overview).into_iter().map(|node| node.row.id.clone());
+        let shown: Vec<String> = shown.collect();
+        let chosen = match overview {
+            Overview::Calendar => &mut self.state.calendar,
+            Overview::Tasks => &mut self.state.tasks,
+        };
+        // Those that do not fit just now stay chosen, for when they do again.
+        let chosen = chosen.get_or_insert(shown);
+        chosen.retain(|other| other != id);
+        if on {
+            chosen.push(id.to_owned());
         }
         self.save_state()
     }
@@ -1986,12 +2053,6 @@ fn read_page(source: &str, name: &str, path: &Path) -> Node {
         folder: None,
         seen: None,
     }
-}
-
-/// Whether it is an emoji or a picture. Other apps put names of icons of their own there, and
-/// words could once be typed for one here.
-fn is_icon(text: &str) -> bool {
-    !text.is_ascii() || text.contains('/')
 }
 
 /// A database by its file alone, before what was done to it in Obsidian is taken in.
@@ -2737,11 +2798,69 @@ note: mine
         let folder = Folder::new();
         let mut workspace = folder.open();
         let goals = workspace.add_database(None, "Goals").unwrap();
-        for (icon, kept) in [("🎯", true), ("Attachments/a.png", true), ("goal", false)] {
+        for (icon, kept) in [("🎯", true), ("Attachments/a.png", true), ("symbol:target:red", true), ("goal", false)] {
             workspace.update(&goals, |node| node.look.icon = Some(icon.into())).unwrap();
             let read = folder.open().node(&goals).unwrap().look.icon.clone();
             assert_eq!(read.as_deref(), kept.then_some(icon));
         }
+    }
+
+    #[test]
+    fn new_pages_get_their_icon_but_rows_and_databases_do_not() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        workspace.new_icon = Some("symbol:book.fill:blue".into());
+        let page = workspace.add_page(None, "Page").unwrap();
+        let inner = workspace.add_page(Some(&page), "Inner").unwrap();
+        let tasks = workspace.add_database(None, "Tasks").unwrap();
+        let row = workspace.add_page(Some(&tasks), "Milk").unwrap();
+        let read = folder.open();
+        let icon = |id: &str| read.node(id).unwrap().look.icon.clone();
+        assert_eq!(icon(&page), workspace.new_icon);
+        assert_eq!(icon(&inner), workspace.new_icon);
+        assert_eq!((icon(&tasks), icon(&row)), (None, None));
+    }
+
+    #[test]
+    fn databases_are_seen_together_until_only_some_are_chosen() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let mut make = |title: &str, kinds: &[PropertyKind]| {
+            let id = workspace.add_database(None, title).unwrap();
+            let change = |database: &mut Database| {
+                database.properties.retain(|property| property.kind == PropertyKind::Title);
+                for kind in kinds {
+                    database.add_property(kind.label(), kind.clone());
+                }
+            };
+            workspace.update_database(&id, change).unwrap();
+            id
+        };
+        let chores = make("chores", &[PropertyKind::Checkbox, PropertyKind::Date]);
+        let work = make("Work", &[PropertyKind::Checkbox, PropertyKind::new_status()]);
+        make("Books", &[PropertyKind::Text]);
+        let titles = |workspace: &Workspace, overview| -> Vec<String> {
+            let chosen = workspace.chosen(overview).into_iter();
+            chosen.map(|node| node.title().to_owned()).collect()
+        };
+        assert_eq!(titles(&workspace, Overview::Tasks), ["chores", "Work"]);
+        assert_eq!(titles(&workspace, Overview::Calendar), ["chores"]);
+        workspace.choose(Overview::Tasks, &chores, false).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(titles(&workspace, Overview::Tasks), ["Work"]);
+        assert_eq!(titles(&workspace, Overview::Calendar), ["chores"]);
+
+        let milk = workspace.add_page(Some(&work), "Milk").unwrap();
+        for done in [true, false] {
+            let (property, value) = workspace.database(&work).unwrap().done_value(done).unwrap();
+            assert_eq!(value.plain(), if done { "Done" } else { "Not started" });
+            workspace.set_value(&milk, &property, value).unwrap();
+            let node = workspace.node(&milk).unwrap();
+            assert_eq!(workspace.database(&work).unwrap().is_done(&node.row), done);
+        }
+        workspace.choose(Overview::Tasks, &work, false).unwrap();
+        assert!(workspace.chosen(Overview::Tasks).is_empty());
+        assert_eq!(workspace.fitting(Overview::Tasks).len(), 2);
     }
 
     #[test]

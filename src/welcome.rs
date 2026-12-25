@@ -24,7 +24,7 @@ for a quote. Tab moves a line in, and Shift-Tab moves it back out.
 ## Moving things around
 
 Point at a block to see its handle on the left. Drag that to move the block, also beside another \
-one to make columns. Right-click for colors and more.
+one to make columns. Right-click for colours and more.
 
 ## A database
 

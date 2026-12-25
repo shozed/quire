@@ -11,19 +11,20 @@ use gpui::{App, AsyncWindowContext, Bounds, IntoElement, Point, Styled, Window, 
 use native_gpui::{Layer, NativeHost};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityElement, NSAccessibilityListRole,
     NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSGlassEffectView, NSScrollView,
-    NSScrollerStyle, NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindingRule,
+    NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSViewBoundsDidChangeNotification,
 };
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
-use objc2_quartz_core::{CAShapeLayer, CATransaction, kCAFillRuleEvenOdd};
+use objc2_foundation::{
+    NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
+};
 
+use crate::glass::{SHADE, cast_shadow, panel};
 use crate::ink::{Icon, Icons, attributes, contains, rect};
 
-/// Room for the shadow on every side.
-const SHADE: f64 = 44.;
 /// Between a line that parts two groups and the rows beside it.
 const APART: f64 = 5.;
 
@@ -165,7 +166,7 @@ pub enum ListEvent {
 
 type Tell = Rc<dyn Fn(&ListEvent, &mut Window, &mut App)>;
 
-/// As large as what it is in. A list that is higher than that scrolls.
+/// As large as what it is in. A list that is higher than that scrolls, but as in menus no bar says so.
 pub fn pick_list(
     list: List,
     tell: impl Fn(&ListEvent, &mut Window, &mut App) + 'static,
@@ -202,6 +203,9 @@ struct Ivars {
     list: RefCell<Option<List>>,
     /// The row that was chosen with the pointer last. That is not to scroll away from under it.
     pointed: Cell<Option<usize>>,
+    /// Whether it was scrolled by hand last, and not to show the chosen row. AppKit says that it has
+    /// scrolled only later, so that cannot be told from when it does.
+    by_hand: Cell<bool>,
     icons: Icons,
     tell: RefCell<Option<(AsyncWindowContext, Tell)>>,
 }
@@ -228,7 +232,7 @@ define_class!(
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
             let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
-            if contains(self.panel(), local) {
+            if contains(panel(self), local) {
                 unsafe { msg_send![super(self), hitTest: point] }
             } else {
                 std::ptr::null_mut()
@@ -259,6 +263,18 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, _: &NSEvent) {}
+
+        /// The pointer has come to another row without having moved.
+        #[unsafe(method(quireListScrolled:))]
+        fn scrolled(&self, _: &NSNotification) {
+            let parts = self.ivars().parts.get();
+            let (Some(parts), Some(window)) = (parts, self.window()) else {
+                return;
+            };
+            if self.ivars().by_hand.get() {
+                parts.rows.point_at(window.mouseLocationOutsideOfEventStream());
+            }
+        }
     }
 );
 
@@ -313,25 +329,33 @@ define_class!(
         // Not when it is entered, as a list that opens under the pointer was not pointed at.
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
-            self.point_at(event);
+            self.point_at(event.locationInWindow());
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            self.point_at(event);
+            self.point_at(event.locationInWindow());
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            self.point_at(event);
+            self.point_at(event.locationInWindow());
         }
 
         // As in a menu, what counts is where the button is let go.
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
-            if let (Some(list), Some(row)) = (self.ivars().load(), self.row_under(event)) {
+            if let (Some(list), Some(row)) = (self.ivars().load(), self.row_under(event.locationInWindow())) {
                 list.tell(ListEvent::Pick(row));
             }
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            if let Some(list) = self.ivars().load() {
+                list.ivars().by_hand.set(true);
+            }
+            unsafe { msg_send![super(self), scrollWheel: event] }
         }
 
         #[unsafe(method_id(accessibilityChildren))]
@@ -368,8 +392,9 @@ impl Rows {
         NSArray::from_retained_slice(&rows)
     }
 
-    fn row_under(&self, event: &NSEvent) -> Option<usize> {
-        let place = self.convertPoint_fromView(event.locationInWindow(), None);
+    /// The row at a place in the window.
+    fn row_under(&self, place: NSPoint) -> Option<usize> {
+        let place = self.convertPoint_fromView(place, None);
         if !contains(self.visibleRect(), place) {
             return None;
         }
@@ -379,8 +404,8 @@ impl Rows {
         list.as_ref()?.spans().iter().position(within)
     }
 
-    fn point_at(&self, event: &NSEvent) {
-        let (Some(list), Some(row)) = (self.ivars().load(), self.row_under(event)) else {
+    fn point_at(&self, place: NSPoint) {
+        let (Some(list), Some(row)) = (self.ivars().load(), self.row_under(place)) else {
             return;
         };
         let chosen = list.ivars().list.borrow().as_ref().map(|list| list.chosen);
@@ -434,6 +459,7 @@ impl PickList {
             parts: OnceCell::new(),
             list: RefCell::default(),
             pointed: Cell::default(),
+            by_hand: Cell::default(),
             icons: Icons::default(),
             tell: RefCell::default(),
         });
@@ -460,10 +486,18 @@ impl PickList {
         let scroll = NSScrollView::new(mtm);
         scroll.setDrawsBackground(false);
         scroll.setAutomaticallyAdjustsContentInsets(false);
-        scroll.setHasVerticalScroller(true);
-        scroll.setAutohidesScrollers(true);
-        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
         scroll.setDocumentView(Some(&rows));
+        let clip = scroll.contentView();
+        clip.setPostsBoundsChangedNotifications(true);
+        // SAFETY: The method takes a notification, and AppKit forgets the observer once it is gone.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                this.as_ref(),
+                sel!(quireListScrolled:),
+                Some(NSViewBoundsDidChangeNotification),
+                Some(clip.as_ref()),
+            );
+        }
 
         let line = NSBox::new(mtm);
         line.setBoxType(NSBoxType::Separator);
@@ -486,12 +520,6 @@ impl PickList {
         this
     }
 
-    /// The glass, which is all of it but the shadow.
-    fn panel(&self) -> NSRect {
-        let NSSize { width, height } = self.bounds().size;
-        rect(SHADE, SHADE, width - 2. * SHADE, height - 2. * SHADE)
-    }
-
     fn tell(&self, event: ListEvent) {
         let Some((cx, tell)) = self.ivars().tell.borrow().clone() else {
             return;
@@ -509,14 +537,13 @@ impl PickList {
         };
         self.arrange(parts, &list);
         let before = self.ivars().list.replace(Some(list.clone()));
-        if before.as_ref() == Some(&list) {
-            return;
-        }
-        parts.rows.setNeedsDisplay(true);
-        parts.head.setNeedsDisplay(true);
-        let other = before.is_none_or(|before| before.rows != list.rows);
-        if other || self.ivars().pointed.take() != Some(list.chosen) {
-            self.reveal(parts, &list);
+        if before.as_ref() != Some(&list) {
+            parts.rows.setNeedsDisplay(true);
+            parts.head.setNeedsDisplay(true);
+            let other = before.is_none_or(|before| before.rows != list.rows);
+            if other || self.ivars().pointed.take() != Some(list.chosen) {
+                self.reveal(parts, &list);
+            }
         }
     }
 
@@ -525,6 +552,7 @@ impl PickList {
         let Some((top, height)) = list.spans().get(list.chosen).copied() else {
             return;
         };
+        self.ivars().by_hand.set(false);
         let from = if list.chosen == 0 { 0. } else { top };
         let last = list.chosen + 1 == list.rows.len();
         let to = if last { list.length() } else { top + height };
@@ -534,12 +562,12 @@ impl PickList {
 
     fn arrange(&self, parts: &Parts, list: &List) {
         let sizes = list.dress.sizes();
-        let panel = self.panel();
+        let panel = panel(self);
         let NSSize { width, height } = panel.size;
         if parts.glass.frame() != panel {
             parts.glass.setFrame(panel);
             parts.content.setFrame(rect(0., 0., width, height));
-            self.cast_shadow(&parts.shade, panel, sizes.corner);
+            cast_shadow(&parts.shade, self, sizes.corner, 0.24);
         }
         if parts.glass.cornerRadius() != sizes.corner {
             parts.glass.setCornerRadius(sizes.corner);
@@ -557,31 +585,6 @@ impl PickList {
         parts.line.setFrame(rect(margin, below - 0.5, width - 2. * margin, 1.));
         parts.scroll.setFrame(rect(0., 0., width, below));
         parts.rows.setFrameSize(NSSize::new(width, list.length().max(below)));
-    }
-
-    /// Glass has next to no shadow of its own. What it lets through must not be darker for this one,
-    /// so there is none of it under the glass.
-    fn cast_shadow(&self, shade: &NSView, panel: NSRect, corner: f64) {
-        let bounds = self.bounds();
-        shade.setFrame(bounds);
-        let Some(layer) = shade.layer() else {
-            return;
-        };
-        let around = NSBezierPath::bezierPathWithRect(bounds);
-        around.appendBezierPath(&round(panel, corner));
-        around.setWindingRule(NSWindingRule::EvenOdd);
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        let hole = CAShapeLayer::new();
-        hole.setFrame(bounds);
-        hole.setPath(Some(&around.CGPath()));
-        hole.setFillRule(unsafe { kCAFillRuleEvenOdd });
-        layer.setShadowPath(Some(&round(panel, corner).CGPath()));
-        layer.setShadowOpacity(0.24);
-        layer.setShadowRadius(16.);
-        layer.setShadowOffset(NSSize::new(0., -8.));
-        unsafe { layer.setMask(Some(&hole)) };
-        CATransaction::commit();
     }
 
     // ------------------------------------------------------------ drawing

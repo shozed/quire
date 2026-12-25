@@ -9,7 +9,48 @@ pub enum Place {
     #[default]
     Nothing,
     Page(String),
+    /// Several databases by date.
+    Calendar,
+    /// What there is to do in several databases.
+    Tasks,
     Trash,
+}
+
+const CALENDAR: &str = "place:calendar";
+const TASKS: &str = "place:tasks";
+const TRASH: &str = "place:trash";
+
+impl Place {
+    /// What it is called where the sidebar and the settings tell places apart: the id of its page, or
+    /// something that no page has for an id.
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Place::Nothing => None,
+            Place::Page(id) => Some(id),
+            Place::Calendar => Some(CALENDAR),
+            Place::Tasks => Some(TASKS),
+            Place::Trash => Some(TRASH),
+        }
+    }
+
+    pub fn of(id: &str) -> Self {
+        match id {
+            CALENDAR => Place::Calendar,
+            TASKS => Place::Tasks,
+            TRASH => Place::Trash,
+            page => Place::Page(page.to_owned()),
+        }
+    }
+
+    /// The name and the symbol of one that is not a page.
+    pub fn label(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Place::Nothing | Place::Page(_) => None,
+            Place::Calendar => Some(("Calendar", "calendar")),
+            Place::Tasks => Some(("Tasks", "checklist")),
+            Place::Trash => Some(("Bin", "trash")),
+        }
+    }
 }
 
 pub struct Tab {
@@ -131,14 +172,14 @@ impl Tabs {
         }
     }
 
-    /// The pages in the tabs, and which of those is shown, to open them again another time.
-    pub fn pages(&self) -> (Vec<String>, usize) {
-        let page = |tab: &Tab| match &tab.place {
-            Place::Page(id) => Some(id.clone()),
-            _ => None,
+    /// What is in the tabs, by id, and which of those is shown, to open them again another time.
+    pub fn places(&self) -> (Vec<String>, usize) {
+        let kept = |tab: &Tab| {
+            let place = Some(&tab.place).filter(|place| **place != Place::Trash)?;
+            place.id().map(str::to_owned)
         };
-        let before = self.list[..self.shown].iter().filter_map(page).count();
-        (self.list.iter().filter_map(page).collect(), before)
+        let before = self.list[..self.shown].iter().filter_map(kept).count();
+        (self.list.iter().filter_map(kept).collect(), before)
     }
 }
 
@@ -151,7 +192,7 @@ mod tests {
     }
 
     fn look(tabs: &Tabs) -> (String, usize) {
-        (tabs.pages().0.concat(), tabs.shown())
+        (tabs.places().0.concat(), tabs.shown())
     }
 
     #[test]
@@ -198,11 +239,14 @@ mod tests {
     }
 
     #[test]
-    fn only_pages_are_remembered() {
-        let mut some = Tabs::new([Place::Trash, Place::Page("a".into()), Place::Page("b".into())], 2);
-        assert_eq!(some.pages(), (vec!["a".into(), "b".into()], 1));
+    fn all_but_the_bin_is_remembered() {
+        let mut some = Tabs::new([Place::Trash, Place::Page("a".into()), Place::Tasks], 2);
+        let (places, shown) = some.places();
+        assert_eq!((places.len(), shown), (2, 1));
+        let again: Vec<Place> = places.iter().map(|id| Place::of(id)).collect();
+        assert_eq!(again, [Place::Page("a".into()), Place::Tasks]);
         some.show(0);
-        assert_eq!(some.pages().1, 0);
+        assert_eq!(some.places().1, 0);
         assert_eq!(Tabs::new([], 5).len(), 1);
     }
 }
