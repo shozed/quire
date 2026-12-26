@@ -4,20 +4,20 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, ScrollHandle,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px,
-    size,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render,
+    ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, prelude::*,
+    px, size,
 };
 use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_family};
 use native_gpui::{
     ColorWellStyle, ControlSize, Layer, MenuEntry, NativeHost, NativeSidebar, SidebarOptions,
-    SurfaceAnchor, chrome_host, focus_gpui, native_anchor, native_button, native_color_well, native_popup,
-    native_root, native_scroll_bars, native_segmented, native_switch, window_options,
+    SurfaceAnchor, chrome_host, focus_gpui, native_anchor, native_button, native_color_well,
+    native_popup, native_root, native_scroll_bars, native_segmented, native_switch, window_options,
 };
 use objc2::MainThreadOnly;
 use objc2_app_kit::{
-    NSImage, NSImageNameApplicationIcon, NSImageScaling, NSImageView, NSToolbar,
-    NSWindow, NSWindowTitleVisibility, NSWindowToolbarStyle,
+    NSImage, NSImageNameApplicationIcon, NSImageScaling, NSImageView, NSToolbar, NSWindow,
+    NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::ns_string;
 use quire_core::Color;
@@ -31,25 +31,37 @@ use crate::settings_sidebar::{self, Pane, SettingsSidebar, SidebarEvent};
 use crate::{prefs, theme};
 
 const WIDTH: f32 = 725.;
-/// Enough for all pages but the last, which scrolls, and for the smallest screen.
-const HEIGHT: f32 = 440.;
+/// Enough for the longest page. On a screen that is too small for it, the window is lower, and that page
+/// scrolls.
+const HEIGHT: f32 = 674.;
+/// What is left free of a small screen, above and below the window together.
+const MARGIN: f32 = 40.;
 const SIDEBAR: f32 = settings_sidebar::WIDTH as f32;
 /// All pop-up buttons are as wide.
 const CHOICE: f32 = 220.;
 
-const APPEARANCES: [Option<Appearance>; 3] = [None, Some(Appearance::Light), Some(Appearance::Dark)];
+const APPEARANCES: [Option<Appearance>; 3] =
+    [None, Some(Appearance::Light), Some(Appearance::Dark)];
 
 /// What the app is made with, and where that is from.
 const PARTS: [(&str, &str, &str); 2] = [
-    ("GPUI", "Draws the pages", "https://github.com/zed-industries/zed"),
-    ("NativeGPUI", "Brings in the controls of the Mac", "https://github.com/Cafekery/NativeGPUI"),
+    (
+        "GPUI",
+        "Draws the pages",
+        "https://github.com/zed-industries/zed",
+    ),
+    (
+        "NativeGPUI",
+        "Brings in the controls of the Mac",
+        "https://github.com/Cafekery/NativeGPUI",
+    ),
 ];
 /// Who tried it out before others did, and their pages.
 const TESTERS: [(&str, &str, &str); 4] = [
     ("Alex", "thealonealex.dev", "https://thealonealex.dev"),
-    ("Ben", "bs.mt", "https://bs.mt"),
-    ("Luiggi", "luiggi.nekoweb.org", "https://luiggi.nekoweb.org"),
+    ("Ben", "ben.mt", "https://ben.mt"),
     ("Laura", "laurathiel.com", "https://laurathiel.com"),
+    ("Luiggi", "luiggi.nekoweb.org", "https://luiggi.nekoweb.org"),
 ];
 /// Tells the app's icon apart from the other native views of the window.
 const ICON: u64 = u64::from_be_bytes(*b"quireapp");
@@ -75,14 +87,18 @@ pub struct SettingsView {
 /// Opens the window, or brings it to the front. Without a page to show, that is the first one, or the one
 /// that is there.
 pub fn open(pane: Option<Pane>, cx: &mut App) {
-    let there = cx.windows().into_iter().find_map(|window| window.downcast::<SettingsView>());
+    let there = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<SettingsView>());
     if let Some(window) = there {
-        let show = move |view: &mut SettingsView, window: &mut Window, cx: &mut Context<SettingsView>| {
-            if let Some(pane) = pane {
-                view.show(pane, None, window, cx);
-            }
-            window.activate_window();
-        };
+        let show =
+            move |view: &mut SettingsView, window: &mut Window, cx: &mut Context<SettingsView>| {
+                if let Some(pane) = pane {
+                    view.show(pane, None, window, cx);
+                }
+                window.activate_window();
+            };
         // What is chosen in the menu bar goes through the front window, which is busy until then.
         cx.defer(move |cx| {
             window.update(cx, show).ok();
@@ -90,7 +106,11 @@ pub fn open(pane: Option<Pane>, cx: &mut App) {
         return;
     }
     let pane = pane.unwrap_or(Pane::General);
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    let room = cx
+        .primary_display()
+        .map(|display| display.visible_bounds().size.height - px(MARGIN));
+    let height = room.map_or(px(HEIGHT), |room| room.min(px(HEIGHT)));
+    let bounds = Bounds::centered(None, size(px(WIDTH), height), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -103,7 +123,9 @@ pub fn open(pane: Option<Pane>, cx: &mut App) {
         ..window_options()
     };
     let opened = cx.open_window(options, |window, cx| {
-        window.observe_window_appearance(|window, _| window.refresh()).detach();
+        window
+            .observe_window_appearance(|window, _| window.refresh())
+            .detach();
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -157,7 +179,9 @@ fn install_sidebar(
         SidebarEvent::Left => focus_gpui(window),
     });
     let sidebar = own.and_then(|own| {
-        SettingsSidebar::install(&own, pane, window, cx, move |event, window, cx| tell(&event, window, cx))
+        SettingsSidebar::install(&own, pane, window, cx, move |event, window, cx| {
+            tell(&event, window, cx)
+        })
     });
     (frame, sidebar)
 }
@@ -183,7 +207,9 @@ fn app_icon(side: f32) -> impl IntoElement {
             let host = NativeHost::get(window, cx);
             host.place(ICON, Layer::Above, bounds, mask, |mtm, _| {
                 let view = NSImageView::new(mtm);
-                view.setImage(NSImage::imageNamed(unsafe { NSImageNameApplicationIcon }).as_deref());
+                view.setImage(
+                    NSImage::imageNamed(unsafe { NSImageNameApplicationIcon }).as_deref(),
+                );
                 view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
                 view
             });
@@ -196,10 +222,16 @@ fn app_icon(side: f32) -> impl IntoElement {
 pub fn group(rows: Vec<AnyElement>) -> gpui::Div {
     let rows = rows.into_iter().enumerate().map(|(index, row)| {
         div()
-            .when(index > 0, |line| line.border_t_1().border_color(theme::separator()))
+            .when(index > 0, |line| {
+                line.border_t_1().border_color(theme::separator())
+            })
             .child(row)
     });
-    div().rounded(px(10.)).px(px(12.)).bg(theme::label().opacity(0.04)).children(rows)
+    div()
+        .rounded(px(10.))
+        .px(px(12.))
+        .bg(theme::label().opacity(0.04))
+        .children(rows)
 }
 
 /// The same under what they are about.
@@ -208,7 +240,12 @@ fn section(title: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(div().px(px(10.)).font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(
+            div()
+                .px(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
         .child(group(rows))
 }
 
@@ -224,7 +261,13 @@ fn row(title: &'static str, control: impl IntoElement) -> gpui::Div {
 
 impl SettingsView {
     /// Shows a page, and has the row stand out that was looked for.
-    fn show(&mut self, pane: Pane, found: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(
+        &mut self,
+        pane: Pane,
+        found: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pane != pane {
             self.icons = None;
         }
@@ -253,7 +296,9 @@ impl SettingsView {
         let mut names: Vec<Option<String>> = vec![None, None];
         names.extend(all.iter().filter(|name| **name != usual).cloned().map(Some));
         let chosen = own.and_then(|own| {
-            names.iter().position(|name| name.as_deref() == Some(own.as_ref()))
+            names
+                .iter()
+                .position(|name| name.as_deref() == Some(own.as_ref()))
         });
         // The usual one, a line, and then all others.
         let entries = names.iter().enumerate().map(|(index, name)| match name {
@@ -266,7 +311,9 @@ impl SettingsView {
             .width(px(CHOICE))
             .on_change(move |index, _, cx| {
                 let font = names.get(*index).cloned().flatten();
-                prefs::change(cx, |prefs| prefs.fonts[face as usize] = font.map(Into::into));
+                prefs::change(cx, |prefs| {
+                    prefs.fonts[face as usize] = font.map(Into::into)
+                });
             });
         let sample = div()
             .font_family(prefs::font(face))
@@ -294,7 +341,9 @@ impl SettingsView {
             .entries(none.into_iter().chain(colors))
             .width(px(CHOICE))
             .on_change(|index, _, cx| {
-                let color = index.checked_sub(2).and_then(|index| Color::ALL.get(index).copied());
+                let color = index
+                    .checked_sub(2)
+                    .and_then(|index| Color::ALL.get(index).copied());
                 prefs::change(cx, |prefs| prefs.code = color);
             });
         let sample = div().flex().pt(px(2.)).child(
@@ -384,8 +433,15 @@ impl SettingsView {
             Some(own) => icon(own, Path::new(""), px(20.)),
             None => theme::symbol("doc.text", px(16.), SystemColor::SecondaryLabel),
         };
-        let button = native_button("icon", if own.is_some() { "Change…" } else { "Choose…" })
-            .on_click(cx.listener(|view, _, window, cx| view.toggle_icons(window, cx)));
+        let button = native_button(
+            "icon",
+            if own.is_some() {
+                "Change…"
+            } else {
+                "Choose…"
+            },
+        )
+        .on_click(cx.listener(|view, _, window, cx| view.toggle_icons(window, cx)));
         let control = div()
             .flex()
             .items_center()
@@ -441,27 +497,40 @@ impl SettingsView {
                 return row;
             }
             let shade = system_color(SystemColor::ControlAccent).opacity(0.16);
-            div().mx(px(-8.)).px(px(8.)).rounded(px(7.)).bg(shade).child(row).into_any_element()
+            div()
+                .mx(px(-8.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .bg(shade)
+                .child(row)
+                .into_any_element()
         };
         rows.into_iter().enumerate().map(mark).collect()
     }
 
     fn draw_about(&self) -> AnyElement {
-        let line = |name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
-            let button = native_button(name, does).on_click(move |_, _, cx| cx.open_url(place));
-            let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .min_h(px(48.))
-                .child(div().flex_1().min_w_0().child(name).child(what))
-                .child(button)
-                .into_any_element()
-        };
+        let line =
+            |name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
+                let button = native_button(name, does).on_click(move |_, _, cx| cx.open_url(place));
+                let what = div()
+                    .text_size(px(12.))
+                    .text_color(theme::secondary())
+                    .child(what);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .min_h(px(48.))
+                    .child(div().flex_1().min_w_0().child(name).child(what))
+                    .child(button)
+                    .into_any_element()
+            };
         let parts = PARTS.map(|(name, what, place)| line(name, what, "View on GitHub", place));
         let testers = TESTERS.map(|(name, page, place)| line(name, page, "Visit Website", place));
-        let name = div().text_size(px(26.)).font_weight(FontWeight::BOLD).child("Quire");
+        let name = div()
+            .text_size(px(26.))
+            .font_weight(FontWeight::BOLD)
+            .child("Quire");
         let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
         let about = div()
             .flex()
@@ -471,14 +540,21 @@ impl SettingsView {
             .child(app_icon(96.))
             .child(name)
             .child(div().text_color(theme::secondary()).child(version))
-            .child(div().pt(px(4.)).child(concat!(env!("CARGO_PKG_DESCRIPTION"), ".")));
+            .child(
+                div()
+                    .pt(px(4.))
+                    .child(concat!(env!("CARGO_PKG_DESCRIPTION"), ".")),
+            );
         div()
             .flex()
             .flex_col()
             .gap(px(20.))
             .child(about)
             .child(section("Made With", self.mark(0, parts.into())))
-            .child(section("Beta Testers", self.mark(PARTS.len(), testers.into())))
+            .child(section(
+                "Beta Testers",
+                self.mark(PARTS.len(), testers.into()),
+            ))
             .into_any_element()
     }
 
@@ -491,7 +567,8 @@ impl SettingsView {
             ],
             Pane::Sidebar => vec![group(self.mark(0, Self::draw_tiles())).into_any_element()],
             Pane::Fonts => {
-                let fonts = [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));
+                let fonts =
+                    [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));
                 vec![section("Fonts of Pages", self.mark(0, fonts.into())).into_any_element()]
             }
             Pane::Colors => vec![
@@ -504,7 +581,13 @@ impl SettingsView {
             }
             Pane::About => vec![self.draw_about()],
         };
-        div().flex().flex_col().gap(px(16.)).pb(px(20.)).children(sections).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .pb(px(20.))
+            .children(sections)
+            .into_any_element()
     }
 }
 
