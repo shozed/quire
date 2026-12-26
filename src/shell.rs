@@ -143,7 +143,7 @@ pub struct Shell {
     sidebar: Option<NativeSidebar>,
     /// Ids of the favourites, where the sidebar's menus can see them.
     favorites: Rc<RefCell<Vec<String>>>,
-    /// The row of the sidebar that was clicked last. A favourite is there twice.
+    /// What was clicked last in the sidebar. A favourite is there twice, once as a row or a large button.
     picked: RefCell<Option<String>>,
     /// And those of databases.
     databases: Rc<RefCell<Vec<String>>>,
@@ -572,6 +572,15 @@ impl Shell {
         } else {
             self.go(place, window, cx);
         }
+    }
+
+    /// As `follow`, from the sidebar, where `picked` was clicked.
+    fn follow_from(&mut self, picked: &str, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        // With ⌘ it opens behind this one, which stays the one that is selected.
+        if !NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command) {
+            *self.picked.borrow_mut() = Some(picked.to_owned());
+        }
+        self.follow(place, window, cx);
     }
 
     /// As `follow`. One without a title has just been made, or still wants one.
@@ -1401,8 +1410,7 @@ impl Shell {
                 Some(id) => Place::of(id.strip_prefix(FAVORITE).unwrap_or(id)),
                 None => return,
             };
-            *shell.picked.borrow_mut() = id.as_deref().map(str::to_owned);
-            shell.follow(place, window, cx);
+            shell.follow_from(id.as_deref().unwrap_or_default(), place, window, cx);
         }));
         let (favorites, databases) = (self.favorites.clone(), self.databases.clone());
         let menu = move |id: &str| {
@@ -1513,7 +1521,12 @@ impl Shell {
                 cx.update(|window, cx| {
                     shell.update(cx, |shell, cx| match act {
                         Some(act) => shell.act(act, &id, window, cx),
-                        None => shell.follow(Place::of(&id), window, cx),
+                        None => match Place::of(&id) {
+                            place @ Place::Page(_) => {
+                                shell.follow_from(&format!("{FAVORITE}{id}"), place, window, cx);
+                            }
+                            place => shell.follow_from(&id, place, window, cx),
+                        },
                     })
                 })
                 .ok();
@@ -1525,6 +1538,9 @@ impl Shell {
     /// The large buttons of the sidebar, by the row they are in.
     fn tiles(&self, workspace: &Workspace) -> Vec<(&'static str, Vec<Tile>)> {
         let here = self.tabs.here().place.id();
+        // A page is also further down in the sidebar, and is selected there unless this was clicked.
+        let picked = self.picked.borrow();
+        let picked = picked.as_deref().and_then(|id| id.strip_prefix(FAVORITE));
         let tile = |id: &str, title: &str, icon, count, usual| Tile {
             id: id.to_owned(),
             title: title.to_owned(),
@@ -1556,7 +1572,8 @@ impl Shell {
             let count = database.map(|database| {
                 workspace.rows(id).filter(|row| !database.is_done(row)).count()
             });
-            tile(id, node.title(), icon, count, usual)
+            let tile = tile(id, node.title(), icon, count, usual);
+            Tile { open: tile.open && picked == Some(id.as_str()), ..tile }
         };
         let overviews = [
             (Place::Calendar, Overview::Calendar, Color::Red),
@@ -1655,6 +1672,12 @@ impl Shell {
             Some(sidebar_item(place.id()?.to_owned(), name).symbol(symbol))
         };
         self.day.set(Stamp::today().date);
+        let here = self.tabs.here().place.id();
+        // A favourite that was clicked stays the one that is selected, for as long as it is shown.
+        self.picked.borrow_mut().take_if(|picked| {
+            let own = picked.strip_prefix(FAVORITE);
+            own.is_none() || own != here || !favorites.iter().any(|node| Some(node.row.id.as_str()) == own)
+        });
         let tiles = self.tiles(workspace);
         let ids = tiles.iter().flat_map(|(_, tiles)| tiles).map(|tile| &tile.id);
         *self.tints.borrow_mut() =
@@ -1700,15 +1723,13 @@ impl Shell {
         if let Some(window) = sidebar.window_frame_window() {
             tiles::refresh(&window);
         }
-        let here = self.tabs.here().place.id();
-        // A favourite that was clicked stays the one that is selected, for as long as it is shown.
-        let mut picked = self.picked.borrow_mut();
-        let favorite = |id: &str| !self.tiles.favorites && self.favorites.borrow().iter().any(|one| one == id);
-        let own = picked.as_deref().map(|id| id.strip_prefix(FAVORITE).unwrap_or(id));
-        if own.is_none() || own != here || !own.is_some_and(favorite) {
-            *picked = None;
-        }
-        sidebar.set_selected(picked.as_deref().or(here));
+        let picked = self.picked.borrow();
+        sidebar.set_selected(match picked.as_deref() {
+            // Large buttons are no rows, and show it themselves.
+            Some(_) if self.tiles.favorites => None,
+            Some(favorite) => Some(favorite),
+            None => here,
+        });
     }
 
     /// The toolbar's menu, for the page that is open.
