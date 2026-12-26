@@ -595,6 +595,7 @@ impl Render for PageView {
                 .child(name)
         };
         let extras = div()
+            .id("extras")
             .flex()
             .gap_2()
             .h(px(24.))
@@ -636,7 +637,7 @@ impl Render for PageView {
         // An icon reaches up into the cover, over where the path would be. The path goes below it
         // then, in place of the buttons, as there is nothing left to add.
         let (above, extras) = if has_cover && shown.is_some() && path.is_some() {
-            let row = div().flex().items_center().h(px(24.));
+            let row = div().id("extras").flex().items_center().h(px(24.));
             (None, row.children(path))
         } else {
             (path, extras)

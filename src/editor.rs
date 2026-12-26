@@ -187,6 +187,8 @@ pub struct Editor {
     drop: Option<(BlockId, Side)>,
     /// Set when the caret should be brought into view once it has been laid out.
     reveal: bool,
+    /// That it was put off once, since the text the caret is in had yet to take the place of a table.
+    reveal_late: bool,
     caret_on: bool,
     blink: Option<Task<()>>,
     /// Pixels to a point of the screen the page was last drawn on.
@@ -344,6 +346,7 @@ impl Editor {
             embeds: HashMap::new(),
             drop: None,
             reveal: false,
+            reveal_late: false,
             caret_on: true,
             blink: None,
             scale: window.scale_factor(),
@@ -1357,8 +1360,8 @@ impl Editor {
             .on_click(cx.listener(move |editor, _, window, cx| {
                 if let Some(index) = editor.document.index_of(id) {
                     window.focus(&editor.focus, cx);
-                    let end = editor.document.blocks()[index].text.as_str().len();
-                    editor.document.place(Pos::new(index, end), false);
+                    // The text opens where this line is, so the page need not move.
+                    editor.document.place(Pos::new(index, 0), false);
                     editor.touched(cx);
                 }
             }));
@@ -2654,6 +2657,7 @@ impl Editor {
                 .child(theme::symbol(name, px(12.), SystemColor::TertiaryLabel))
         };
         div()
+            .id(("handle", id.0))
             .absolute()
             .left(-GRIP)
             .map(|handle| match beside {
@@ -3035,11 +3039,19 @@ impl Editor {
         Some(floating(place, content))
     }
 
-    fn bring_caret_into_view(&mut self) {
+    fn bring_caret_into_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.reveal) {
             return;
         }
         let head = self.document.selection.head;
+        let into = self.document.blocks()[head.block].id;
+        let is_query = self.embeds.get(&into).is_some_and(|embed| embed.query.is_some());
+        if is_query && !self.laid.borrow().contains_key(&into) && !self.reveal_late {
+            self.reveal = true;
+            self.reveal_late = true;
+            return cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        self.reveal_late = false;
         let laid = self.laid.borrow();
         let rows = self.rows.borrow();
         let id = self.document.blocks()[head.block].id;
@@ -3056,7 +3068,8 @@ impl Editor {
         if caret.top() < top {
             self.scroll_by(top - caret.top());
         } else if caret.bottom() > bottom {
-            self.scroll_by(bottom - caret.bottom());
+            // Of what is higher than the window, the beginning is shown.
+            self.scroll_by((bottom - caret.bottom()).max(top - caret.top()));
         }
     }
 }
@@ -3547,7 +3560,7 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.scale = window.scale_factor();
         self.embed(window, cx);
-        self.bring_caret_into_view();
+        self.bring_caret_into_view(window, cx);
         // Something else has the keys now. AppKit has to know while the field is still there.
         if self.link.as_ref().is_some_and(|bar| !bar.focus.is_focused(window)) {
             self.link = None;

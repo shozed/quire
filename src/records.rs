@@ -2623,8 +2623,10 @@ impl Records {
                 ))
                 .children(self.popover_at(&Spot::View(menu), cx))
         });
+        // Only what has an id is drawn again when the pointer comes over it.
         let tool = |symbol: &'static str| {
             div()
+                .id(symbol)
                 .p(px(5.))
                 .rounded_md()
                 .cursor(CursorStyle::PointingHand)
@@ -2688,13 +2690,14 @@ impl Records {
                     .ml_1()
                     .flex()
                     .flex_none()
-                    .overflow_hidden()
                     .rounded_full()
                     .bg(theme::accent())
                     .text_color(gpui::white())
                     .font_weight(FontWeight::MEDIUM)
                     .child(
                         half("new-row")
+                            // Each half has its own round end, as that of the whole does not cut it off.
+                            .map(|half| if gathers { half.rounded_full() } else { half.rounded_l_full() })
                             .pl(px(12.))
                             .pr(px(if gathers { 12. } else { 7. }))
                             .child("New")
@@ -2708,6 +2711,7 @@ impl Records {
                             self.menu(
                                 "new-from",
                                 half("new-from-half")
+                                    .rounded_r_full()
                                     .h_full()
                                     .pl(px(6.))
                                     .pr(px(9.))
@@ -2944,6 +2948,7 @@ impl Records {
             let grip = property.id.clone();
             let width = self.width(view, property);
             let label = div()
+                .id(SharedString::from(format!("name-{place}-{id}")))
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -3006,6 +3011,7 @@ impl Records {
             .menu(
                 format!("add-property-{place}"),
                 div()
+                    .id(SharedString::from(format!("add-property-button-{place}")))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -3058,6 +3064,7 @@ impl Records {
                     .when(title, |cell| {
                         cell.child(
                             div()
+                                .id(SharedString::from(format!("beside-{key}")))
                                 .absolute()
                                 .right_1()
                                 .invisible()
@@ -3130,6 +3137,7 @@ impl Records {
                 (calculation.label(), text)
             });
             let label = div()
+                .id(SharedString::from(format!("sum-{place}-{id}")))
                 .flex()
                 .justify_end()
                 .items_baseline()
@@ -3353,9 +3361,12 @@ impl Records {
     fn preview(&self, data: &Database, view: &View, row: &Row, cx: &App) -> AnyElement {
         let workspace = self.workspace(cx);
         let root = workspace.root();
+        // The card does not cut off what is in its corners. This is inside of its border.
+        let round = px(7.);
         let frame = div()
             .w_full()
             .h(px(128.))
+            .rounded_t(round)
             .overflow_hidden()
             .bg(theme::inset())
             .border_b_1()
@@ -3366,7 +3377,7 @@ impl Records {
             } else {
                 img(root.join(path))
             };
-            shown.size_full().object_fit(ObjectFit::Cover)
+            shown.size_full().rounded_t(round).object_fit(ObjectFit::Cover)
         };
         if let Some(says) = data.picture(&self.seen(cx), view, row) {
             if says.contains("://") {
@@ -3975,6 +3986,7 @@ impl Records {
             .map(|property| {
                 let id = property.id.clone();
                 let label = div()
+                    .id(SharedString::from(format!("label-{id}")))
                     .flex()
                     .items_center()
                     .gap(px(7.))
@@ -4031,6 +4043,7 @@ impl Records {
             .menu(
                 "add-property",
                 div()
+                    .id("add-property-button")
                     .flex()
                     .items_center()
                     .gap(px(7.))
