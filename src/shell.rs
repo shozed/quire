@@ -6,12 +6,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use chrono::{Datelike, NaiveDate};
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Pixels,
     Render, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use native_gpui::sidebar::{
-    NativeSidebar, SidebarExpand, SidebarItem, SidebarMetrics, SidebarMove, SidebarOptions,
+    NativeSidebar, SidebarExpand, SidebarItem, SidebarMove, SidebarOptions,
     sidebar_group, sidebar_item,
 };
 use native_gpui::tokens::SystemColor;
@@ -27,11 +28,12 @@ use objc2_app_kit::{
     NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSView,
 };
 use objc2_foundation::{NSObjectProtocol, NSString};
+use quire_core::Color;
 use quire_core::date::Stamp;
 use quire_core::icon::Symbol;
 use quire_core::store::{Node, Overview, Typeface, Workspace};
 
-use crate::agenda::{Agenda, AgendaEvent};
+use crate::agenda::{self, Agenda, AgendaEvent};
 use crate::ask::{self, Trouble};
 use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
@@ -39,7 +41,7 @@ use crate::emblem;
 use crate::ink::{Icon, icon_of};
 use crate::keys::*;
 use crate::library::Library;
-use crate::menu::Menu;
+use crate::menu::{self, Menu};
 use crate::menus;
 use crate::nesting::{self, Nested, Row};
 use crate::page::{PageEvent, PageView};
@@ -53,11 +55,15 @@ use crate::tab_bar::{Face, Shown, TabBar, TabEvent};
 use crate::tabs::{Place, Tab, Tabs};
 use crate::tex;
 use crate::theme;
+use crate::tiles::{self, Tile, TileEvent};
 use crate::top_bar::top_bar;
 use crate::trade;
 
 const FAVORITE: &str = "favorite:";
 const PAGES: &str = "group:pages";
+/// The rows of the sidebar that have large buttons in them.
+const OVERVIEW_TILES: &str = "tiles:overviews";
+const FAVORITE_TILES: &str = "tiles:favorites";
 /// The toolbar item to go back and forward.
 const STEPS: &str = "steps";
 /// The toolbar item with the tabs.
@@ -73,6 +79,8 @@ enum Act {
     NewPage,
     NewDatabase,
     Favorite,
+    /// The colour of its large button in the sidebar.
+    Color(Option<Color>),
     Duplicate,
     Move,
     CopyLink,
@@ -137,6 +145,8 @@ pub struct Shell {
     favorites: Rc<RefCell<Vec<String>>>,
     /// And those of databases.
     databases: Rc<RefCell<Vec<String>>>,
+    /// And the colours that were chosen for large buttons.
+    tints: Rc<RefCell<HashMap<String, Color>>>,
     page: Option<Entity<PageView>>,
     /// The calendar or the tasks, if that is what is shown.
     agenda: Option<Entity<Agenda>>,
@@ -151,6 +161,9 @@ pub struct Shell {
     focus: FocusHandle,
     /// The colours that the sidebar and the tabs are drawn in, which GPUI does not draw again.
     colors: prefs::Palette,
+    /// What the sidebar has large buttons for, and the day it was filled on, which they show.
+    tiles: prefs::Tiles,
+    day: Cell<NaiveDate>,
     /// The sidebar or toolbar no longer shows what is there.
     stale: bool,
     /// Went wrong, and has yet to be told.
@@ -190,13 +203,15 @@ fn greeting(symbol: &'static str, title: &'static str, text: &'static str) -> gp
         )
 }
 
-/// `whole` for the toolbar's menu, which has what is about the page itself too.
+/// `whole` for the toolbar's menu, which has what is about the page itself too. `colors` are for that of
+/// its large button in the sidebar, if it has one.
 fn page_menu(
     node: Option<&Node>,
     database: bool,
     favorite: bool,
     template: bool,
     whole: bool,
+    colors: Menu<Act>,
 ) -> Menu<Act> {
     let look = node.map(|node| node.look.clone()).unwrap_or_default();
     let star = if favorite {
@@ -236,6 +251,7 @@ fn page_menu(
                 .separator()
         })
         .item(star.0, star.1, Act::Favorite)
+        .submenu("Colour", "paintpalette", colors)
         .when(whole, |menu| {
             menu.when(!database, |menu| {
                 let small = MenuEntry::item("Small Text")
@@ -326,6 +342,7 @@ impl Shell {
             sidebar: None,
             favorites: Rc::default(),
             databases: Rc::default(),
+            tints: Rc::default(),
             page: None,
             agenda: None,
             trash_scroll: ScrollHandle::new(),
@@ -334,6 +351,8 @@ impl Shell {
             tab_bar: None,
             hint: None,
             colors: prefs::get().colors,
+            tiles: prefs::get().tiles,
+            day: Cell::new(Stamp::today().date),
             palette: None,
             asked: false,
             focus: cx.focus_handle(),
@@ -464,6 +483,8 @@ impl Shell {
             (Place::Page(id), Some(library)) => library.read(cx).workspace.node(id).is_none(),
             _ => false,
         };
+        // Another day may have begun, which the calendar's large button shows.
+        self.stale |= self.tiles.overviews && self.day.get() != Stamp::today().date;
         if gone {
             self.page = None;
             self.tabs.here_mut().place = Place::Nothing;
@@ -900,7 +921,7 @@ impl Shell {
             return;
         };
         match act {
-            Act::NewTab => self.open_behind(Place::Page(id.to_owned()), cx),
+            Act::NewTab => self.open_behind(Place::of(id), cx),
             Act::NewPage => self.create(Some(id.to_owned()), "", false, window, cx),
             Act::NewDatabase => self.create(Some(id.to_owned()), "", true, window, cx),
             Act::Favorite => {
@@ -908,6 +929,9 @@ impl Shell {
                 self.attempt("change the favourites", cx, |workspace| {
                     workspace.set_favorite(id, on)
                 });
+            }
+            Act::Color(color) => {
+                self.attempt("change the colour", cx, |workspace| workspace.set_tile_color(id, color));
             }
             Act::Duplicate => {
                 let copy = self.attempt("copy the page", cx, |workspace| workspace.duplicate(id));
@@ -1384,7 +1408,7 @@ impl Shell {
             }
             let favorite = favorites.borrow().iter().any(|favorite| favorite == id);
             let database = databases.borrow().iter().any(|database| database == id);
-            page_menu(None, database, favorite, false, false)
+            page_menu(None, database, favorite, false, false, Menu::new())
         };
         let shown = menu.clone();
         let entity = cx.entity();
@@ -1423,6 +1447,12 @@ impl Shell {
             }
             shell.settings.save();
         }));
+        // Something to measure, until it is filled below.
+        sidebar.update(&[
+            sidebar_item("tiles:row", ""),
+            sidebar_group("tiles:group", "").child(sidebar_item("tiles:inner", "")),
+        ]);
+        self.install_tiles(&sidebar, window, cx);
         let shell = cx.weak_entity();
         let app = window.to_async(cx);
         nesting::install(PAGES, move |nested| {
@@ -1443,6 +1473,100 @@ impl Shell {
                 sidebar.set_expanded(&id, true);
             }
         }
+    }
+
+    fn install_tiles(&self, sidebar: &NativeSidebar, window: &Window, cx: &Context<Self>) {
+        let Some(own) = sidebar.window_frame_window() else {
+            return;
+        };
+        let (favorites, databases) = (self.favorites.clone(), self.databases.clone());
+        let tints = self.tints.clone();
+        let menu = Rc::new(move |id: &str| {
+            let colors = menu::colors(tints.borrow().get(id).copied(), Act::Color);
+            if Place::of(id).label().is_some() {
+                return Menu::new()
+                    .item("Open in New Tab", "macwindow.badge.plus", Act::NewTab)
+                    .separator()
+                    .submenu("Colour", "paintpalette", colors);
+            }
+            let is_in = |ids: &RefCell<Vec<String>>| ids.borrow().iter().any(|other| other == id);
+            page_menu(None, is_in(&databases), is_in(&favorites), false, false, colors)
+        });
+        let shell = cx.weak_entity();
+        let app = window.to_async(cx);
+        let entries = menu.clone();
+        tiles::install(&own, move |id| entries(id).entries, move |id, event| {
+            let (shell, id) = (shell.clone(), id.to_owned());
+            let act = match event {
+                TileEvent::Open => None,
+                TileEvent::Picked(index) => match menu(&id).picks.get(index).cloned() {
+                    Some(Some(act)) => Some(act),
+                    _ => return,
+                },
+            };
+            // AppKit is in the middle of the click.
+            app.spawn(async move |cx| {
+                cx.update(|window, cx| {
+                    shell.update(cx, |shell, cx| match act {
+                        Some(act) => shell.act(act, &id, window, cx),
+                        None => shell.follow(Place::of(&id), window, cx),
+                    })
+                })
+                .ok();
+            })
+            .detach();
+        });
+    }
+
+    /// The large buttons of the sidebar, by the row they are in.
+    fn tiles(&self, workspace: &Workspace) -> Vec<(&'static str, Vec<Tile>)> {
+        let here = self.tabs.here().place.id();
+        let tile = |id: &str, title: &str, icon, count, usual| Tile {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            icon,
+            color: workspace.tile_color(id).unwrap_or(usual),
+            count,
+            open: here == Some(id),
+        };
+        let overview = |(place, overview, usual): (Place, Overview, Color)| {
+            let (title, symbol) = place.label()?;
+            let icon = match overview {
+                Overview::Calendar => Icon::Chosen(format!("{}.calendar", self.day.get().day()), None),
+                Overview::Tasks => Icon::Symbol(symbol),
+            };
+            let count = self.tiles.counts.then(|| agenda::count(workspace, overview));
+            Some(tile(place.id()?, title, icon, count, usual))
+        };
+        let turns = tiles::turns(workspace.favorites().map(|node| node.row.id.as_str()));
+        let favorite = |(node, turn): (&Node, Color)| {
+            let id = &node.row.id;
+            let icon = icon_of(node, workspace);
+            let own = match icon {
+                Icon::Chosen(_, color) => color,
+                _ => None,
+            };
+            let usual = own.or(workspace.color(id)).unwrap_or(turn);
+            // Those that are done do not count, where there is such a thing.
+            let database = node.database.as_ref().filter(|_| self.tiles.counts);
+            let count = database.map(|database| {
+                workspace.rows(id).filter(|row| !database.is_done(row)).count()
+            });
+            tile(id, node.title(), icon, count, usual)
+        };
+        let overviews = [
+            (Place::Calendar, Overview::Calendar, Color::Red),
+            (Place::Tasks, Overview::Tasks, Color::Blue),
+        ];
+        let mut rows = Vec::new();
+        if self.tiles.overviews {
+            rows.push((OVERVIEW_TILES, overviews.into_iter().filter_map(overview).collect()));
+        }
+        let favorites: Vec<Tile> = workspace.favorites().zip(turns).map(favorite).collect();
+        if self.tiles.favorites && !favorites.is_empty() {
+            rows.push((FAVORITE_TILES, favorites));
+        }
+        rows
     }
 
     /// Puts a page into another, and shows it there.
@@ -1526,13 +1650,25 @@ impl Shell {
             let (name, symbol) = place.label()?;
             Some(sidebar_item(place.id()?.to_owned(), name).symbol(symbol))
         };
-        let overviews = [Place::Calendar, Place::Tasks];
+        self.day.set(Stamp::today().date);
+        let tiles = self.tiles(workspace);
+        let ids = tiles.iter().flat_map(|(_, tiles)| tiles).map(|tile| &tile.id);
+        *self.tints.borrow_mut() =
+            ids.filter_map(|id| Some((id.clone(), workspace.tile_color(id)?))).collect();
+        tiles::fill(tiles);
+        let overviews: &[Place] =
+            if self.tiles.overviews { &[] } else { &[Place::Calendar, Place::Tasks] };
         let mut items: Vec<SidebarItem> = overviews.iter().filter_map(place).collect();
+        if self.tiles.overviews {
+            items.push(sidebar_item(OVERVIEW_TILES, "Calendar and Tasks"));
+        }
         if !favorites.is_empty() {
-            items.push(
-                sidebar_group("group:favorites", "Favourites")
-                    .children(favorites.into_iter().map(|node| row(node, FAVORITE))),
-            );
+            let group = sidebar_group("group:favorites", "Favourites");
+            items.push(if self.tiles.favorites {
+                group.child(sidebar_item(FAVORITE_TILES, "Favourites"))
+            } else {
+                group.children(favorites.into_iter().map(|node| row(node, FAVORITE)))
+            });
         }
         let pages = workspace.children(None).map(|node| tree(workspace, node));
         items.push(sidebar_group(PAGES, "Pages").children(pages.collect::<Vec<_>>()));
@@ -1542,8 +1678,9 @@ impl Shell {
         if !self.favorites.borrow().is_empty() {
             rows.insert(0, Row::new("group:favorites", []));
         }
-        let overviews = overviews.iter().filter_map(Place::id);
-        rows.splice(0..0, overviews.map(|id| Row::new(id, [])));
+        let above = overviews.iter().filter_map(Place::id);
+        let above = above.chain(self.tiles.overviews.then_some(OVERVIEW_TILES));
+        rows.splice(0..0, above.map(|id| Row::new(id, [])));
         let was_bare = nesting::is_bare();
         if nesting::fill(rows) {
             reload(sidebar, cx);
@@ -1556,6 +1693,9 @@ impl Shell {
         if was_bare {
             sidebar.set_expanded(PAGES, true);
         }
+        if let Some(window) = sidebar.window_frame_window() {
+            tiles::refresh(&window);
+        }
         let here = self.tabs.here().place.id();
         sidebar.set_selected(here);
     }
@@ -1567,7 +1707,7 @@ impl Shell {
         let node = workspace.and_then(|workspace| workspace.node(&id));
         let favorite = workspace.is_some_and(|workspace| workspace.is_favorite(&id));
         let template = workspace.is_some_and(|workspace| workspace.is_template(&id));
-        page_menu(node, node.is_some_and(Node::is_database), favorite, template, true)
+        page_menu(node, node.is_some_and(Node::is_database), favorite, template, true, Menu::new())
     }
 
     fn fill_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1937,10 +2077,10 @@ impl Render for Shell {
                 tabs.setNeedsDisplay(true);
             }
         }
-        let metrics = cx
-            .try_global::<SidebarMetrics>()
-            .copied()
-            .unwrap_or_default();
+        let tiles = prefs::get().tiles;
+        self.stale |= std::mem::replace(&mut self.tiles, tiles) != tiles;
+        // Not the app's, which are those of whichever window has moved its sidebar last.
+        let metrics = self.sidebar.as_ref().map(NativeSidebar::metrics).unwrap_or_default();
         let (left, top) = if self.library.is_some() {
             (metrics.left, metrics.top.max(px(52.)))
         } else {

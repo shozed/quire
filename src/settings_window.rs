@@ -1,36 +1,59 @@
-//! The Settings window. All that is chosen in it holds at once.
+//! The Settings window: a sidebar with its pages, as in System Settings. All that is chosen in it holds
+//! at once.
 
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, Render, ScrollHandle,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px,
+    size,
 };
 use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_family};
 use native_gpui::{
-    ColorWellStyle, MenuEntry, SurfaceAnchor, native_anchor, native_button, native_color_well,
-    native_popup, native_root, native_segmented, window_options,
+    ColorWellStyle, ControlSize, Layer, MenuEntry, NativeHost, NativeSidebar, SidebarOptions,
+    SurfaceAnchor, chrome_host, focus_gpui, native_anchor, native_button, native_color_well, native_popup,
+    native_root, native_segmented, native_switch, window_options,
 };
+use objc2::MainThreadOnly;
+use objc2_app_kit::{
+    NSImage, NSImageNameApplicationIcon, NSImageScaling, NSImageView, NSToolbar,
+    NSWindow, NSWindowTitleVisibility, NSWindowToolbarStyle,
+};
+use objc2_foundation::ns_string;
 use quire_core::Color;
 
-use crate::bounce::Bounce;
 use crate::icon_picker::{self, IconEvent, IconPicker};
-use crate::keys::{CloseTab, CloseWindow, Escape};
+use crate::keys::{CloseTab, CloseWindow, Escape, FindInPage};
 use crate::line::Face;
 use crate::page::icon;
 use crate::permissions::{self, Permissions};
+use crate::settings_sidebar::{self, Pane, SettingsSidebar, SidebarEvent};
 use crate::{prefs, theme};
 
-const WIDTH: f32 = 520.;
-const HEIGHT: f32 = 784.;
-/// Left free above and below the window on a small screen, for the menu bar and the Dock.
-const ROOM: f32 = 140.;
+const WIDTH: f32 = 725.;
+/// Enough for the longest page, and for the smallest screen.
+const HEIGHT: f32 = 440.;
+const SIDEBAR: f32 = settings_sidebar::WIDTH as f32;
 /// All pop-up buttons are as wide.
 const CHOICE: f32 = 220.;
 
 const APPEARANCES: [Option<Appearance>; 3] = [None, Some(Appearance::Light), Some(Appearance::Dark)];
 
+/// What the app is made with, and where that is from.
+const PARTS: [(&str, &str, &str); 2] = [
+    ("GPUI", "Draws the pages", "https://github.com/zed-industries/zed"),
+    ("NativeGPUI", "Brings in the controls of the Mac", "https://github.com/Cafekery/NativeGPUI"),
+];
+/// Tells the app's icon apart from the other native views of the window.
+const ICON: u64 = u64::from_be_bytes(*b"quireapp");
+
 pub struct SettingsView {
+    pane: Pane,
+    /// Which row of the page was looked for.
+    found: Option<usize>,
+    /// The sidebar itself, and what is in it.
+    frame: NativeSidebar,
+    sidebar: Option<SettingsSidebar>,
     /// Font families, all and those for code.
     families: Vec<String>,
     mono: Vec<String>,
@@ -38,24 +61,35 @@ pub struct SettingsView {
     /// The button that opens them.
     icon_place: SurfaceAnchor,
     permissions: Entity<Permissions>,
-    scroll: ScrollHandle,
-    bounce: Bounce,
     focus: FocusHandle,
 }
 
-/// Opens the window, or brings it to the front.
-pub fn open(cx: &mut App) {
+/// Opens the window, or brings it to the front. Without a page to show, that is the first one, or the one
+/// that is there.
+pub fn open(pane: Option<Pane>, cx: &mut App) {
     let there = cx.windows().into_iter().find_map(|window| window.downcast::<SettingsView>());
     if let Some(window) = there {
-        window.update(cx, |_, window, _| window.activate_window()).ok();
+        let show = move |view: &mut SettingsView, window: &mut Window, cx: &mut Context<SettingsView>| {
+            if let Some(pane) = pane {
+                view.show(pane, None, window, cx);
+            }
+            window.activate_window();
+        };
+        // What is chosen in the menu bar goes through the front window, which is busy until then.
+        cx.defer(move |cx| {
+            window.update(cx, show).ok();
+        });
         return;
     }
-    let screen = cx.primary_display().map_or(px(HEIGHT + ROOM), |screen| screen.bounds().size.height);
-    let height = px(HEIGHT).min(screen - px(ROOM));
-    let bounds = Bounds::centered(None, size(px(WIDTH), height), cx);
+    let pane = pane.unwrap_or(Pane::General);
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some("Settings".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions {
+            title: Some(pane.title().into()),
+            appears_transparent: true,
+            ..Default::default()
+        }),
         is_resizable: false,
         is_minimizable: false,
         ..window_options()
@@ -67,14 +101,23 @@ pub fn open(cx: &mut App) {
             window.focus(&focus, cx);
             let permissions = cx.new(|cx| Permissions::new(window, cx));
             cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
+            cx.observe_window_activation(window, |view: &mut SettingsView, _, _| {
+                if let Some(sidebar) = &view.sidebar {
+                    sidebar.refresh();
+                }
+            })
+            .detach();
+            let (frame, sidebar) = install_sidebar(pane, window, cx);
             SettingsView {
+                pane,
+                found: None,
+                frame,
+                sidebar,
                 families: prefs::families(false),
                 mono: prefs::families(true),
                 icons: None,
                 icon_place: SurfaceAnchor::new(),
                 permissions,
-                scroll: ScrollHandle::new(),
-                bounce: Bounce::default(),
                 focus,
             }
         })
@@ -84,11 +127,67 @@ pub fn open(cx: &mut App) {
     }
 }
 
+fn install_sidebar(
+    pane: Pane,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) -> (NativeSidebar, Option<SettingsSidebar>) {
+    let own = chrome_host(window).window();
+    if let Some(own) = &own {
+        give_toolbar(own);
+    }
+    let options = SidebarOptions {
+        thickness: px(SIDEBAR),
+        min_thickness: px(SIDEBAR),
+        toolbar: false,
+        ..SidebarOptions::default()
+    };
+    let frame = NativeSidebar::install(window, cx, options);
+    let tell = cx.listener(|view, event: &SidebarEvent, window, cx| match *event {
+        SidebarEvent::Show(pane, found) => view.show(pane, found, window, cx),
+        SidebarEvent::Left => focus_gpui(window),
+    });
+    let sidebar = own.and_then(|own| {
+        SettingsSidebar::install(&own, pane, window, cx, move |event, window, cx| tell(&event, window, cx))
+    });
+    (frame, sidebar)
+}
+
+/// With nothing in it. It makes the title bar as high as that of other windows with a sidebar, and has
+/// the title beside the sidebar.
+fn give_toolbar(window: &NSWindow) {
+    let toolbar =
+        NSToolbar::initWithIdentifier(NSToolbar::alloc(window.mtm()), ns_string!("QuireSettings"));
+    toolbar.setAllowsDisplayModeCustomization(false);
+    window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    window.setToolbar(Some(&toolbar));
+    // GPUI hides it in a title bar that shines through.
+    window.setTitleVisibility(NSWindowTitleVisibility::Visible);
+}
+
+/// The app's own icon, as in the Dock.
+fn app_icon(side: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, cx| {
+            let mask = window.content_mask().bounds;
+            let host = NativeHost::get(window, cx);
+            host.place(ICON, Layer::Above, bounds, mask, |mtm, _| {
+                let view = NSImageView::new(mtm);
+                view.setImage(NSImage::imageNamed(unsafe { NSImageNameApplicationIcon }).as_deref());
+                view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+                view
+            });
+        },
+    )
+    .size(px(side))
+}
+
 /// Rows in a box of their own.
 pub fn group(rows: Vec<AnyElement>) -> gpui::Div {
     let rows = rows.into_iter().enumerate().map(|(index, row)| {
         div()
-            .when(index > 0, |row| row.border_t_1().border_color(theme::separator()))
+            .when(index > 0, |line| line.border_t_1().border_color(theme::separator()))
             .child(row)
     });
     div().rounded(px(10.)).px(px(12.)).bg(theme::label().opacity(0.04)).children(rows)
@@ -115,6 +214,20 @@ fn row(title: &'static str, control: impl IntoElement) -> gpui::Div {
 }
 
 impl SettingsView {
+    /// Shows a page, and has the row stand out that was looked for.
+    fn show(&mut self, pane: Pane, found: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane != pane {
+            self.icons = None;
+        }
+        (self.pane, self.found) = (pane, found);
+        if let Some(sidebar) = &self.sidebar {
+            sidebar.show(pane);
+        }
+        window.set_window_title(pane.title());
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn draw_font(&self, face: Face) -> AnyElement {
         let (title, id, usual, all) = match face {
             Face::System => ("System", "font", "San Francisco", &self.families),
@@ -267,45 +380,112 @@ impl SettingsView {
         row("Icon", control).into_any_element()
     }
 
-    fn draw_sections(&self, cx: &Context<Self>) -> AnyElement {
-        let prefs = prefs::get();
-        let look = APPEARANCES.iter().position(|one| *one == prefs.appearance).unwrap_or(0);
-        let look = native_segmented("appearance", look)
+    /// What the sidebar has large buttons for.
+    fn draw_tiles() -> Vec<AnyElement> {
+        let tiles = prefs::get().tiles;
+        let overviews = native_switch("large-overviews", tiles.overviews)
+            .control_size(ControlSize::Small)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.overviews = *on));
+        let favorites = native_switch("large-favourites", tiles.favorites)
+            .control_size(ControlSize::Small)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.favorites = *on));
+        let counts = native_switch("large-counts", tiles.counts)
+            .control_size(ControlSize::Small)
+            .enabled(tiles.overviews || tiles.favorites)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.counts = *on));
+        vec![
+            row("Large buttons for Calendar and Tasks", overviews).into_any_element(),
+            row("Large buttons for Favourites", favorites).into_any_element(),
+            row("Numbers on large buttons", counts).into_any_element(),
+        ]
+    }
+
+    fn draw_look() -> AnyElement {
+        let own = prefs::get().appearance;
+        let place = APPEARANCES.iter().position(|one| *one == own).unwrap_or(0);
+        let look = native_segmented("appearance", place)
             .segments(["System", "Light", "Dark"])
             .on_change(|index, _, cx| {
                 let appearance = APPEARANCES.get(*index).copied().flatten();
                 prefs::change(cx, |prefs| prefs.appearance = appearance);
             });
-        let fonts = [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));
+        row("Look", look).into_any_element()
+    }
+
+    /// Has the row stand out that was looked for. `before` is how many rows are above these.
+    fn mark(&self, before: usize, rows: Vec<AnyElement>) -> Vec<AnyElement> {
+        let mark = |(index, row): (usize, AnyElement)| {
+            if self.found != Some(before + index) {
+                return row;
+            }
+            let shade = system_color(SystemColor::ControlAccent).opacity(0.16);
+            div().mx(px(-8.)).px(px(8.)).rounded(px(7.)).bg(shade).child(row).into_any_element()
+        };
+        rows.into_iter().enumerate().map(mark).collect()
+    }
+
+    fn draw_about(&self) -> AnyElement {
+        let parts = PARTS.map(|(name, what, place)| {
+            let button = native_button(name, "View on GitHub").on_click(move |_, _, cx| cx.open_url(place));
+            let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .min_h(px(48.))
+                .child(div().flex_1().min_w_0().child(name).child(what))
+                .child(button)
+                .into_any_element()
+        });
+        let name = div().text_size(px(26.)).font_weight(FontWeight::BOLD).child("Quire");
+        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let about = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .child(app_icon(96.))
+            .child(name)
+            .child(div().text_color(theme::secondary()).child(version))
+            .child(div().pt(px(4.)).child(concat!(env!("CARGO_PKG_DESCRIPTION"), ".")));
         div()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .child(section("Appearance", vec![row("Look", look).into_any_element()]))
-            .child(section("Fonts of Pages", fonts.into()))
-            .child(section("Inline Code", vec![self.draw_code()]))
-            .child(section("Colours", vec![self.draw_colors()]))
-            .child(section("New Pages", vec![self.draw_icon(cx)]))
-            .child(section("Permissions", permissions::rows(&self.permissions, cx)))
+            .gap(px(20.))
+            .child(about)
+            .child(section("Made With", self.mark(0, parts.into())))
             .into_any_element()
+    }
+
+    fn draw_pane(&self, cx: &Context<Self>) -> AnyElement {
+        let sections = match self.pane {
+            Pane::General => vec![
+                section("Appearance", self.mark(0, vec![Self::draw_look()])).into_any_element(),
+                section("New Pages", self.mark(1, vec![self.draw_icon(cx)])).into_any_element(),
+            ],
+            Pane::Sidebar => vec![group(self.mark(0, Self::draw_tiles())).into_any_element()],
+            Pane::Fonts => {
+                let fonts = [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));
+                vec![section("Fonts of Pages", self.mark(0, fonts.into())).into_any_element()]
+            }
+            Pane::Colors => vec![
+                group(self.mark(0, vec![self.draw_colors()])).into_any_element(),
+                section("Inline Code", self.mark(1, vec![self.draw_code()])).into_any_element(),
+            ],
+            Pane::Permissions => {
+                let rows = permissions::rows(&self.permissions, cx);
+                vec![group(self.mark(0, rows)).into_any_element()]
+            }
+            Pane::About => vec![self.draw_about()],
+        };
+        div().flex().flex_col().gap(px(16.)).children(sections).into_any_element()
     }
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let stretch = self.bounce.stretch(self.scroll.bounds().size.height, window);
-        // Only a small screen has less room than all of it takes.
-        let all = div()
-            .id("settings")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll_wheel(cx.listener(|view, event, _, cx| {
-                if view.bounce.wheel(event, &view.scroll) {
-                    cx.notify();
-                }
-            }))
-            .child(div().relative().top(stretch).p(px(20.)).child(self.draw_sections(cx)));
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The sidebar and the title bar lie over what is drawn here.
+        let covered = self.frame.metrics();
         native_root(
             div()
                 .size_full()
@@ -318,7 +498,21 @@ impl Render for SettingsView {
                 .on_action(|_: &CloseTab, window, _| window.remove_window())
                 .on_action(|_: &CloseWindow, window, _| window.remove_window())
                 .on_action(|_: &Escape, window, _| window.remove_window())
-                .child(all),
+                .on_action(cx.listener(|view, _: &FindInPage, _, _| {
+                    if let Some(sidebar) = &view.sidebar {
+                        sidebar.search();
+                    }
+                }))
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, _| {
+                    let key = event.keystroke.key.as_str();
+                    if let (Some(sidebar), "up" | "down") = (&view.sidebar, key) {
+                        sidebar.walk(key == "down");
+                    }
+                }))
+                .pl(covered.left + px(20.))
+                .pr(px(20.))
+                .pt(covered.top + px(4.))
+                .child(self.draw_pane(cx)),
         )
     }
 }

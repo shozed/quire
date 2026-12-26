@@ -156,6 +156,19 @@ fn items<'a>(workspace: &'a Workspace, source: Source<'a>, today: NaiveDate) -> 
     items.collect()
 }
 
+/// How many rows there are today, or how many there still are to do.
+pub fn count(workspace: &Workspace, overview: Overview) -> usize {
+    let today = Stamp::today().date;
+    let counts = |item: &Item| match overview {
+        Overview::Calendar => {
+            item.date.is_some_and(|date| date.start.date <= today && today <= date.last_day())
+        }
+        Overview::Tasks => !item.source.data.is_done(item.row),
+    };
+    let chosen = sources(workspace, overview).into_iter().filter(|source| source.chosen);
+    chosen.flat_map(|source| items(workspace, source, today)).filter(counts).count()
+}
+
 /// The property that a row is moved to another day with, unless its day only follows from others.
 fn editable(data: &Database) -> Option<&str> {
     let day = data.day_property().filter(|day| day.kind == PropertyKind::Date)?;

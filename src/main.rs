@@ -30,6 +30,7 @@ mod prefs;
 mod records;
 mod reminders;
 mod settings;
+mod settings_sidebar;
 mod settings_window;
 mod shell;
 #[cfg(feature = "snapshot")]
@@ -40,6 +41,7 @@ mod tab_bar;
 mod tabs;
 mod tex;
 mod theme;
+mod tiles;
 mod timing;
 mod top_bar;
 mod trade;
@@ -52,6 +54,7 @@ use gpui::{App, Bounds, WindowBounds, WindowHandle, WindowOptions, prelude::*, p
 use native_gpui::{install_menus, remember_frame, tokens, window_options};
 
 use crate::settings::Settings;
+use crate::settings_sidebar::Pane;
 use crate::shell::Shell;
 
 fn open_window(cx: &mut App) {
@@ -142,7 +145,8 @@ fn main() {
         keys::bind(cx);
         menus::install();
         prefs::load();
-        cx.on_action(|_: &keys::OpenSettings, cx| settings_window::open(cx));
+        cx.on_action(|_: &keys::OpenSettings, cx| settings_window::open(None, cx));
+        cx.on_action(|_: &keys::OpenAbout, cx| settings_window::open(Some(Pane::About), cx));
         // A click on a reminder, which may be what the app is opened with.
         cx.on_system_notification_response(|response, cx| {
             follow_links(&[calendar::link_to(&response.tag)], cx);

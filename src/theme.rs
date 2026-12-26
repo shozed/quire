@@ -115,6 +115,17 @@ pub fn page_color(color: Color) -> Retained<NSColor> {
     unsafe { NSColor::colorWithName_dynamicProvider(None, &resolve) }
 }
 
+/// The same for what has white text on it. In the dark, the system's own would be too bright for that.
+pub fn deep_color(color: Color) -> Retained<NSColor> {
+    prefs::color(color).map_or_else(|| own_color(color), fixed)
+}
+
+/// The same, whatever was chosen for it in the settings.
+pub fn own_color(color: Color) -> Retained<NSColor> {
+    let system = system(color);
+    system.try_resolve(Appearance::Light).map_or_else(|| system.ns_color(), fixed)
+}
+
 fn fixed(color: Hsla) -> Retained<NSColor> {
     let color = gpui::Rgba::from(color);
     let [red, green, blue] = [color.r, color.g, color.b].map(f64::from);

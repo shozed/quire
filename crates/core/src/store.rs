@@ -186,6 +186,8 @@ struct State {
     tasks: Option<Vec<String>>,
     /// What tells the rows of a database from those of others there, where one was chosen.
     colors: BTreeMap<String, Color>,
+    /// The colours of large buttons in the sidebar, by what they open, where one was chosen.
+    tiles: BTreeMap<String, Color>,
     trash: Vec<Trashed>,
     /// Ids of files that do not say their own, by path.
     ids: BTreeMap<String, String>,
@@ -1879,6 +1881,19 @@ impl Workspace {
         self.save_state()
     }
 
+    /// The colour that was chosen for a large button in the sidebar. That need not open a page.
+    pub fn tile_color(&self, id: &str) -> Option<Color> {
+        self.state.tiles.get(id).copied()
+    }
+
+    pub fn set_tile_color(&mut self, id: &str, color: Option<Color>) -> io::Result<()> {
+        match color {
+            Some(color) => self.state.tiles.insert(id.to_owned(), color),
+            None => self.state.tiles.remove(id),
+        };
+        self.save_state()
+    }
+
     // ------------------------------------------------------------ databases
 
     /// Changes a database's properties or views. Rows follow when a property gets a new name.
@@ -2111,6 +2126,7 @@ impl Workspace {
         self.state.favorites.retain(|favorite| favorite != id);
         self.state.templates.retain(|template| template != id);
         self.state.colors.remove(id);
+        self.state.tiles.remove(id);
         self.save_state()
     }
 
@@ -3181,8 +3197,16 @@ note: mine
         assert_eq!(folder.open().color(&work), None);
         workspace.set_color(&work, Some(Color::Red)).unwrap();
         workspace.move_to_trash(&work).unwrap();
+        workspace.set_tile_color(&work, Some(Color::Pink)).unwrap();
+        workspace.set_tile_color("place:tasks", Some(Color::Green)).unwrap();
+        assert_eq!(folder.open().tile_color(&work), Some(Color::Pink));
         workspace.erase(&work).unwrap();
-        assert_eq!(folder.open().color(&work), None);
+        let mut workspace = folder.open();
+        assert_eq!(workspace.color(&work), None);
+        assert_eq!(workspace.tile_color(&work), None);
+        assert_eq!(workspace.tile_color("place:tasks"), Some(Color::Green));
+        workspace.set_tile_color("place:tasks", None).unwrap();
+        assert_eq!(folder.open().tile_color("place:tasks"), None);
     }
 
     #[test]

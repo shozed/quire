@@ -112,9 +112,14 @@ pub fn is_bare() -> bool {
 /// for one only when it loads all rows, and not while it still moves them. Those that are open stay
 /// so, but none is selected after this.
 pub fn reload(window: &NSWindow) {
-    if let Some(outline) = window.contentView().and_then(|view| find(&view)) {
+    if let Some(outline) = outline(window) {
         outline.reloadData();
     }
+}
+
+/// The rows of the sidebar, as AppKit has them.
+pub fn outline(window: &NSWindow) -> Option<Retained<NSOutlineView>> {
+    window.contentView().and_then(|view| find(&view))
 }
 
 fn find(view: &NSView) -> Option<Retained<NSOutlineView>> {

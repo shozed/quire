@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use gpui::Action;
 use native_gpui::{
     MenuCommand as Command, MenuSection, TextCommand, add_menu, extend_menu, on_menu_enabled,
-    on_menu_state, on_menu_title, set_menu,
+    on_menu_state, on_menu_title, replace_about_row, set_menu,
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
@@ -90,6 +90,7 @@ pub fn install() {
         let favorite = action.as_any().is::<ToggleFavorite>();
         favorite.then(|| HERE.with_borrow(|here| star(here.favorite)).into())
     });
+    replace_about_row(OpenAbout);
     set_menu(
         "File",
         [

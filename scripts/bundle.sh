@@ -63,4 +63,5 @@ PLIST
 codesign --force --sign - "$app"
 echo "built $app"
 
-killall Quire && rm -rf /Applications/Quire.app && cp -R dist/Quire.app /Applications/
+killall Quire
+rm -rf /Applications/Quire.app && cp -R dist/Quire.app /Applications/

@@ -8,8 +8,8 @@ use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontWeight, NSFontWeightBold,
-    NSFontWeightMedium, NSFontWeightRegular, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
+    NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontDescriptorSystemDesignRounded, NSFontWeight,
+    NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
     NSImageSymbolConfiguration, NSLineBreakMode, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSStringDrawing,
 };
@@ -65,10 +65,26 @@ pub fn medium(size: f64, color: &NSColor) -> Look {
     weighted(size, unsafe { NSFontWeightMedium }, color)
 }
 
+pub fn semibold(size: f64, color: &NSColor) -> Look {
+    weighted(size, unsafe { NSFontWeightSemibold }, color)
+}
+
+/// Bold and with round ends, for numbers.
+pub fn rounded(size: f64, color: &NSColor) -> Look {
+    let font = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightBold });
+    let design = unsafe { NSFontDescriptorSystemDesignRounded };
+    let round = font.fontDescriptor().fontDescriptorWithDesign(design);
+    let round = round.and_then(|round| NSFont::fontWithDescriptor_size(&round, size));
+    written(&round.unwrap_or(font), color)
+}
+
 fn weighted(size: f64, weight: NSFontWeight, color: &NSColor) -> Look {
+    written(&NSFont::systemFontOfSize_weight(size, weight), color)
+}
+
+fn written(font: &NSFont, color: &NSColor) -> Look {
     let style = NSMutableParagraphStyle::new();
     style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    let font = NSFont::systemFontOfSize_weight(size, weight);
     let keys = unsafe {
         [
             NSFontAttributeName,
@@ -82,6 +98,12 @@ fn weighted(size: f64, weight: NSFontWeight, color: &NSColor) -> Look {
 
 pub fn symbol(name: &str, points: f64, color: &NSColor) -> Option<Retained<NSImage>> {
     tinted(name, points, &NSImageSymbolConfiguration::configurationWithHierarchicalColor(color))
+}
+
+/// Without the parts of it that are meant to be fainter.
+fn plain(name: &str, points: f64, color: &NSColor) -> Option<Retained<NSImage>> {
+    let colors = NSArray::from_slice(&[color]);
+    tinted(name, points, &NSImageSymbolConfiguration::configurationWithPaletteColors(&colors))
 }
 
 /// A disc with a tick on it.
@@ -109,6 +131,15 @@ pub struct Icons(RefCell<HashMap<PathBuf, Option<Retained<NSImage>>>>);
 impl Icons {
     /// Draws one in the middle of a square, beside text of the size `points`.
     pub fn draw(&self, icon: &Icon, into: NSRect, points: f64, color: &NSColor) {
+        self.draw_as(icon, into, points, color, false);
+    }
+
+    /// The same, with symbols all in one colour.
+    pub fn draw_solid(&self, icon: &Icon, into: NSRect, points: f64, color: &NSColor) {
+        self.draw_as(icon, into, points, color, true);
+    }
+
+    fn draw_as(&self, icon: &Icon, into: NSRect, points: f64, color: &NSColor, solid: bool) {
         let side = into.size.width;
         let write = |text: &str, look: &Look| {
             let text = NSString::from_str(text);
@@ -123,16 +154,14 @@ impl Icons {
                 let bold = unsafe { NSFontWeightBold };
                 return write(letters, &weighted(points - 2., bold, color));
             }
+            Icon::Symbol(name) if solid => plain(name, points - 0.5, color),
+            Icon::Chosen(name, None) if solid => plain(name, points - 0.5, color),
             Icon::Symbol(name) => symbol(name, points - 0.5, color),
             Icon::Chosen(name, own) => match own {
                 Some(own) => symbol(name, points - 0.5, &theme::ns_color(*own)),
                 None => symbol(name, points - 0.5, color),
             },
-            Icon::Plain(name) => {
-                let colors = NSArray::from_slice(&[color]);
-                let tint = NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
-                tinted(name, points - 0.5, &tint)
-            }
+            Icon::Plain(name) => plain(name, points - 0.5, color),
             Icon::Picture(path) => {
                 let mut pictures = self.0.borrow_mut();
                 let load = || {

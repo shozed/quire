@@ -32,7 +32,7 @@ You choose the folder on first launch, and can change it with File > Choose Fold
 | `Name.base` | A database: its properties and views |
 | `Name/*.md` | The rows of that database, each a page |
 | `Attachments/` | Pictures and files |
-| `.quire/` | The order of pages, favourites, which pages are templates, and the bin |
+| `.quire/` | The order of pages, favourites and the colours of their buttons, which pages are templates, and the bin |
 
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
@@ -60,6 +60,12 @@ also while Quire is closed. When a row that repeats is ticked off, the next one 
 
 macOS has to allow the reminders, and the calendars below. Quire asks when it is first opened, and
 Settings has both under Permissions.
+
+## Sidebar
+
+Settings has large buttons for Calendar and Tasks, and for favourites, as in Reminders. The calendar's says
+how much there is today, that of the tasks how many are left, and that of a database how many rows it has
+that are not done; Settings can leave the numbers out. Right-click one to give it another colour.
 
 ## Templates
 

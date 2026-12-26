@@ -30,6 +30,22 @@ pub struct Prefs {
     pub colors: Palette,
     /// What new pages have for an icon.
     pub icon: Option<String>,
+    /// Whether the sidebar has large buttons for the calendar and the tasks, and for favourites.
+    pub tiles: Tiles,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tiles {
+    pub overviews: bool,
+    pub favorites: bool,
+    /// Whether they say how much there is.
+    pub counts: bool,
+}
+
+impl Default for Tiles {
+    fn default() -> Self {
+        Self { overviews: false, favorites: false, counts: true }
+    }
 }
 
 impl Default for Prefs {
@@ -40,6 +56,7 @@ impl Default for Prefs {
             code: Some(Color::Red),
             colors: Default::default(),
             icon: None,
+            tiles: Tiles::default(),
         }
     }
 }
@@ -164,6 +181,11 @@ impl Prefs {
             icon: text("icon")
                 .filter(|icon| icon::is_icon(icon) && !icon.contains('/'))
                 .map(str::to_owned),
+            tiles: Tiles {
+                overviews: json["large_overviews"].as_bool().unwrap_or_default(),
+                favorites: json["large_favorites"].as_bool().unwrap_or_default(),
+                counts: json["large_counts"].as_bool().unwrap_or(true),
+            },
         }
     }
 
@@ -181,6 +203,9 @@ impl Prefs {
             "inline_code_color": self.code.map_or(PLAIN, Color::name),
             "colors": colors,
             "icon": self.icon,
+            "large_overviews": self.tiles.overviews,
+            "large_favorites": self.tiles.favorites,
+            "large_counts": self.tiles.counts,
         });
         for (key, font) in FONTS.into_iter().zip(&self.fonts) {
             json[key] = json!(font.as_ref().map(|font| font.to_string()));
@@ -203,6 +228,7 @@ mod tests {
             fonts: [Some("Avenir Next".into()), None, Some("Monaco".into())],
             code: Some(Color::Green),
             icon: Some("symbol:book.fill:blue".into()),
+            tiles: Tiles { overviews: true, favorites: false, counts: false },
         };
         let plain = Prefs { code: None, ..Prefs::default() };
         for prefs in [Prefs::default(), all, plain] {
