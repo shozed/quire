@@ -4,6 +4,7 @@ mod agenda;
 mod ask;
 mod bounce;
 mod calendar;
+mod cover;
 mod dates;
 mod drop_down;
 mod editor;
@@ -26,15 +27,19 @@ mod pdf;
 mod permissions;
 mod pick_list;
 mod pinned;
+mod pinned_row;
 mod prefs;
 mod records;
 mod reminders;
+mod root;
 mod settings;
 mod settings_sidebar;
 mod settings_window;
+mod sheet;
 mod shell;
 #[cfg(feature = "snapshot")]
 mod snapshot;
+mod spelling;
 mod style_bar;
 mod symbols;
 mod tab_bar;
@@ -146,6 +151,9 @@ fn main() {
         menus::install();
         prefs::load();
         cx.on_action(|_: &keys::OpenSettings, cx| settings_window::open(None, cx));
+        cx.on_action(|_: &keys::ToggleSpelling, cx| {
+            prefs::change(cx, |prefs| prefs.spelling = !prefs.spelling);
+        });
         cx.on_action(|_: &keys::OpenAbout, cx| settings_window::open(Some(Pane::About), cx));
         // A click on a reminder, which may be what the app is opened with.
         cx.on_system_notification_response(|response, cx| {

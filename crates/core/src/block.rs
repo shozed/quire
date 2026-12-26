@@ -235,6 +235,20 @@ pub fn visible(blocks: &[Block]) -> Vec<bool> {
         .collect()
 }
 
+/// The blocks up to the last that has something to say. The empty lines after it are only where
+/// someone was about to write.
+pub fn written(blocks: &[Block]) -> &[Block] {
+    let blank = |block: &Block| {
+        block.kind == BlockKind::Paragraph
+            && block.text.is_empty()
+            && block.indent == 0
+            && block.color.is_none()
+            && block.background.is_none()
+    };
+    let end = blocks.iter().rposition(|block| !blank(block)).map_or(0, |last| last + 1);
+    &blocks[..end]
+}
+
 /// Makes any list a valid one. No block is more than one level deeper than the one before it;
 /// column lists hold only columns, two or more, and every column is in one and holds something.
 pub fn normalize(blocks: &mut Vec<Block>) {

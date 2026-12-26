@@ -42,14 +42,14 @@ const DARK_FULL: f64 = 0.7;
 const STEPS: usize = 12;
 
 /// Lies over what it is to blur, as large as the toolbar. With `text_under`, it shows also while the
-/// pointer is elsewhere.
-pub fn top_bar(text_under: bool) -> impl IntoElement {
+/// pointer is elsewhere. Those of the window are told apart by their `index`.
+pub fn top_bar(index: u64, text_under: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
             let mask = window.content_mask().bounds;
             let host = NativeHost::get(window, cx);
-            let bar = host.place(KEY, Layer::Above, bounds, mask, |mtm, _| TopBar::new(mtm));
+            let bar = host.place(KEY + index, Layer::Above, bounds, mask, |mtm, _| TopBar::new(mtm));
             bar.fit(theme::paper());
             bar.ivars().text_under.set(text_under);
             bar.show();

@@ -14,6 +14,7 @@ use objc2_foundation::NSString;
 use quire_core::store::{Look, Typeface};
 
 use crate::keys::*;
+use crate::prefs;
 
 /// Rows that NativeGPUI brings with American spelling.
 const SPELLINGS: [(&str, &str); 2] =
@@ -24,6 +25,10 @@ const SPELLINGS: [(&str, &str); 2] =
 pub struct Here {
     pub back: bool,
     pub onward: bool,
+    /// Whether there is a page beside another.
+    pub split: bool,
+    /// Whether there is something that one could be beside.
+    pub shown: bool,
     pub page: bool,
     /// Whether it has text, and is not a database.
     pub text: bool,
@@ -56,6 +61,8 @@ fn is_ticked(action: &dyn Action, here: &Here) -> Option<bool> {
         Some(font(Typeface::Serif))
     } else if action.is::<FontMono>() {
         Some(font(Typeface::Mono))
+    } else if action.is::<ToggleSpelling>() {
+        Some(prefs::get().spelling)
     } else {
         None
     }
@@ -70,7 +77,9 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
         here.back
     } else if action.is::<Forward>() {
         here.onward
-    } else if any!(ToggleSmallText, ToggleFullWidth, FontSystem, FontSerif, FontMono) {
+    } else if action.is::<ToggleSplit>() {
+        here.shown
+    } else if any!(ToggleSmallText, ToggleFullWidth, FontSystem, FontSerif, FontMono, NextMisspelt) {
         here.text
     } else if any!(
         ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
@@ -87,8 +96,12 @@ pub fn install() {
     on_menu_state(|action| HERE.with_borrow(|here| is_ticked(action, here)));
     on_menu_enabled(|action| HERE.with_borrow(|here| is_enabled(action, here)));
     on_menu_title(|action| {
-        let favorite = action.as_any().is::<ToggleFavorite>();
-        favorite.then(|| HERE.with_borrow(|here| star(here.favorite)).into())
+        let action = action.as_any();
+        HERE.with_borrow(|here| match action {
+            _ if action.is::<ToggleFavorite>() => Some(star(here.favorite).into()),
+            _ if action.is::<ToggleSplit>() => Some(split(here.split).into()),
+            _ => None,
+        })
     });
     replace_about_row(OpenAbout);
     set_menu(
@@ -139,6 +152,14 @@ pub fn install() {
             Command::new("Find…", FindInPage).key("cmd-f"),
             Command::new("Find Next", FindNext).key("cmd-g"),
             Command::new("Find Previous", FindPrevious).key("cmd-shift-g"),
+            Command::separator(),
+            Command::submenu(
+                "Spelling",
+                [
+                    Command::new("Find Next Misspelling", NextMisspelt).key("cmd-;"),
+                    Command::new("Check Spelling While Typing", ToggleSpelling),
+                ],
+            ),
         ],
     );
     add_menu(
@@ -201,6 +222,8 @@ pub fn install() {
         MenuSection::View,
         [
             Command::separator(),
+            Command::new(split(false), ToggleSplit).key("cmd-shift-d"),
+            Command::separator(),
             Command::new("Show Next Tab", NextTab).key("ctrl-tab"),
             Command::new("Show Previous Tab", PreviousTab).key("ctrl-shift-tab"),
             Command::separator(),
@@ -214,6 +237,10 @@ pub fn install() {
         [Command::new("Settings…", OpenSettings).key("cmd-,"), Command::separator()],
     );
     respell();
+}
+
+pub fn split(open: bool) -> &'static str {
+    if open { "Close Split View" } else { "Open Split View…" }
 }
 
 fn star(favorite: bool) -> &'static str {

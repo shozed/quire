@@ -6,20 +6,25 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use block2::RcBlock;
 use native_gpui::MenuEntry;
 use objc2::ffi::class_addMethod;
-use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, Sel};
+use objc2::rc::{Retained, Weak};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAnimationContext, NSBezierPath, NSColor, NSColorSpace,
     NSEvent, NSEventModifierFlags, NSGradient, NSOutlineView, NSStringDrawing, NSTableColumn, NSView,
-    NSWindow,
+    NSViewBoundsDidChangeNotification, NSWindow,
 };
-use objc2_foundation::{NSIndexSet, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSArray, NSIndexSet, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
+};
+use objc2_quartz_core::{CAGradientLayer, CATransaction};
 use quire_core::Color;
 
 use crate::ink::{Icon, Icons, contains, rect, rounded, semibold};
@@ -32,6 +37,10 @@ const MARGIN: f64 = 14.;
 /// Above and below all of a group.
 const AROUND: f64 = 5.;
 const RADIUS: f64 = 11.;
+/// How far from the top of the window the sidebar scrolls out of sight, under the buttons there, and from
+/// where on it is all to be seen. AppKit has rows of text go like that, but hardly anything so bright.
+const GONE: f64 = 16.;
+const SEEN: f64 = 54.;
 /// The ring around the one that is open.
 const RING: f64 = 3.;
 const PADDING: f64 = 10.;
@@ -80,6 +89,8 @@ struct Tiles {
     asked: Option<(Entries, Tell)>,
     /// What AppKit adds to the height that it is told for the name of a group.
     added: f64,
+    /// Tells when the sidebar scrolls.
+    watch: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
 thread_local! {
@@ -164,6 +175,7 @@ pub fn install(
             outline.setDelegate(delegate.as_deref());
         }
         outline.reloadData();
+        follow_scrolling(outline);
     }
     // Names of groups are to stay as high as they were before AppKit asked.
     let added = group() - usual;
@@ -300,6 +312,7 @@ define_class!(
         fn layout(&self) {
             let _: () = unsafe { msg_send![super(self), layout] };
             self.arrange();
+            self.fade();
         }
     }
 );
@@ -342,6 +355,73 @@ impl Grid {
             button.setFrame(grown(place, RING));
         }
     }
+
+    /// Has as much of it seen as its place in the window leaves it.
+    fn fade(&self) {
+        let (Some(window), Some(layer)) = (self.window(), self.layer()) else {
+            return;
+        };
+        // Its buttons reach over its sides.
+        let area = grown(self.bounds(), 2. * MARGIN);
+        // From the top of the window down to the upper and the lower end of that.
+        let frame = self.convertRect_toView(area, None);
+        let top = window.frame().size.height - (frame.origin.y + frame.size.height);
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        if top + 2. * MARGIN >= SEEN {
+            unsafe { layer.setMask(None) };
+        } else {
+            let mask = layer.mask().and_then(|mask| mask.downcast::<CAGradientLayer>().ok());
+            let mask = mask.unwrap_or_else(CAGradientLayer::new);
+            let (clear, black) = (NSColor::clearColor().CGColor(), NSColor::blackColor().CGColor());
+            let colors: [&AnyObject; 2] = [clear.as_ref(), black.as_ref()];
+            unsafe { mask.setColors(Some(&NSArray::from_slice(&colors))) };
+            mask.setFrame(area);
+            let share = |y: f64| (y - top) / area.size.height;
+            // The layer counts from the top like the view, or from the bottom.
+            let point = |y| NSPoint::new(0.5, if layer.contentsAreFlipped() { share(y) } else { 1. - share(y) });
+            mask.setStartPoint(point(GONE));
+            mask.setEndPoint(point(SEEN));
+            unsafe { layer.setMask(Some(&mask)) };
+        }
+        CATransaction::commit();
+    }
+}
+
+/// Fades the buttons in all rows, to be called whenever the sidebar scrolls.
+fn fade(outline: &NSOutlineView) {
+    for row in 0..outline.numberOfRows() {
+        if let Some(view) = outline.viewAtColumn_row_makeIfNecessary(0, row, false)
+            && let Some(grid) = view.downcast_ref::<Grid>()
+        {
+            grid.fade();
+        }
+    }
+}
+
+/// Keeps them fading for as long as there is a sidebar.
+fn follow_scrolling(outline: &NSOutlineView) {
+    // SAFETY: It is only watched.
+    let Some(clip) = (unsafe { outline.superview() }) else {
+        return;
+    };
+    clip.setPostsBoundsChangedNotifications(true);
+    let outline = Weak::from(outline);
+    let moved = RcBlock::new(move |_: NonNull<NSNotification>| {
+        if let Some(outline) = outline.load() {
+            fade(&outline);
+        }
+    });
+    // SAFETY: The notification comes on the main thread, where the view changes.
+    let watch = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSViewBoundsDidChangeNotification),
+            Some(&clip),
+            None,
+            &moved,
+        )
+    };
+    TILES.with_borrow_mut(|tiles| tiles.watch = Some(watch));
 }
 
 /// Fills it with a colour that white can be read on, going from one share of white in it to another.

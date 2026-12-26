@@ -79,6 +79,13 @@ impl<T> Menu<T> {
         self
     }
 
+    /// All rows of another menu below these.
+    pub fn then(mut self, other: Menu<T>) -> Self {
+        self.entries.extend(other.entries);
+        self.picks.extend(other.picks);
+        self
+    }
+
     pub fn when(self, on: bool, add: impl FnOnce(Self) -> Self) -> Self {
         if on { add(self) } else { self }
     }

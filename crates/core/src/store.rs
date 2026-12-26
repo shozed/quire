@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::base::{self, Scene, end_key};
-use crate::block::{Block, BlockKind};
+use crate::block::{self, Block, BlockKind};
 use crate::database::{Database, Filter, Library, Property, PropertyKind, Row, Value, natural};
 use crate::date::{DateRange, Remind, Repeat, Stamp};
 use crate::facts::{self, Facts, FileField};
@@ -46,11 +46,12 @@ pub const ATTACHMENTS: &str = "Attachments";
 pub const UNTITLED: &str = "Untitled";
 
 /// Keys of the front matter that are the app's own and no property's.
-const RESERVED: [&str; 9] = [
+const RESERVED: [&str; 10] = [
     "id",
     "title",
     "icon",
     "cover",
+    COVER_AT,
     "created",
     "edited",
     "full_width",
@@ -58,10 +59,17 @@ const RESERVED: [&str; 9] = [
     "font",
 ];
 
+/// Which part of its cover is seen.
+const COVER_AT: &str = "cover_position";
+
 /// Said of rows, in words that hardly any property of someone's own is called by.
 const REPEAT: &str = "repeat_every";
 const REMIND: &str = "remind_before";
 const REMIND_AT: &str = "remind_at";
+
+fn percent(value: &Json) -> Option<u8> {
+    value.as_f64().map(|share| share.clamp(0., 100.).round() as u8)
+}
 
 fn read_remind(front: &Front) -> Option<Remind> {
     [REMIND_AT, REMIND].into_iter().find_map(|key| Remind::parse(&front.text(key)?))
@@ -93,6 +101,8 @@ pub struct Look {
     pub icon: Option<String>,
     /// A path in the workspace, or `color:<name>`.
     pub cover: Option<String>,
+    /// Which part of a cover is seen, in percent of the way from its top to its end. None is the middle.
+    pub cover_at: Option<u8>,
     pub full_width: bool,
     pub small_text: bool,
     pub typeface: Typeface,
@@ -1300,7 +1310,7 @@ impl Workspace {
             return Vec::new();
         };
         // These say something of the page, not of what it is about.
-        let own = ["id", "title", "icon", "font", "full_width", "small_text"];
+        let own = ["id", "title", "icon", "font", "full_width", "small_text", COVER_AT];
         let known: HashSet<String> = database
             .properties
             .iter()
@@ -1454,6 +1464,7 @@ impl Workspace {
         Look {
             icon: front.text("icon").filter(|icon| is_icon(icon)),
             cover: front.text("cover").map(|cover| self.read_path(&cover, from)),
+            cover_at: front.get(COVER_AT).and_then(percent),
             full_width: front.flag("full_width"),
             small_text: front.flag("small_text"),
             typeface: Typeface::ALL
@@ -1790,6 +1801,7 @@ impl Workspace {
                 ("title".to_owned(), title),
                 ("icon".to_owned(), json!(node.look.icon)),
                 ("cover".to_owned(), json!(node.look.cover)),
+                (COVER_AT.to_owned(), json!(node.look.cover_at)),
                 ("description".to_owned(), json!(node.body)),
                 ("created".to_owned(), json!(node.row.created.to_string())),
                 ("edited".to_owned(), json!(node.row.edited.to_string())),
@@ -1827,6 +1839,9 @@ impl Workspace {
                 if plain { cover.clone() } else { format!("[[{cover}]]") }
             });
             front.set("cover", json!(cover));
+        }
+        if was.cover_at != look.cover_at {
+            front.set(COVER_AT, json!(look.cover_at));
         }
         if was.full_width != look.full_width {
             front.set("full_width", optional(look.full_width));
@@ -1964,7 +1979,7 @@ impl Workspace {
 
     pub fn save_blocks(&mut self, id: &str, blocks: &[Block]) -> io::Result<()> {
         let node = self.nodes.get(id).ok_or_else(|| missing(id))?;
-        let body = markdown::patch(&node.body, blocks);
+        let body = markdown::patch(&node.body, block::written(blocks));
         if node.body == body {
             return Ok(());
         }
@@ -2907,6 +2922,7 @@ fn read_database(source: &str, name: &str, path: &Path) -> Result<Node, String> 
         look: Look {
             icon: text("icon").filter(|icon| is_icon(icon)),
             cover: text("cover"),
+            cover_at: about.get(COVER_AT).and_then(percent),
             ..Look::default()
         },
         parent: None,
@@ -3016,6 +3032,45 @@ mod tests {
         assert!(first.is_err() && second.is_err());
         workspace.save_blocks(&page, &words).unwrap();
         assert!(folder.open().markdown(&page).unwrap().contains("words"));
+    }
+
+    #[test]
+    fn empty_lines_at_the_end_of_a_page_are_not_written() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let page = workspace.add_page(None, "Page").unwrap();
+        let [words, more, empty] = ["words", "more", ""].map(Block::paragraph);
+        let blocks = [words.clone(), empty.clone(), more, empty.clone(), empty.clone()];
+        workspace.save_blocks(&page, &blocks).unwrap();
+        let written = folder.open().markdown(&page).unwrap();
+        // Those in between are, as nothing else would say that they are there.
+        assert_eq!(written.matches("<br>").count(), 1, "{written}");
+        assert!(written.trim_end().ends_with("more"), "{written}");
+        workspace.save_blocks(&page, &[words, empty.clone()]).unwrap();
+        assert_eq!(folder.open().markdown(&page).unwrap().trim(), "words");
+        workspace.save_blocks(&page, &[empty.clone(), empty]).unwrap();
+        assert_eq!(folder.open().markdown(&page).unwrap().trim(), "");
+    }
+
+    #[test]
+    fn the_place_of_a_cover_is_kept() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let page = workspace.add_page(None, "Page").unwrap();
+        let database = workspace.add_database(None, "List").unwrap();
+        for id in [&page, &database] {
+            let change = |at| move |node: &mut Node| {
+                node.look.cover = Some("Attachments/a.png".into());
+                node.look.cover_at = at;
+            };
+            workspace.update(id, change(Some(20))).unwrap();
+            assert_eq!(folder.open().node(id).unwrap().look.cover_at, Some(20));
+            workspace.update(id, change(None)).unwrap();
+            assert_eq!(folder.open().node(id).unwrap().look.cover_at, None);
+        }
+        for file in folder.files() {
+            assert!(!fs::read_to_string(folder.0.join(&file)).unwrap().contains(COVER_AT), "{file}");
+        }
     }
 
     #[test]

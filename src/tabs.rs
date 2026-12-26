@@ -78,6 +78,15 @@ impl Tab {
             scroll: Point::default(),
         }
     }
+
+    /// Notes a place as the one after this in its history. What came after this before is forgotten.
+    pub fn note(&mut self, place: &Place) {
+        if self.place != *place {
+            self.history.truncate(self.at + 1);
+            self.history.push(place.clone());
+            self.at = self.history.len() - 1;
+        }
+    }
 }
 
 /// Never without a tab, though that may be an empty one.

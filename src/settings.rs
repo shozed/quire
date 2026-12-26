@@ -13,6 +13,9 @@ pub struct Settings {
     /// The pages in the tabs, and which of them was shown.
     pub tabs: Vec<String>,
     pub tab: usize,
+    /// The page beside those, and how much of the width it leaves to them if that is not half of it.
+    pub beside: Option<String>,
+    pub share: Option<f32>,
     /// Pages unfolded in the sidebar.
     pub expanded: Vec<String>,
     /// Whether the sidebar has been hidden.
@@ -59,6 +62,8 @@ impl Settings {
             page: text("page"),
             tabs: list("tabs"),
             tab: json["tab"].as_u64().unwrap_or_default() as usize,
+            beside: text("beside"),
+            share: json["share"].as_f64().map(|share| share as f32),
             expanded: list("expanded"),
             hidden: json["hidden"].as_bool().unwrap_or_default(),
             fleeting: false,
@@ -78,6 +83,8 @@ impl Settings {
             "page": self.page,
             "tabs": self.tabs,
             "tab": self.tab,
+            "beside": self.beside,
+            "share": self.share,
             "expanded": self.expanded,
             "hidden": self.hidden,
         });

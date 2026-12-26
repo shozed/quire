@@ -112,6 +112,9 @@ actions!(
         CloseWindow,
         FindInPage,
         FindNext,
+        NextMisspelt,
+        ToggleSpelling,
+        ToggleSplit,
         FindPrevious,
     ]
 );
@@ -207,6 +210,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-[", Back, None),
         KeyBinding::new("cmd-]", Forward, None),
         KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-shift-d", ToggleSplit, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("escape", Escape, Some("Settings")),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
@@ -216,6 +220,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-f", FindInPage, None),
         KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-;", NextMisspelt, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
         KeyBinding::new("cmd-shift-p", MovePage, None),
         KeyBinding::new("cmd-shift-l", CopyPageLink, None),

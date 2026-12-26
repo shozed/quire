@@ -15,6 +15,7 @@ use quire_core::{Color, icon};
 use serde_json::{Value as Json, json};
 
 use crate::line::Face;
+use crate::sheet::{self, Paper, Sheet};
 
 /// Colours that stand in for those of the system, by their place in `Color::ALL`.
 pub type Palette = [Option<Hsla>; Color::ALL.len()];
@@ -32,6 +33,10 @@ pub struct Prefs {
     pub icon: Option<String>,
     /// Whether the sidebar has large buttons for the calendar and the tasks, and for favourites.
     pub tiles: Tiles,
+    /// Whether words that are wrong are marked.
+    pub spelling: bool,
+    /// What was chosen for the last PDF.
+    pub sheet: Sheet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +62,8 @@ impl Default for Prefs {
             colors: Default::default(),
             icon: None,
             tiles: Tiles::default(),
+            spelling: true,
+            sheet: Sheet::default(),
         }
     }
 }
@@ -186,6 +193,12 @@ impl Prefs {
                 favorites: json["large_favorites"].as_bool().unwrap_or_default(),
                 counts: json["large_counts"].as_bool().unwrap_or(true),
             },
+            spelling: json["spelling"].as_bool().unwrap_or(true),
+            sheet: Sheet {
+                paper: text("pdf_paper").and_then(Paper::parse),
+                landscape: json["pdf_landscape"].as_bool().unwrap_or_default(),
+                text: json["pdf_text"].as_u64().map_or(sheet::TEXT, |text| text.clamp(4, 72) as u8),
+            },
         }
     }
 
@@ -206,6 +219,10 @@ impl Prefs {
             "large_overviews": self.tiles.overviews,
             "large_favorites": self.tiles.favorites,
             "large_counts": self.tiles.counts,
+            "spelling": self.spelling,
+            "pdf_paper": self.sheet.paper.map(Paper::name),
+            "pdf_landscape": self.sheet.landscape,
+            "pdf_text": self.sheet.text,
         });
         for (key, font) in FONTS.into_iter().zip(&self.fonts) {
             json[key] = json!(font.as_ref().map(|font| font.to_string()));
@@ -229,6 +246,8 @@ mod tests {
             code: Some(Color::Green),
             icon: Some("symbol:book.fill:blue".into()),
             tiles: Tiles { overviews: true, favorites: false, counts: false },
+            spelling: false,
+            sheet: Sheet { paper: Some(Paper::A5), landscape: true, text: 14 },
         };
         let plain = Prefs { code: None, ..Prefs::default() };
         for prefs in [Prefs::default(), all, plain] {

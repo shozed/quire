@@ -284,6 +284,8 @@ pub struct TextLine {
     math: Vec<Math>,
     marks: Vec<Mark>,
     passed: Option<(usize, usize)>,
+    /// Words that are spelt wrong.
+    wrong: Vec<Range<usize>>,
     single: bool,
     /// How far a text that never wraps is scrolled, and what of it has to be in sight.
     scroll: Option<(Rc<Cell<Pixels>>, usize)>,
@@ -301,6 +303,7 @@ pub fn text_line(text: RichText, look: Look) -> TextLine {
         math: Vec::new(),
         marks: Vec::new(),
         passed: None,
+        wrong: Vec::new(),
         single: false,
         scroll: None,
         report: None,
@@ -339,6 +342,12 @@ impl TextLine {
     pub fn marks(mut self, marks: Vec<Mark>, passed: Option<(usize, usize)>) -> Self {
         self.marks = marks;
         self.passed = passed;
+        self
+    }
+
+    /// Has red dots under these words.
+    pub fn wrong(mut self, words: Vec<Range<usize>>) -> Self {
+        self.wrong = words;
         self
     }
 
@@ -563,6 +572,20 @@ fn shape(
     (Rc::new(Lines { lines, swaps, passed }), size(whole.width.ceil(), whole.height))
 }
 
+/// The dots that macOS has under a word that is wrong.
+fn dots(from: Pixels, to: Pixels, top: Pixels, window: &mut Window) {
+    const DOT: f32 = 2.5;
+    const STEP: f32 = 4.;
+    let count = ((to - from) / px(STEP)).round().max(1.);
+    // All of them in the middle of the word, and none beside it.
+    let left = from + ((to - from) - px(count * STEP - (STEP - DOT))) / 2.;
+    for index in 0..count as usize {
+        let origin = point(left + px(index as f32 * STEP), top);
+        let dot = Bounds::new(origin, size(px(DOT), px(DOT)));
+        window.paint_quad(fill(dot, theme::alarm()).corner_radii(px(DOT / 2.)));
+    }
+}
+
 pub struct Shaping {
     lines: Rc<RefCell<Rc<Lines>>>,
     is_placeholder: bool,
@@ -686,6 +709,16 @@ impl Element for TextLine {
             line.shaped
                 .paint(origin, line_height, TextAlign::Left, None, window, cx)
                 .ok();
+        }
+        for word in self.wrong.iter().filter(|_| !shaping.is_placeholder) {
+            let Some(line) = laid.line_of(word.start) else {
+                continue;
+            };
+            let (ascent, descent) = (line.shaped.ascent(), line.shaped.descent());
+            let baseline = (line_height - ascent - descent) / 2. + ascent;
+            for row in laid.boxes(word.clone()) {
+                dots(row.left(), row.right(), row.top() + baseline + px(2.), window);
+            }
         }
         for swap in &lines.swaps {
             let (Some(line), Some((drawn, width))) = (laid.line_of(swap.blank.start), &swap.drawn) else {

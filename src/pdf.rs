@@ -1,4 +1,4 @@
-//! A page as a PDF, set from its HTML by WebKit on sheets of the size the Mac usually prints on.
+//! A page as a PDF, set from its HTML by WebKit.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -11,11 +11,13 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSPrintInfo, NSPrintJobSavingURL,
-    NSPrintOperation, NSPrintSaveJob,
+    NSPaperOrientation, NSPrintOperation, NSPrintSaveJob,
 };
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSCopying, NSObject, NSObjectProtocol, NSString, NSURL};
 use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+
+use crate::sheet::Sheet;
 
 /// Around the text, in points.
 const MARGIN: f64 = 54.;
@@ -55,11 +57,16 @@ impl Printed {
 }
 
 /// Writes HTML to a PDF file. This takes a moment, in which the window cannot be used.
-pub async fn write(html: &str, to: &Path, cx: &AsyncApp) -> Result<(), String> {
+pub async fn write(html: &str, on: Sheet, to: &Path, cx: &AsyncApp) -> Result<(), String> {
     let main = MainThreadMarker::new().ok_or("this is not the main thread")?;
     let app = NSApplication::sharedApplication(main);
     let window = app.mainWindow().or_else(|| app.keyWindow()).ok_or("there is no window")?;
     let info = NSPrintInfo::sharedPrintInfo().copy();
+    info.setPaperSize(on.paper().size());
+    info.setOrientation(match on.landscape {
+        true => NSPaperOrientation::Landscape,
+        false => NSPaperOrientation::Portrait,
+    });
     info.setTopMargin(MARGIN);
     info.setBottomMargin(MARGIN);
     info.setLeftMargin(MARGIN);

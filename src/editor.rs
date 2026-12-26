@@ -22,7 +22,7 @@ use native_gpui::{
 use objc2::AnyThread;
 use objc2_app_kit::NSImage;
 use objc2_foundation::NSString;
-use quire_core::block::{Table, ordinal, parent, subtree, visible};
+use quire_core::block::{Table, ordinal, parent, subtree, visible, written};
 use quire_core::date::Stamp;
 use quire_core::edit::{Document, Pos, Unit};
 use quire_core::marks::Mark;
@@ -41,6 +41,7 @@ use crate::page::small_icon;
 use crate::pick_list::{Dress, List, ListEvent, Row, pick_list};
 use crate::prefs;
 use crate::records::{Records, RecordsEvent};
+use crate::spelling::{self, Mend, Spelling};
 use crate::style_bar::{self, Sign};
 use crate::tex::{self, Problem, Shown, Tones};
 use crate::theme;
@@ -75,6 +76,16 @@ struct Embed {
     /// What is wrong with that.
     fault: Option<String>,
     _events: gpui::Subscription,
+}
+
+/// A word that is wrong, and where it is.
+struct Misspelt {
+    block: BlockId,
+    /// In a table, the row and the column.
+    cell: Option<(usize, usize)>,
+    /// All of the text it is in. That of a cell being written in is Markdown.
+    text: RichText,
+    word: Range<usize>,
 }
 
 /// Blocks on their way somewhere else, by the first of them.
@@ -116,6 +127,8 @@ enum Pick {
     Image,
     File,
     Subpage,
+    /// Asks which page it is to lead to.
+    Link,
     Database,
     Query,
     Page { id: String, title: String },
@@ -138,6 +151,8 @@ struct Popup {
     from: Pos,
     trigger: char,
     index: usize,
+    /// Whether the `/` menu typed the trigger, which then goes away again if nothing is picked.
+    asked: bool,
 }
 
 struct Cell {
@@ -193,6 +208,17 @@ pub struct Editor {
     blink: Option<Task<()>>,
     /// Pixels to a point of the screen the page was last drawn on.
     scale: f32,
+    /// How far from the top the find bar is.
+    pub find_below: Pixels,
+    /// What is known of the spelling of each block, or of the cells of a table.
+    spelling: Spelling<(BlockId, usize)>,
+    /// Where something was typed last, if nothing was done since, and the revision that it made.
+    typed: Option<Pos>,
+    seen: u64,
+    /// The word that is wrong under the pointer, as of the last right click.
+    misspelt: Option<Misspelt>,
+    /// The cells of tables, by row and column, as they were last drawn.
+    cells: Rc<RefCell<HashMap<(BlockId, usize, usize), Laid>>>,
     saved: u64,
     /// Could not be saved, which has been told.
     failed: Option<u64>,
@@ -278,6 +304,7 @@ fn choices() -> Vec<Choice> {
         other("photo", "Image", Pick::Image),
         other("paperclip", "File", Pick::File),
         other("doc.badge.plus", "Page", Pick::Subpage),
+        other("arrow.up.right", "Link to Page", Pick::Link),
         other("tablecells.badge.ellipsis", "Database", Pick::Database),
         other("text.magnifyingglass", "Query of Notes", Pick::Query),
     ]
@@ -350,6 +377,12 @@ impl Editor {
             caret_on: true,
             blink: None,
             scale: window.scale_factor(),
+            find_below: px(60.),
+            spelling: Spelling::default(),
+            typed: None,
+            seen: 0,
+            misspelt: None,
+            cells: Rc::default(),
             saved: 0,
             failed: None,
             save: None,
@@ -363,11 +396,9 @@ impl Editor {
             return self.save_now(cx);
         }
         let blocks = self.library.read(cx).workspace.blocks(&self.page);
-        let same = blocks.len() == self.document.blocks().len()
-            && blocks
-                .iter()
-                .zip(self.document.blocks())
-                .all(|(new, old)| new.same_as(old));
+        // The file does not have the empty lines at the end.
+        let (new, old) = (written(&blocks), written(self.document.blocks()));
+        let same = new.len() == old.len() && new.iter().zip(old).all(|(new, old)| new.same_as(old));
         if !same {
             let selection = self.document.selection;
             self.document = Document::new(blocks);
@@ -405,6 +436,9 @@ impl Editor {
     /// To be called after anything that may have changed the page or moved the caret.
     fn touched(&mut self, cx: &mut Context<Self>) {
         self.selecting = false;
+        let revision = self.document.revision();
+        let changed = std::mem::replace(&mut self.seen, revision) != revision;
+        self.typed = changed.then_some(self.document.selection.head);
         self.schedule_save(cx);
         self.reveal = true;
         self.wake(cx);
@@ -747,7 +781,13 @@ impl Editor {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.popup.take().is_none() {
+        if let Some(popup) = self.popup.take() {
+            let head = self.document.selection.head;
+            if popup.asked && head.block == popup.from.block && head.at > popup.from.at {
+                self.document.replace(popup.from.at..head.at, "");
+                return self.touched(cx);
+            }
+        } else {
             // Takes the whole block, as a first step to moving or deleting it.
             let block = self.document.selection.head.block;
             self.document.select_block(block);
@@ -930,8 +970,9 @@ impl Editor {
             }
         } else {
             let today = Stamp::today();
-            for (title, days) in [("Today", 0), ("Tomorrow", 1), ("Yesterday", -1), ("Next Week", 7)]
-            {
+            let days = [("Today", 0), ("Tomorrow", 1), ("Yesterday", -1), ("Next Week", 7)];
+            // `[[` is only for pages.
+            for (title, days) in days.into_iter().filter(|_| popup.trigger == '@') {
                 if let Some(score) = matches(title, &query) {
                     let date = today.date + chrono::Duration::days(days);
                     let choice = Choice {
@@ -1011,6 +1052,7 @@ impl Editor {
                 from,
                 trigger,
                 index: 0,
+                asked: false,
             });
         }
     }
@@ -1069,6 +1111,11 @@ impl Editor {
                 }
             }
             Pick::Color(color, background) => self.document.set_block_color(color, background),
+            Pick::Link => {
+                let from = self.document.selection.head;
+                self.document.insert_plain("[[");
+                self.popup = Some(Popup { from, trigger: '[', index: 0, asked: true });
+            }
             Pick::Image => self.ask_for_files(true, cx),
             Pick::File => self.ask_for_files(false, cx),
             Pick::Subpage | Pick::Database => {
@@ -1432,6 +1479,12 @@ impl Editor {
         let Some((block, range)) = hit else {
             return;
         };
+        self.select_shown(block, range);
+        self.reveal = true;
+    }
+
+    /// Selects a part of a block, and opens what it is folded away in.
+    fn select_shown(&mut self, block: usize, range: Range<usize>) {
         let mut up = parent(self.document.blocks(), block);
         while let Some(index) = up {
             if self.document.blocks()[index].kind.fold() == Some(false) {
@@ -1441,13 +1494,14 @@ impl Editor {
         }
         self.document.place(Pos::new(block, range.start), false);
         self.document.place(Pos::new(block, range.end), true);
-        self.reveal = true;
     }
 
     fn draw_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let finding = self.finding.as_ref()?;
         let view = self.scroll.bounds();
-        let place = point(view.right() - px(412.), view.top() + px(60.));
+        // Beside another page, there may be less room.
+        let width = px(392.).min(view.size.width - px(16.));
+        let place = point((view.right() - px(20.) - width).max(view.left() + px(8.)), view.top() + self.find_below);
         let found = finding.hits.len();
         let count = match (found, finding.typed.is_empty()) {
             (_, true) => String::new(),
@@ -1476,7 +1530,7 @@ impl Editor {
         let done = native_button("find-done", "Done")
             .on_click(cx.listener(|editor, _, window, cx| editor.close_find(window, cx)));
         let content = panel()
-            .w(px(392.))
+            .w(width)
             .p_2()
             .flex()
             .items_center()
@@ -1492,6 +1546,94 @@ impl Editor {
             .child(steps)
             .child(done);
         Some(floating(place, content.into_any_element()))
+    }
+
+    // ------------------------------------------------------------ spelling
+
+    fn misspelt_under(&self, place: Point<Pixels>, cx: &App) -> Option<Misspelt> {
+        let open = self.cell.as_ref().and_then(|cell| {
+            let field = cell.field.read(cx);
+            let word = field.wrong_under(place)?;
+            let text = RichText::from(field.text());
+            Some(Misspelt { block: cell.block, cell: Some((cell.row, cell.column)), text, word })
+        });
+        if open.is_some() {
+            return open;
+        }
+        let Pos { block, .. } = self.pos_at(place);
+        let block = &self.document.blocks()[block];
+        let BlockKind::Table(table) = &block.kind else {
+            let laid = self.laid.borrow();
+            let laid = laid.get(&block.id).filter(|_| is_prose(&block.kind))?;
+            let word = spelling::wrong_under(&block.text, laid, place)?;
+            return Some(Misspelt { block: block.id, cell: None, text: block.text.clone(), word });
+        };
+        let cells = self.cells.borrow();
+        table.rows.iter().enumerate().find_map(|(row, cells_of)| {
+            cells_of.iter().enumerate().find_map(|(column, text)| {
+                let laid = cells.get(&(block.id, row, column))?;
+                let word = spelling::wrong_under(text, laid, place)?;
+                Some(Misspelt { block: block.id, cell: Some((row, column)), text: text.clone(), word })
+            })
+        })
+    }
+
+    /// What there is to do about the word that was clicked last, if anything.
+    fn spelling_menu(&self) -> Menu<Mend> {
+        match &self.misspelt {
+            Some(Misspelt { text, word, .. }) => spelling::menu(text, word.clone(), |mend| mend),
+            None => Menu::new(),
+        }
+    }
+
+    fn mend(&mut self, mend: &Mend, cx: &mut Context<Self>) {
+        let Some(Misspelt { block, cell, text, .. }) = self.misspelt.take() else {
+            return;
+        };
+        let Mend::Replace(range, new) = mend else {
+            return mend.apply(cx);
+        };
+        match cell {
+            None => {
+                if let Some(index) = self.document.index_of(block) {
+                    self.document.place(Pos::new(index, range.start), false);
+                    self.document.replace(range.clone(), new);
+                }
+            }
+            Some(place) => {
+                let open = self.cell.take().is_some_and(|cell| (cell.row, cell.column) == place);
+                let mut text = text;
+                text.replace(range.clone(), new);
+                let text = if open { markdown::read_inline(text.as_str()) } else { text };
+                self.change_table(block, |table| {
+                    let cells = table.rows.get_mut(place.0);
+                    if let Some(cell) = cells.and_then(|cells| cells.get_mut(place.1)) {
+                        *cell = text;
+                    }
+                });
+            }
+        }
+        self.touched(cx);
+        self.typed = None;
+    }
+
+    /// Selects the next word that is wrong, from the caret on and then from the start of the page.
+    pub fn next_misspelt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.document.selection.end();
+        let blocks = self.document.blocks();
+        let count = blocks.len();
+        let found = (0..=count).find_map(|step| {
+            let index = (from.block + step) % count;
+            let block = &blocks[index];
+            let start = if step == 0 { from.at } else { 0 };
+            let word = is_prose(&block.kind).then(|| spelling::next_wrong(&block.text, start))??;
+            Some((index, word))
+        });
+        if let Some((index, word)) = found {
+            window.focus(&self.focus, cx);
+            self.select_shown(index, word);
+            self.touched(cx);
+        }
     }
 
     // ------------------------------------------------------------ tables
@@ -1515,7 +1657,7 @@ impl Editor {
         };
         let text = quire_core::markdown::write_inline(text);
         let look = Look::new(px(14.));
-        let field = cx.new(|cx| Field::new(&text, look, window, cx));
+        let field = cx.new(|cx| Field::new(&text, look, window, cx).spelled());
         field.update(cx, |field, cx| field.caret_to_end(cx));
         let events = cx.subscribe_in(&field, window, move |editor, field, event, window, cx| {
             let to = match event {
@@ -2039,7 +2181,7 @@ impl Editor {
             .reduce(|all, next| all.union(&next))
     }
 
-    fn text(&self, index: usize, focused: bool, cx: &mut App) -> AnyElement {
+    fn text(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let block = &self.document.blocks()[index];
         let selection = self.document.selection;
         let selected = self.selected_in(index);
@@ -2061,7 +2203,15 @@ impl Editor {
         let head = selection.head;
         let passed = (selection.is_caret() && head.block == index)
             .then(|| (head.at, self.document.marks_passed()));
+        let wrong = if is_prose(&block.kind) {
+            let typed = self.typed.filter(|at| focused && *at == head && head.block == index);
+            let typed = typed.map(|at| at.at);
+            self.spelling.wrong((id, 0), &block.text, typed, cx.entity_id(), cx)
+        } else {
+            Vec::new()
+        };
         text_line(block.text.clone(), look)
+            .wrong(wrong)
             .math(math)
             .marks(marks, passed)
             .placeholder(self.placeholder(index, focused))
@@ -2231,7 +2381,7 @@ impl Editor {
             BlockKind::Equation => self.draw_equation(index, focused, cx),
             BlockKind::Image { source, width } => {
                 let source = source.clone();
-                let web = source.starts_with("https://") || source.starts_with("http://");
+                let web = is_web(&source);
                 let (picture, own) = if web {
                     (img(SharedString::from(source)), None)
                 } else {
@@ -2453,6 +2603,7 @@ impl Editor {
             ]
         };
         let line = theme::separator();
+        let editor = cx.entity();
         div()
             .rounded_md()
             .border_1()
@@ -2477,7 +2628,16 @@ impl Editor {
                             None => {
                                 look.line_height = tex::line_height(text, &look, cx);
                                 let math = self.math(text, &look, None, cx);
-                                text_line(text.clone(), look).math(math).into_any_element()
+                                let place = (id, 1 + row * table.columns() + column);
+                                let wrong = self.spelling.wrong(place, text, None, cx.entity_id(), cx);
+                                let cells = self.cells.clone();
+                                text_line(text.clone(), look)
+                                    .math(math)
+                                    .wrong(wrong)
+                                    .report(move |laid| {
+                                        cells.borrow_mut().insert((id, row, column), laid);
+                                    })
+                                    .into_any_element()
                             }
                         };
                         let key = SharedString::from(format!("cell-{}-{row}-{column}", id.0));
@@ -2498,14 +2658,25 @@ impl Editor {
                                 }),
                             );
                         let rows = entries(row, column);
+                        let editor = editor.clone();
                         let menu = plain_menu_on(
                             SharedString::from(format!("{key}-menu")),
                             cell,
-                            move |_| rows.to_vec(),
+                            move |cx| {
+                                let mut all = editor.read(cx).spelling_menu().entries;
+                                all.extend(rows.iter().cloned());
+                                all
+                            },
                         )
                         .on_select(cx.listener(move |editor, picked: &usize, _, cx| {
+                            let words = editor.spelling_menu().picks;
+                            let Some(picked) = picked.checked_sub(words.len()) else {
+                                if let Some(Some(mend)) = words.get(*picked) {
+                                    editor.mend(mend, cx);
+                                }
+                                return;
+                            };
                             editor.cell = None;
-                            let picked = *picked;
                             editor.change_table(id, |table| {
                                 change_table(table, picked, row, column);
                             });
@@ -2705,6 +2876,11 @@ impl Editor {
     }
 
     fn act(&mut self, act: BlockAct, cx: &mut Context<Self>) {
+        match act {
+            BlockAct::SavePicture => return self.save_picture(cx),
+            BlockAct::Mend(mend) => return self.mend(&mend, cx),
+            _ => {}
+        }
         let keeps = matches!(act, BlockAct::Copy | BlockAct::Turn(_) | BlockAct::Color(..));
         match act {
             BlockAct::Delete => self.document.delete_blocks(),
@@ -2739,6 +2915,7 @@ impl Editor {
                     }
                 });
             }
+            BlockAct::SavePicture | BlockAct::Mend(_) => {}
             BlockAct::Up => self.document.move_blocks(false),
             BlockAct::Down => self.document.move_blocks(true),
         }
@@ -2747,6 +2924,35 @@ impl Editor {
             self.document.place(head, false);
         }
         self.touched(cx);
+    }
+
+    fn save_picture(&mut self, cx: &mut Context<Self>) {
+        let BlockKind::Image { source, .. } = &self.block().kind else {
+            return;
+        };
+        let picture = self.library.read(cx).workspace.root().join(source);
+        let name = picture.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let folder = std::env::home_dir().unwrap_or_default().join("Downloads");
+        let asked = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |editor, cx| {
+            let Ok(Ok(Some(to))) = asked.await else {
+                return;
+            };
+            editor
+                .update(cx, |editor, cx| {
+                    editor.library.update(cx, |library, cx| {
+                        library.attempt("save the picture", cx, |_| {
+                            // Copied onto itself, there would be nothing left of it.
+                            if to.canonicalize().ok() == Some(picture.canonicalize()?) {
+                                return Ok(());
+                            }
+                            std::fs::copy(&picture, &to).map(|_| ())
+                        })
+                    });
+                })
+                .ok();
+        })
+        .detach();
     }
 
     fn draw(
@@ -3276,6 +3482,10 @@ enum BlockAct {
     Up,
     Down,
     Bookmark,
+    /// Puts a copy of a picture somewhere else.
+    SavePicture,
+    /// About the word that was clicked.
+    Mend(Mend),
     /// How wide a picture is, as a share of the page, or as wide as it is by itself.
     Width(Option<f32>),
     Turn(BlockKind),
@@ -3311,7 +3521,7 @@ fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
     let tint = |(color, background)| BlockAct::Color(color, background);
     menu.picks.extend(tints.picks.into_iter().map(|pick| pick.map(tint)));
     if let Some(Block {
-        kind: BlockKind::Image { width, .. },
+        kind: BlockKind::Image { source, width },
         ..
     }) = block
     {
@@ -3324,6 +3534,9 @@ fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
             menu.entry(entry, BlockAct::Width(Some(share)))
         });
         menu = menu.submenu("Width", "arrow.left.and.right", sizes);
+        if !is_web(source) {
+            menu = menu.item("Save Image As…", "square.and.arrow.down", BlockAct::SavePicture);
+        }
     }
     if block.is_some_and(|block| block.kind == BlockKind::Paragraph && web_link(block).is_some()) {
         menu = menu.item("Show as Bookmark", "bookmark", BlockAct::Bookmark);
@@ -3336,16 +3549,28 @@ fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
         .item("Delete", "trash", BlockAct::Delete)
 }
 
+/// Whether the text of such a block is one to check the spelling of.
+fn is_prose(kind: &BlockKind) -> bool {
+    use BlockKind::{Bookmark, Code, Database, Equation, File, Page, Table};
+    !matches!(
+        kind,
+        Code { .. } | Equation | File { .. } | Bookmark { .. } | Page { .. } | Database { .. } | Table(_)
+    )
+}
+
+fn is_web(address: &str) -> bool {
+    address.starts_with("https://") || address.starts_with("http://")
+}
+
 /// The first web address a block links to, or is.
 fn web_link(block: &Block) -> Option<String> {
-    let web = |text: &str| text.starts_with("https://") || text.starts_with("http://");
     let own = block.text.as_str().trim();
     let linked = block
         .text
         .runs()
         .iter()
-        .find_map(|run| run.style.link.clone().filter(|link| web(link)));
-    linked.or_else(|| (web(own) && !own.contains(char::is_whitespace)).then(|| own.to_owned()))
+        .find_map(|run| run.style.link.clone().filter(|link| is_web(link)));
+    linked.or_else(|| (is_web(own) && !own.contains(char::is_whitespace)).then(|| own.to_owned()))
 }
 
 /// Where `query` is in `text`, whatever the case of either.
@@ -3618,6 +3843,12 @@ impl Render for Editor {
                     editor.open_link(window, cx);
                 }
             }))
+            // Before a table hears of it, whose menu asks for this.
+            .capture_any_mouse_down(cx.listener(|editor, event: &MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Right {
+                    editor.misspelt = editor.misspelt_under(event.position, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|editor, event: &MouseDownEvent, window, cx| {
@@ -3629,6 +3860,12 @@ impl Render for Editor {
                         editor.document.place(pos, false);
                     }
                     editor.popup = None;
+                    let word = editor.misspelt.as_ref().filter(|found| found.cell.is_none());
+                    // It shows what the corrections are for, as elsewhere on the Mac.
+                    if let Some(word) = word.map(|found| found.word.clone()) {
+                        editor.document.place(Pos::new(pos.block, word.start), false);
+                        editor.document.place(Pos::new(pos.block, word.end), true);
+                    }
                     cx.notify();
                 }),
             )
@@ -3733,11 +3970,12 @@ impl Render for Editor {
                     .item("Copy", "doc.on.doc", BlockAct::Copy)
                     .item("Paste", "doc.on.clipboard", BlockAct::Paste)
                     .separator();
-                let blocks = block_menu(Some(editor.block()));
-                Menu {
-                    entries: menu.entries.into_iter().chain(blocks.entries).collect(),
-                    picks: menu.picks.into_iter().chain(blocks.picks).collect(),
-                }
+                let words = editor.spelling_menu();
+                let words = Menu {
+                    entries: words.entries,
+                    picks: words.picks.into_iter().map(|pick| pick.map(BlockAct::Mend)).collect(),
+                };
+                words.then(menu).then(block_menu(Some(editor.block())))
             },
             cx.listener(|editor, act: &BlockAct, _, cx| editor.act(act.clone(), cx)),
         )

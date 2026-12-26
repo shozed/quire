@@ -29,7 +29,7 @@ const STYLE: &str = "body{font:16px/1.55 -apple-system,system-ui,sans-serif;max-
     th,pre,aside{background:#2c2c2e}th,td{border-color:#48484a}a{color:#4da3ff}}";
 
 pub fn html_page(workspace: &Workspace, id: &str) -> String {
-    page_with(workspace, id, &|_, _| None)
+    page_with(workspace, id, 1., &|_, _| None)
 }
 
 /// The equations on a page, each with whether it is on a line of its own.
@@ -46,7 +46,8 @@ pub fn equations(workspace: &Workspace, id: &str) -> Vec<(String, bool)> {
     found.into_inner()
 }
 
-pub fn page_with(workspace: &Workspace, id: &str, equations: html::Equations) -> String {
+/// `scale` is how much larger than usual all of it is.
+pub fn page_with(workspace: &Workspace, id: &str, scale: f64, equations: html::Equations) -> String {
     let node = workspace.node(id);
     let title = html::escape(node.map_or("", |node| node.title()));
     let icon = node
@@ -60,7 +61,8 @@ pub fn page_with(workspace: &Workspace, id: &str, equations: html::Equations) ->
         Typeface::Serif => "font-family:ui-serif,'New York',Georgia,serif;",
         Typeface::Mono => "font-family:ui-monospace,Menlo,monospace;",
     };
-    let small = if look.small_text { "zoom:.88;" } else { "" };
+    let zoom = if look.small_text { 0.88 * scale } else { scale };
+    let small = if zoom == 1. { String::new() } else { format!("zoom:{zoom:.3};") };
     format!(
         "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n\

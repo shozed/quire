@@ -78,6 +78,21 @@ a database, the templates are in the menu beside New, and are left out of its vi
 open it in a tab behind this one. ⌃⇥ and ⌃⇧⇥ go through the tabs, ⌘1 to ⌘8 show one by its place, and
 ⌘9 the last. Drag tabs to put them in order. They are there again when Quire is next opened.
 
+View > Open Split View… (⇧⌘D) shows another page beside what the tab shows, and so does Open in Split View
+in the sidebar's menu. Drag the line between the two to share the room. A link opens on its own side, and
+menus are about the side that was clicked last. A page is only ever on one side: opened on the other, the
+two change places.
+
+## Spelling
+
+Words are checked by macOS, in the languages that are set up there. Right-click one with red dots under it
+for corrections, or to ignore or learn it. Edit > Spelling goes to the next one (⌘;) and turns the marks
+off, as does Settings. Code, equations, links and addresses are left out.
+
+## PDF
+
+File > Export > PDF… asks for the paper, its orientation and the size of the text, and remembers them.
+
 ## Apple Calendar
 
 A calendar view can be shown in Apple Calendar: choose Show in Apple Calendar in the view's options.

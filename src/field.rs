@@ -11,11 +11,13 @@ use gpui::{
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
-use quire_core::Block;
+use quire_core::{Block, RichText};
 use quire_core::edit::{Document, Pos, Unit};
 
 use crate::keys::*;
 use crate::line::{Laid, Look, text_line};
+use crate::menu::Menu;
+use crate::spelling::{self, Mend, Spelling};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldEvent {
@@ -43,6 +45,13 @@ pub struct Field {
     selecting: bool,
     /// The keys went to a window of the system's, and will come back from there.
     away: bool,
+    /// Whether words that are wrong are marked, and what is known of them.
+    spelled: bool,
+    spelling: Spelling<()>,
+    /// Where something was typed last, if nothing was done since.
+    typed: Option<usize>,
+    /// The word that is wrong under the pointer, as of the last right click.
+    pointed: Option<Range<usize>>,
     _blur: gpui::Subscription,
 }
 
@@ -98,12 +107,22 @@ impl Field {
             scroll: Rc::default(),
             selecting: false,
             away: false,
+            spelled: false,
+            spelling: Spelling::default(),
+            typed: None,
+            pointed: None,
             _blur: blur,
         }
     }
 
     pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
         self.placeholder = text.into();
+        self
+    }
+
+    /// Has the spelling checked in it.
+    pub fn spelled(mut self) -> Self {
+        self.spelled = true;
         self
     }
 
@@ -139,7 +158,39 @@ impl Field {
         cx.notify();
     }
 
+    /// The word under the pointer, if it is known to be wrong.
+    pub fn wrong_under(&self, place: Point<Pixels>) -> Option<Range<usize>> {
+        let laid = self.laid.borrow();
+        let laid = laid.as_ref().filter(|_| self.spelled)?;
+        spelling::wrong_under(self.rich(), laid, place)
+    }
+
+    /// The menu for the word that was clicked last. There is none for others.
+    pub fn spelling_menu(&self) -> Menu<Mend> {
+        match &self.pointed {
+            Some(word) => spelling::menu(self.rich(), word.clone(), |mend| mend),
+            None => Menu::new(),
+        }
+    }
+
+    pub fn mend(&mut self, mend: &Mend, cx: &mut Context<Self>) {
+        self.pointed = None;
+        match mend {
+            Mend::Replace(range, text) => {
+                self.document.replace(range.clone(), text);
+                self.changed(cx);
+                self.typed = None;
+            }
+            _ => mend.apply(cx),
+        }
+    }
+
+    fn rich(&self) -> &RichText {
+        &self.document.blocks()[0].text
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.typed = Some(self.document.selection.head.at);
         cx.emit(FieldEvent::Changed);
         cx.notify();
     }
@@ -335,10 +386,17 @@ impl Render for Field {
         let selection = self.document.selection;
         let range = selection.start().at..selection.end().at;
         let slot = self.laid.clone();
+        let typed = self.typed.filter(|at| focused && *at == selection.head.at);
+        let wrong = if self.spelled {
+            self.spelling.wrong((), self.rich(), typed, cx.entity_id(), cx)
+        } else {
+            Vec::new()
+        };
         let line = text_line(self.document.blocks()[0].text.clone(), self.look.clone())
             .placeholder(self.placeholder.clone())
             .single(self.single)
             .marked(self.marked.clone())
+            .wrong(wrong)
             .selected((focused && !range.is_empty()).then_some(range))
             .caret((focused && selection.is_caret()).then_some(selection.head.at))
             .report(move |laid| *slot.borrow_mut() = Some(laid));
@@ -356,6 +414,12 @@ impl Render for Field {
             .when(self.single, |field| field.overflow_hidden())
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|field, event: &MouseDownEvent, _, _| {
+                    field.pointed = field.wrong_under(event.position);
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|field, _, _, _| field.selecting = false),

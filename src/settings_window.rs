@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, ScrollHandle,
     TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px,
     size,
 };
@@ -12,7 +12,7 @@ use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_fam
 use native_gpui::{
     ColorWellStyle, ControlSize, Layer, MenuEntry, NativeHost, NativeSidebar, SidebarOptions,
     SurfaceAnchor, chrome_host, focus_gpui, native_anchor, native_button, native_color_well, native_popup,
-    native_root, native_segmented, native_switch, window_options,
+    native_root, native_scroll_bars, native_segmented, native_switch, window_options,
 };
 use objc2::MainThreadOnly;
 use objc2_app_kit::{
@@ -31,7 +31,7 @@ use crate::settings_sidebar::{self, Pane, SettingsSidebar, SidebarEvent};
 use crate::{prefs, theme};
 
 const WIDTH: f32 = 725.;
-/// Enough for the longest page, and for the smallest screen.
+/// Enough for all pages but the last, which scrolls, and for the smallest screen.
 const HEIGHT: f32 = 440.;
 const SIDEBAR: f32 = settings_sidebar::WIDTH as f32;
 /// All pop-up buttons are as wide.
@@ -43,6 +43,13 @@ const APPEARANCES: [Option<Appearance>; 3] = [None, Some(Appearance::Light), Som
 const PARTS: [(&str, &str, &str); 2] = [
     ("GPUI", "Draws the pages", "https://github.com/zed-industries/zed"),
     ("NativeGPUI", "Brings in the controls of the Mac", "https://github.com/Cafekery/NativeGPUI"),
+];
+/// Who tried it out before others did, and their pages.
+const TESTERS: [(&str, &str, &str); 4] = [
+    ("Alex", "thealonealex.dev", "https://thealonealex.dev"),
+    ("Ben", "bs.mt", "https://bs.mt"),
+    ("Luiggi", "luiggi.nekoweb.org", "https://luiggi.nekoweb.org"),
+    ("Laura", "laurathiel.com", "https://laurathiel.com"),
 ];
 /// Tells the app's icon apart from the other native views of the window.
 const ICON: u64 = u64::from_be_bytes(*b"quireapp");
@@ -62,6 +69,7 @@ pub struct SettingsView {
     icon_place: SurfaceAnchor,
     permissions: Entity<Permissions>,
     focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 /// Opens the window, or brings it to the front. Without a page to show, that is the first one, or the one
@@ -119,6 +127,7 @@ pub fn open(pane: Option<Pane>, cx: &mut App) {
                 icon_place: SurfaceAnchor::new(),
                 permissions,
                 focus,
+                scroll: ScrollHandle::new(),
             }
         })
     });
@@ -220,6 +229,12 @@ impl SettingsView {
             self.icons = None;
         }
         (self.pane, self.found) = (pane, found);
+        // The testers are below what is made by others, where they are not seen at first.
+        if pane == Pane::About && found.is_some_and(|row| row >= PARTS.len()) {
+            self.scroll.scroll_to_bottom();
+        } else {
+            self.scroll.set_offset(Default::default());
+        }
         if let Some(sidebar) = &self.sidebar {
             sidebar.show(pane);
         }
@@ -380,6 +395,13 @@ impl SettingsView {
         row("Icon", control).into_any_element()
     }
 
+    fn draw_spelling() -> AnyElement {
+        let switch = native_switch("spelling", prefs::get().spelling)
+            .control_size(ControlSize::Small)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.spelling = *on));
+        row("Check spelling while typing", switch).into_any_element()
+    }
+
     /// What the sidebar has large buttons for.
     fn draw_tiles() -> Vec<AnyElement> {
         let tiles = prefs::get().tiles;
@@ -425,8 +447,8 @@ impl SettingsView {
     }
 
     fn draw_about(&self) -> AnyElement {
-        let parts = PARTS.map(|(name, what, place)| {
-            let button = native_button(name, "View on GitHub").on_click(move |_, _, cx| cx.open_url(place));
+        let line = |name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
+            let button = native_button(name, does).on_click(move |_, _, cx| cx.open_url(place));
             let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
             div()
                 .flex()
@@ -436,7 +458,9 @@ impl SettingsView {
                 .child(div().flex_1().min_w_0().child(name).child(what))
                 .child(button)
                 .into_any_element()
-        });
+        };
+        let parts = PARTS.map(|(name, what, place)| line(name, what, "View on GitHub", place));
+        let testers = TESTERS.map(|(name, page, place)| line(name, page, "Visit Website", place));
         let name = div().text_size(px(26.)).font_weight(FontWeight::BOLD).child("Quire");
         let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
         let about = div()
@@ -454,6 +478,7 @@ impl SettingsView {
             .gap(px(20.))
             .child(about)
             .child(section("Made With", self.mark(0, parts.into())))
+            .child(section("Beta Testers", self.mark(PARTS.len(), testers.into())))
             .into_any_element()
     }
 
@@ -462,6 +487,7 @@ impl SettingsView {
             Pane::General => vec![
                 section("Appearance", self.mark(0, vec![Self::draw_look()])).into_any_element(),
                 section("New Pages", self.mark(1, vec![self.draw_icon(cx)])).into_any_element(),
+                section("Writing", self.mark(2, vec![Self::draw_spelling()])).into_any_element(),
             ],
             Pane::Sidebar => vec![group(self.mark(0, Self::draw_tiles())).into_any_element()],
             Pane::Fonts => {
@@ -478,7 +504,7 @@ impl SettingsView {
             }
             Pane::About => vec![self.draw_about()],
         };
-        div().flex().flex_col().gap(px(16.)).children(sections).into_any_element()
+        div().flex().flex_col().gap(px(16.)).pb(px(20.)).children(sections).into_any_element()
     }
 }
 
@@ -509,10 +535,27 @@ impl Render for SettingsView {
                         sidebar.walk(key == "down");
                     }
                 }))
-                .pl(covered.left + px(20.))
-                .pr(px(20.))
-                .pt(covered.top + px(4.))
-                .child(self.draw_pane(cx)),
+                .pl(covered.left)
+                .pt(covered.top)
+                .child(
+                    div()
+                        .id("pane")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .px(px(20.))
+                        .pt(px(4.))
+                        .child(self.draw_pane(cx)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(covered.top)
+                        .left(covered.left)
+                        .right_0()
+                        .bottom_0()
+                        .child(native_scroll_bars("pane-bars").vertical(&self.scroll)),
+                ),
         )
     }
 }

@@ -1312,17 +1312,22 @@ pub fn unmarked(source: &str) -> &str {
 
 /// The kind of block that `mark`, typed at its start and followed by a space, asks for.
 fn shortcut(mark: &str, kind: &BlockKind) -> Option<BlockKind> {
-    // Within a list only a checkbox still means something.
+    // Within a list only a checkbox still means something, and within a heading only another size.
     match (mark, kind) {
         ("[]" | "[ ]", BlockKind::Paragraph | BlockKind::Bullet) => {
             Some(BlockKind::Todo { checked: false })
         }
         ("[x]", BlockKind::Paragraph | BlockKind::Bullet) => Some(BlockKind::Todo { checked: true }),
-        (_, kind) if *kind != BlockKind::Paragraph => None,
-        ("#" | "##" | "###", _) => Some(BlockKind::Heading {
+        ("#" | "##" | "###", BlockKind::Paragraph) => Some(BlockKind::Heading {
             level: mark.len() as u8,
             toggle: None,
         }),
+        // A heading becomes one of another size, and goes on folding if it does.
+        ("#" | "##" | "###", BlockKind::Heading { toggle, .. }) => Some(BlockKind::Heading {
+            level: mark.len() as u8,
+            toggle: *toggle,
+        }),
+        (_, kind) if *kind != BlockKind::Paragraph => None,
         ("-" | "*" | "+", _) => Some(BlockKind::Bullet),
         ("1." | "1)", _) => Some(BlockKind::Numbered),
         (">", _) => Some(BlockKind::Toggle { open: true }),
@@ -1515,6 +1520,16 @@ mod tests {
         check("# Title‸", |page| page.enter(), "# Title\n\n‸");
         check("- [x] ‸done", |page| page.enter(), "- [ ] \n- [x] ‸done");
         check("# ‸T", |page| page.enter(), "<br>\n\n# ‸T");
+    }
+
+    #[test]
+    fn a_heading_takes_another_size() {
+        let typed_there = |mark: &'static str| move |page: &mut Document| typed(page, mark);
+        check("# ‸Title", typed_there("## "), "## ‸Title");
+        check("### ‸Title", typed_there("# "), "# ‸Title");
+        check("## Ti‸tle", typed_there("# "), "## Ti# ‸tle");
+        check("## ‸Title", typed_there("- "), "## - ‸Title");
+        check("## ‸Title <!--{\"toggle\":true}-->", typed_there("### "), "### ‸Title <!--{\"toggle\":true}-->");
     }
 
     #[test]

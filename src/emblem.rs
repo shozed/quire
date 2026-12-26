@@ -2,7 +2,8 @@
 //! asks AppKit for them, so AppKit is taught names for emoji as well. In the title an emoji would
 //! hop, as AppKit draws it a little higher in the row that is selected.
 //!
-//! Symbols that someone gave a colour come the same way. Their names are those of the icons of pages.
+//! Symbols that someone chose come the same way, with or without a colour. Their names are those of the
+//! icons of pages.
 
 use std::sync::OnceLock;
 
@@ -11,7 +12,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{ClassType, sel};
 use objc2_app_kit::{
-    NSFont, NSFontAttributeName, NSImage, NSImageSymbolConfiguration, NSStringDrawing,
+    NSColor, NSFont, NSFontAttributeName, NSImage, NSImageSymbolConfiguration, NSStringDrawing,
 };
 use objc2_foundation::{NSDictionary, NSRect, NSString};
 use quire_core::Color;
@@ -64,7 +65,7 @@ unsafe extern "C-unwind" fn find_any(
     if let Some(emoji) = own.strip_prefix(EMOJI) {
         return Retained::autorelease_ptr(draw(emoji));
     }
-    if let Some(Symbol { name, color: Some(color) }) = Symbol::parse(&own) {
+    if let Some(Symbol { name, color }) = Symbol::parse(&own) {
         return ink(name, color).map_or(std::ptr::null_mut(), Retained::autorelease_ptr);
     }
     unsafe { SYMBOL.wait()(class, selector, name, description) }
@@ -72,8 +73,11 @@ unsafe extern "C-unwind" fn find_any(
 
 /// A symbol that has its colour already. The sidebar would have AppKit blend the colour with what is
 /// behind the window, which makes it brighter than the same one on the page.
-fn ink(name: &str, color: Color) -> Option<Retained<NSImage>> {
-    let color = theme::page_color(color);
+///
+/// Without a colour it is that of text, as it is on the page, and not that of the symbols of pages for
+/// which none was chosen.
+fn ink(name: &str, color: Option<Color>) -> Option<Retained<NSImage>> {
+    let color = color.map_or_else(NSColor::labelColor, theme::page_color);
     let tint = NSImageSymbolConfiguration::configurationWithHierarchicalColor(&color);
     let name = NSString::from_str(name);
     let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None)?
@@ -115,6 +119,7 @@ mod tests {
         assert!(wave.size().width > SIZE);
         assert!(find("trash").unwrap().isTemplate());
         assert!(!find("symbol:trash:blue").unwrap().isTemplate(), "or it would be blended");
+        assert!(!find("symbol:trash").unwrap().isTemplate(), "or it would be in the accent colour");
         assert!(find("symbol:no.such.symbol:blue").is_none());
         assert!(find("no.such.symbol").is_none());
     }

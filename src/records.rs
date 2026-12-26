@@ -2,6 +2,7 @@
 //! shows the properties of a single row, at the top of that row's page.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use chrono::{Datelike, Days, NaiveDate};
 use gpui::{
@@ -23,6 +24,7 @@ use quire_core::links::dangling;
 use quire_core::store::{Here, Node, UNTITLED, Workspace, file_of};
 use quire_core::{BlockKind, formula};
 
+use crate::cover;
 use crate::dates::{self, DateEvent, DatePicker, Due};
 use crate::drop_down;
 use crate::editor::{matches, panel};
@@ -126,7 +128,8 @@ enum Act {
     NewChoice(String),
     RenameChoice(String, String),
     ColorChoice(String, String, Option<Color>),
-    RaiseChoice(String, String),
+    /// Moves an option up, or else down.
+    MoveChoice(String, String, bool),
     DropChoice(String, String),
     Sort(String, bool),
     FlipSort(usize),
@@ -160,6 +163,7 @@ enum Act {
     RenameView(String),
     CopyView(String),
     DefaultView(String),
+    ShiftView(String, isize),
     DropView(String),
     Open(String),
     CopyRow(String),
@@ -187,20 +191,39 @@ impl DraggedRow {
 
 impl Render for DraggedRow {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_1()
-            .max_w(px(260.))
-            .rounded_md()
-            .bg(theme::paper().opacity(0.94))
-            .border_1()
-            .border_color(theme::separator())
-            .shadow_md()
-            .text_size(TEXT)
-            .text_color(theme::label())
-            .truncate()
-            .child(self.title.clone())
+        carried(self.title.clone())
     }
+}
+
+/// A view on its way to another place among those of its database.
+#[derive(Clone)]
+struct DraggedView {
+    database: String,
+    id: String,
+    name: SharedString,
+}
+
+impl Render for DraggedView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        carried(self.name.clone())
+    }
+}
+
+/// What hangs from the pointer while something is dragged.
+fn carried(name: SharedString) -> Div {
+    div()
+        .px_3()
+        .py_1()
+        .max_w(px(260.))
+        .rounded_md()
+        .bg(theme::paper().opacity(0.94))
+        .border_1()
+        .border_color(theme::separator())
+        .shadow_md()
+        .text_size(TEXT)
+        .text_color(theme::label())
+        .truncate()
+        .child(name)
 }
 
 pub struct Records {
@@ -1295,7 +1318,7 @@ impl Records {
             return;
         }
         // Nor does the list of options close for a change to one of them.
-        let within = matches!(act, Act::ColorChoice(..) | Act::RaiseChoice(..) | Act::DropChoice(..));
+        let within = matches!(act, Act::ColorChoice(..) | Act::MoveChoice(..) | Act::DropChoice(..));
         if !within || self.over.is_none() {
             self.commit(cx);
         }
@@ -1332,11 +1355,12 @@ impl Records {
                     option.color = color;
                 }
             }),
-            Act::RaiseChoice(id, name) => self.change_choices(&id, cx, |options| {
+            Act::MoveChoice(id, name, up) => self.change_choices(&id, cx, |options| {
                 if let Some(at) = options.iter().position(|option| option.name == name)
-                    && at > 0
+                    && let Some(to) = at.checked_add_signed(if up { -1 } else { 1 })
+                    && to < options.len()
                 {
-                    options.swap(at, at - 1);
+                    options.swap(at, to);
                 }
             }),
             Act::DropChoice(id, name) => {
@@ -1537,6 +1561,14 @@ impl Records {
                 self.view = self.current(cx).map(|view| view.id.clone());
                 self.change(cx, |database| database.default_view = Some(id));
             }
+            Act::ShiftView(id, by) => {
+                let views = self.data(cx).map(|data| data.views.as_slice()).unwrap_or_default();
+                let at = views.iter().position(|view| view.id == id);
+                let to = at.and_then(|at| views.get(at.checked_add_signed(by)?));
+                if let Some(to) = to.map(|view| view.id.clone()) {
+                    self.move_view(&id, &to, cx);
+                }
+            }
             Act::DropView(id) => self.change(cx, |database| {
                 if database.views.len() > 1 {
                     database.views.retain(|view| view.id != id);
@@ -1671,6 +1703,19 @@ impl Records {
                 .and_then(|property| property.kind.options_mut())
             {
                 change(options);
+            }
+        });
+    }
+
+    /// Puts a view where another is, which makes way for it.
+    fn move_view(&mut self, id: &str, to: &str, cx: &mut Context<Self>) {
+        // What is on screen stays there, also if it was only shown for being the first.
+        self.view = self.current(cx).map(|view| view.id.clone());
+        self.change(cx, |database| {
+            let at = |id: &str| database.views.iter().position(|view| view.id == id);
+            if let (Some(from), Some(to)) = (at(id), at(to)) {
+                let view = database.views.remove(from);
+                database.views.insert(to, view);
             }
         });
     }
@@ -1860,7 +1905,8 @@ impl Records {
         Menu::new()
             .submenu("Colour", "paintpalette", colors)
             .item("Rename…", "pencil", act(Act::RenameChoice))
-            .item("Move Up", "arrow.up", act(Act::RaiseChoice))
+            .item("Move Up", "arrow.up", act(|property, name| Act::MoveChoice(property, name, true)))
+            .item("Move Down", "arrow.down", act(|property, name| Act::MoveChoice(property, name, false)))
             .when(ours, |menu| menu.separator().item("Delete", "trash", act(Act::DropChoice)))
     }
 
@@ -1949,7 +1995,10 @@ impl Records {
 
     fn view_menu(&self, id: &str, cx: &App) -> Menu<Act> {
         let data = self.data(cx);
-        let several = data.is_some_and(|data| data.views.len() > 1);
+        let views = data.map(|data| data.views.as_slice()).unwrap_or_default();
+        let several = views.len() > 1;
+        let first = views.first().is_some_and(|view| view.id == id);
+        let last = views.last().is_some_and(|view| view.id == id);
         let default = data.and_then(|data| data.view_or_default(None));
         let default = MenuEntry::item("Default View")
             .symbol("star")
@@ -1959,6 +2008,13 @@ impl Records {
             .item("Duplicate", "plus.square.on.square", Act::CopyView(id.to_owned()))
             .when(several, |menu| {
                 menu.entry(default, Act::DefaultView(id.to_owned()))
+                    .separator()
+                    .when(!first, |menu| {
+                        menu.item("Move Left", "arrow.left", Act::ShiftView(id.to_owned(), -1))
+                    })
+                    .when(!last, |menu| {
+                        menu.item("Move Right", "arrow.right", Act::ShiftView(id.to_owned(), 1))
+                    })
                     .separator()
                     .item("Delete View", "trash", Act::DropView(id.to_owned()))
             })
@@ -2606,7 +2662,31 @@ impl Records {
                 .child(other.name.clone())
                 .on_click(cx.listener(move |records, _, _, cx| {
                     records.use_view(id.clone(), cx);
-                }));
+                }))
+                .when(!self.is_fixed(cx), |tab| {
+                    let dragged = DraggedView {
+                        database: self.database.clone(),
+                        id: other.id.clone(),
+                        name: other.name.clone().into(),
+                    };
+                    let (own, to) = (self.database.clone(), other.id.clone());
+                    tab.on_drag(dragged, |dragged, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.new(|_| dragged.clone())
+                    })
+                    .drag_over::<DraggedView>(move |style, dragged, _, _| {
+                        if dragged.database == own {
+                            style.bg(theme::accent().opacity(0.14))
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |records, dragged: &DraggedView, _, cx| {
+                        if dragged.database == records.database {
+                            records.move_view(&dragged.id, &to, cx);
+                        }
+                    }))
+                });
             div()
                 .relative()
                 .child(self.menu(
@@ -3407,7 +3487,17 @@ impl Records {
         if let Some(cover) = &node.look.cover {
             return match cover.strip_prefix("color:").and_then(Color::parse) {
                 Some(color) => frame.bg(theme::ink(color).opacity(0.5)),
-                None => frame.child(picture(cover)),
+                None if cover.contains("://") => frame.child(picture(cover)),
+                None => {
+                    let at = node.look.cover_at.map(f32::from);
+                    let corners = gpui::Corners {
+                        top_left: round,
+                        top_right: round,
+                        ..Default::default()
+                    };
+                    let path = root.join(cover);
+                    frame.child(cover::filling(path, at, corners, Rc::default()))
+                }
             }
             .into_any_element();
         }

@@ -1,22 +1,23 @@
 //! One page: its cover, icon, title and properties, and below them its text or its records.
 
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Entity, EventEmitter, Focusable, FontWeight, MouseButton,
-    ObjectFit, Pixels, Render, ScrollHandle, SharedString, Task, Window, canvas, div, img, prelude::*,
+    AnyElement, Context, CursorStyle, DispatchPhase, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollHandle, SharedString, Task, Window, canvas, div, img, prelude::*,
     px, relative,
 };
 use native_gpui::tokens::SystemColor;
-use native_gpui::{MenuEntry, SurfaceAnchor, native_anchor, native_scroll_bars};
+use native_gpui::{MenuEntry, SurfaceAnchor, native_anchor, native_button, native_scroll_bars};
 use quire_core::Color;
 use quire_core::icon::Symbol;
 use quire_core::store::Typeface;
 
 use crate::bounce::Bounce;
+use crate::cover;
 use crate::editor::{Editor, EditorEvent};
 use crate::field::{Field, FieldEvent};
 use crate::icon_picker::{self, IconEvent, IconPicker};
@@ -24,17 +25,31 @@ use crate::library::{Library, Reloaded};
 use crate::line::{Face, Look};
 use crate::menu::{Menu, menu_on};
 use crate::records::{Records, RecordsEvent};
+use crate::spelling::Mend;
 use crate::theme;
 
 pub enum PageEvent {
     Open(String),
+    Renamed,
 }
 
 #[derive(Clone)]
 enum Cover {
     Color(Color),
     Choose,
+    Move,
     Remove,
+}
+
+/// A cover that is being moved within its band.
+struct Moving {
+    /// How far along it is now, in percent, if it was ever moved.
+    at: Option<f32>,
+    /// Where the pointer took hold of it, and how far along it was then.
+    held: Option<(Point<Pixels>, f32)>,
+    /// How much of it does not fit into the band.
+    rest: Rc<Cell<gpui::Size<Pixels>>>,
+    focus: FocusHandle,
 }
 
 /// How tall a cover is, the part behind the toolbar included.
@@ -52,6 +67,10 @@ pub struct PageView {
     bounce: Bounce,
     /// Room for the toolbar, which the page scrolls under.
     pub top: Pixels,
+    /// Beside another page, there may not be much room at the sides.
+    pub narrow: bool,
+    /// Whether it is the one with the buttons to close it, which the find bar goes below.
+    pub beside: bool,
     /// Where the icon ends, or what else is above the title, from the top of the page. Known once it
     /// has been drawn.
     head_end: Rc<Cell<Option<Pixels>>>,
@@ -61,6 +80,7 @@ pub struct PageView {
     /// Ids, icons and titles of the pages that link here.
     backlinks: Vec<(String, Option<String>, SharedString)>,
     rename: Option<Task<()>>,
+    moving: Option<Moving>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -132,7 +152,7 @@ impl PageView {
             )
         };
         let field = cx.new(|cx| {
-            Field::new(&title, Look::new(px(34.)), window, cx).placeholder(if is_database {
+            Field::new(&title, Look::new(px(34.)), window, cx).spelled().placeholder(if is_database {
                 "Untitled Database"
             } else {
                 "Untitled"
@@ -178,11 +198,14 @@ impl PageView {
             scroll,
             bounce: Bounce::default(),
             top: px(52.),
+            narrow: false,
+            beside: false,
             head_end: Rc::default(),
             icons: None,
             icon_place: SurfaceAnchor::new(),
             backlinks: Vec::new(),
             rename: None,
+            moving: None,
             _subscriptions: subscriptions,
         };
         page.look_again(cx);
@@ -213,6 +236,12 @@ impl PageView {
                 Some(forward) => editor.find_step(forward, cx),
                 None => editor.open_find(window, cx),
             });
+        }
+    }
+
+    pub fn next_misspelt(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.next_misspelt(window, cx));
         }
     }
 
@@ -267,6 +296,13 @@ impl PageView {
         }
     }
 
+    /// Another page has a new title, which links to it show.
+    pub fn read_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.reload(cx));
+        }
+    }
+
     fn save_title(&mut self, cx: &mut Context<Self>) {
         if self.rename.take().is_none() {
             return;
@@ -278,6 +314,7 @@ impl PageView {
                 workspace.rename(&id, &title)
             });
         });
+        cx.emit(PageEvent::Renamed);
     }
 
     fn title_event(
@@ -347,6 +384,7 @@ impl PageView {
                     page.change_look(cx, |look| {
                         if cover {
                             look.cover = kept;
+                            look.cover_at = None;
                         } else {
                             look.icon = kept;
                         }
@@ -412,33 +450,167 @@ impl PageView {
             .node(&self.id)
             .and_then(|node| node.look.cover.clone());
         let covered = current.is_some();
+        let pictured = current.is_some_and(|cover| !cover.starts_with("color:") && !cover.contains("://"));
         let menu = menu_on(
             id,
             child,
             move |_| {
                 Menu::new()
                     .item("Choose Picture…", "photo", Cover::Choose)
+                    .when(pictured, |menu| {
+                        menu.item("Reposition", "arrow.up.and.down.and.arrow.left.and.right", Cover::Move)
+                    })
                     .separator()
                     .each(Color::ALL, |menu, color| {
                         let entry = MenuEntry::item(color.label()).dot(theme::dot(color));
                         menu.entry(entry, Cover::Color(color))
                     })
-                    .when(current.is_some(), |menu| {
+                    .when(covered, |menu| {
                         menu.separator().item("Remove Cover", "trash", Cover::Remove)
                     })
             },
-            cx.listener(|page, cover: &Cover, _, cx| match cover {
+            cx.listener(|page, cover: &Cover, window, cx| match cover {
                 Cover::Color(color) => {
                     let cover = format!("color:{}", color.name());
-                    page.change_look(cx, |look| look.cover = Some(cover));
+                    page.change_look(cx, |look| {
+                        look.cover = Some(cover);
+                        look.cover_at = None;
+                    });
                 }
                 Cover::Choose => page.choose_picture(true, cx),
-                Cover::Remove => page.change_look(cx, |look| look.cover = None),
+                Cover::Move => page.start_moving(window, cx),
+                Cover::Remove => page.change_look(cx, |look| {
+                    look.cover = None;
+                    look.cover_at = None;
+                }),
             }),
         );
         // A button opens its menu on any click, but a cover is easily clicked by accident.
         let menu = if covered { menu } else { menu.opens_on_click() };
         menu.into_any_element()
+    }
+
+    fn start_moving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let node = self.library.read(cx).workspace.node(&self.id);
+        let at = node.and_then(|node| node.look.cover_at).map(f32::from);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.moving = Some(Moving { at, held: None, rest: Rc::default(), focus });
+        // All of it is to be seen for that.
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
+    fn stop_moving(&mut self, keep: bool, cx: &mut Context<Self>) {
+        if let Some(moving) = self.moving.take().filter(|_| keep) {
+            self.change_look(cx, |look| look.cover_at = moving.at.map(|at| at.round() as u8));
+        }
+        cx.notify();
+    }
+
+    /// The picture goes with the pointer, as far as there is more of it.
+    fn move_cover(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(moving) = &mut self.moving else {
+            return;
+        };
+        let Some((from, at)) = moving.held else {
+            return;
+        };
+        let rest = moving.rest.get();
+        let (by, rest) = match rest.height > rest.width {
+            true => (to.y - from.y, rest.height),
+            false => (to.x - from.x, rest.width),
+        };
+        if rest > px(0.5) {
+            moving.at = Some((at - by / rest * 100.).clamp(0., 100.));
+            cx.notify();
+        }
+    }
+
+    /// While it is held, the pointer can also be elsewhere in the window.
+    fn follow_pointer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let page = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let released = page.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        page.update(cx, |page, cx| page.move_cover(event.position, cx));
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        released.update(cx, |page, cx| {
+                            if let Some(moving) = &mut page.moving {
+                                moving.held = None;
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// The cover while it can be dragged, with what ends that.
+    fn draw_moving(&self, band: Div, path: PathBuf, moving: &Moving, cx: &Context<Self>) -> AnyElement {
+        let held = moving.held.is_some();
+        let hint = div()
+            .px_3()
+            .py_1()
+            .rounded_full()
+            .bg(gpui::black().opacity(0.55))
+            .text_size(px(12.))
+            .text_color(gpui::white())
+            .child("Drag the picture to move it");
+        let cancel = native_button("cover-cancel", "Cancel")
+            .on_click(cx.listener(|page, _, _, cx| page.stop_moving(false, cx)));
+        let done = native_button("cover-done", "Done")
+            .on_click(cx.listener(|page, _, _, cx| page.stop_moving(true, cx)));
+        band.id("moving-cover")
+            .relative()
+            .track_focus(&moving.focus)
+            .cursor(if held { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
+            .child(cover::filling(path, moving.at, Default::default(), moving.rest.clone()))
+            .children(held.then(|| self.follow_pointer(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|page, event: &MouseDownEvent, window, cx| {
+                    if let Some(moving) = &mut page.moving {
+                        let at = moving.at.unwrap_or_else(|| cover::usual(moving.rest.get()));
+                        moving.held = Some((event.position, at));
+                        window.focus(&moving.focus, cx);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => page.stop_moving(true, cx),
+                    "escape" => page.stop_moving(false, cx),
+                    _ => {}
+                }
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(12.))
+                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(hint)
+                    .child(cancel)
+                    .child(done),
+            )
+            .into_any_element()
     }
 
     fn crumbs(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -554,6 +726,10 @@ impl Render for PageView {
             .face(face(look.typeface));
         title.line_height = px(size * 1.22);
         self.title.update(cx, |field, _| field.set_look(title));
+        if let Some(editor) = &self.editor {
+            let beside = self.beside;
+            editor.update(cx, |editor, _| editor.find_below = px(if beside { 94. } else { 60. }));
+        }
 
         let wide = look.full_width || self.records.is_some();
         let stretch = self.bounce.stretch(self.scroll.bounds().size.height, window);
@@ -570,11 +746,18 @@ impl Render for PageView {
                     gpui::linear_color_stop(theme::ink(color).opacity(0.75), 0.),
                     gpui::linear_color_stop(theme::ink(color).opacity(0.3), 1.),
                 )),
-                None => band.child(
-                    img(root.join(cover))
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                ),
+                None => {
+                    let path = root.join(cover);
+                    if let Some(moving) = &self.moving {
+                        return self.draw_moving(band, path, moving, cx);
+                    }
+                    if cover.contains("://") {
+                        band.child(img(cover.to_owned()).size_full().object_fit(ObjectFit::Cover))
+                    } else {
+                        let at = look.cover_at.map(f32::from);
+                        band.child(cover::filling(path, at, Default::default(), Rc::default()))
+                    }
+                }
             };
             self.cover_menu("cover", band.into_any_element(), cx)
         });
@@ -612,6 +795,13 @@ impl Render for PageView {
                 let button = quiet("Add Cover", "photo").id("cover-button").into_any_element();
                 row.child(self.cover_menu("add-cover", button, cx))
             });
+        let (asked, mended) = (self.title.clone(), self.title.clone());
+        let title = menu_on(
+            "title-menu",
+            self.title.clone(),
+            move |cx| asked.read(cx).spelling_menu(),
+            move |mend: &Mend, _, cx| mended.update(cx, |title, cx| title.mend(mend, cx)),
+        );
         let measure = self.measure_head(moved);
         let (on_icon, on_row) = match look.icon {
             Some(_) => (Some(measure), None),
@@ -657,7 +847,7 @@ impl Render for PageView {
                     .children(shown)
                     .child(extras),
             )
-            .child(self.title.clone())
+            .child(title)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let links = (!self.backlinks.is_empty()).then(|| {
             div()
@@ -707,7 +897,12 @@ impl Render for PageView {
                         }),
                 )
         });
-        let side = px(if self.records.is_some() { 32. } else { 72. });
+        let side = px(match self.narrow {
+            _ if self.records.is_some() => 32.,
+            // The handles of the blocks still have to fit.
+            true => 48.,
+            false => 72.,
+        });
         let column = div()
             .relative()
             .top(moved)
