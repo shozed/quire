@@ -118,10 +118,13 @@ const fn setting(pane: Pane, title: &'static str, words: &'static str) -> Settin
 }
 
 /// Those of a page are in the order of its rows, which is how the row is known that was looked for.
-const SETTINGS: [Setting; 19] = [
+const SETTINGS: [Setting; 23] = [
     setting(Pane::General, "Look", "appearance light dark mode theme system"),
     setting(Pane::General, "Icon of New Pages", "emoji symbol default"),
     setting(Pane::General, "Check Spelling", "spellcheck writing typing errors mistakes misspelled dictionary"),
+    setting(Pane::General, "Check for Updates", "new release upgrade latest"),
+    setting(Pane::General, "Check Automatically", "updates upgrade"),
+    setting(Pane::General, "Install Automatically", "updates upgrade download"),
     setting(Pane::Sidebar, "Calendar and Tasks", "large big buttons tiles"),
     setting(Pane::Sidebar, "Favourites", "large big buttons tiles favorites"),
     setting(Pane::Sidebar, "Numbers on Buttons", "large big tiles counts badges"),
@@ -138,10 +141,11 @@ const SETTINGS: [Setting; 19] = [
     setting(Pane::Permissions, "Calendars", "apple calendar events"),
     setting(Pane::About, "GPUI", "made with github zed open source"),
     setting(Pane::About, "NativeGPUI", "made with github open source"),
+    setting(Pane::About, "Sparkle", "made with github open source updates"),
     setting(Pane::About, "Alex", TESTER),
     setting(Pane::About, "Ben", TESTER),
-    setting(Pane::About, "Luiggi", TESTER),
     setting(Pane::About, "Laura", TESTER),
+    setting(Pane::About, "Luiggi", TESTER),
 ];
 const TESTER: &str = "beta testers thanks credits website";
 

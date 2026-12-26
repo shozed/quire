@@ -8,17 +8,20 @@ use native_gpui::{
     on_menu_state, on_menu_title, replace_about_row, set_menu,
 };
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2::rc::Retained;
+use objc2_app_kit::{NSApplication, NSMenu};
 use objc2_foundation::NSString;
 
 use quire_core::store::{Look, Typeface};
 
 use crate::keys::*;
-use crate::prefs;
+use crate::{prefs, updates};
 
 /// Rows that NativeGPUI brings with American spelling.
 const SPELLINGS: [(&str, &str); 2] =
     [("Customize Toolbar…", "Customise Toolbar…"), ("Minimize", "Minimise")];
+
+const UPDATES: &str = "Check for Updates…";
 
 /// What there is to do with what is open, for the rows that depend on it.
 #[derive(Default)]
@@ -81,6 +84,8 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
         here.shown
     } else if any!(ToggleSmallText, ToggleFullWidth, FontSystem, FontSerif, FontMono, NextMisspelt) {
         here.text
+    } else if action.is::<CheckForUpdates>() {
+        updates::can_check()
     } else if any!(
         ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
         NewSubpage, RevealInFinder, ExportMarkdown, ExportHtml, ExportPdf,
@@ -234,9 +239,17 @@ pub fn install() {
     );
     extend_menu(
         MenuSection::App,
-        [Command::new("Settings…", OpenSettings).key("cmd-,"), Command::separator()],
+        [
+            Command::new(UPDATES, CheckForUpdates),
+            Command::new("Settings…", OpenSettings).key("cmd-,"),
+            Command::separator(),
+        ],
     );
-    respell();
+    let Some(bar) = bar() else {
+        return;
+    };
+    respell(&bar);
+    raise_updates(&bar);
 }
 
 pub fn split(open: bool) -> &'static str {
@@ -247,13 +260,21 @@ fn star(favorite: bool) -> &'static str {
     if favorite { "Remove from Favourites" } else { "Add to Favourites" }
 }
 
-fn respell() {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else {
-        return;
-    };
+fn bar() -> Option<Retained<NSMenu>> {
+    NSApplication::sharedApplication(MainThreadMarker::new()?).mainMenu()
+}
+
+/// Its place on a Mac is right below About, where NativeGPUI puts nothing.
+fn raise_updates(bar: &NSMenu) {
+    let app = bar.itemAtIndex(0).and_then(|item| item.submenu());
+    let row = app.as_ref().and_then(|app| app.itemWithTitle(&NSString::from_str(UPDATES)));
+    if let (Some(app), Some(row)) = (app, row) {
+        app.removeItem(&row);
+        app.insertItem_atIndex(&row, 1);
+    }
+}
+
+fn respell(bar: &NSMenu) {
     for menu in bar.itemArray().iter().filter_map(|item| item.submenu()) {
         for (american, british) in SPELLINGS {
             if let Some(row) = menu.itemWithTitle(&NSString::from_str(american)) {

@@ -28,12 +28,12 @@ use crate::line::Face;
 use crate::page::icon;
 use crate::permissions::{self, Permissions};
 use crate::settings_sidebar::{self, Pane, SettingsSidebar, SidebarEvent};
-use crate::{prefs, theme};
+use crate::{prefs, theme, updates};
 
 const WIDTH: f32 = 725.;
 /// Enough for the longest page. On a screen that is too small for it, the window is lower, and that page
 /// scrolls.
-const HEIGHT: f32 = 674.;
+const HEIGHT: f32 = 723.;
 /// What is left free of a small screen, above and below the window together.
 const MARGIN: f32 = 40.;
 const SIDEBAR: f32 = settings_sidebar::WIDTH as f32;
@@ -44,7 +44,7 @@ const APPEARANCES: [Option<Appearance>; 3] =
     [None, Some(Appearance::Light), Some(Appearance::Dark)];
 
 /// What the app is made with, and where that is from.
-const PARTS: [(&str, &str, &str); 2] = [
+const PARTS: [(&str, &str, &str); 3] = [
     (
         "GPUI",
         "Draws the pages",
@@ -54,6 +54,11 @@ const PARTS: [(&str, &str, &str); 2] = [
         "NativeGPUI",
         "Brings in the controls of the Mac",
         "https://github.com/Cafekery/NativeGPUI",
+    ),
+    (
+        "Sparkle",
+        "Brings new versions",
+        "https://github.com/sparkle-project/Sparkle",
     ),
 ];
 /// Who tried it out before others did, and their pages.
@@ -458,6 +463,32 @@ impl SettingsView {
         row("Check spelling while typing", switch).into_any_element()
     }
 
+    fn draw_updates() -> Vec<AnyElement> {
+        let (there, checks) = (updates::are_there(), updates::checks());
+        let now = native_button("updates-now", "Check Now")
+            .enabled(there)
+            .on_click(|_, _, _| updates::check());
+        let check = native_switch("updates-check", checks)
+            .control_size(ControlSize::Small)
+            .enabled(there)
+            .on_change(|on, window, _| {
+                updates::set_checks(*on);
+                window.refresh();
+            });
+        let install = native_switch("updates-install", checks && updates::installs())
+            .control_size(ControlSize::Small)
+            .enabled(checks)
+            .on_change(|on, window, _| {
+                updates::set_installs(*on);
+                window.refresh();
+            });
+        vec![
+            row(concat!("Quire ", env!("CARGO_PKG_VERSION")), now).into_any_element(),
+            row("Check for updates automatically", check).into_any_element(),
+            row("Install updates automatically", install).into_any_element(),
+        ]
+    }
+
     /// What the sidebar has large buttons for.
     fn draw_tiles() -> Vec<AnyElement> {
         let tiles = prefs::get().tiles;
@@ -564,6 +595,7 @@ impl SettingsView {
                 section("Appearance", self.mark(0, vec![Self::draw_look()])).into_any_element(),
                 section("New Pages", self.mark(1, vec![self.draw_icon(cx)])).into_any_element(),
                 section("Writing", self.mark(2, vec![Self::draw_spelling()])).into_any_element(),
+                section("Updates", self.mark(3, Self::draw_updates())).into_any_element(),
             ],
             Pane::Sidebar => vec![group(self.mark(0, Self::draw_tiles())).into_any_element()],
             Pane::Fonts => {

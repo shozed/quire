@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Builds Quire.app into dist/. Pass --debug for a quick build; anything else goes to cargo.
+# Builds Quire.app into dist/ and installs it. Pass --debug for a quick build, and --no-install to leave
+# /Applications as it is; anything else goes to cargo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 profile=release
+install=yes
 args=()
 for arg in "$@"; do
-  if [ "$arg" = --debug ]; then profile=debug; else args+=("$arg"); fi
+  case "$arg" in
+    --debug) profile=debug ;;
+    --no-install) install= ;;
+    *) args+=("$arg") ;;
+  esac
 done
 [ "$profile" = release ] && args+=(--release)
 cargo build ${args[@]+"${args[@]}"}
@@ -23,6 +29,29 @@ if [ ! -f target/Quire.icns ] || [ scripts/icon.swift -nt target/Quire.icns ]; t
   iconutil -c icns target/Quire.iconset -o target/Quire.icns
 fi
 cp target/Quire.icns "$app/Contents/Resources/"
+
+# Updates are only for a Quire that knows the key they are signed with; scripts/release.sh --key makes it.
+updates=
+if [ -f scripts/update-key.pub ]; then
+  sparkle=$(scripts/sparkle.sh)
+  framework="$app/Contents/Frameworks/Sparkle.framework"
+  mkdir -p "$app/Contents/Frameworks"
+  ditto "$sparkle/Sparkle.framework" "$framework"
+  cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle License.txt"
+  # What is only for building with it, and for apps in a sandbox.
+  for part in Headers PrivateHeaders Modules XPCServices; do
+    rm -rf "$framework/$part" "$framework/Versions/B/$part"
+  done
+  # From the inside out, as the signature of a bundle covers those within it.
+  for part in Autoupdate Updater.app; do
+    codesign --force --sign - "$framework/Versions/B/$part"
+  done
+  codesign --force --sign - "$framework"
+  updates="<key>SUPublicEDKey</key><string>$(cat scripts/update-key.pub)</string>
+	<key>SUFeedURL</key><string>https://raw.githubusercontent.com/shozed/quire-releases/main/appcast.xml</string>
+	<key>SUEnableAutomaticChecks</key><true/>
+	<key>SUAutomaticallyUpdate</key><true/>"
+fi
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -44,6 +73,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>LSMinimumSystemVersion</key><string>26.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
+	$updates
 	<key>CFBundleURLTypes</key>
 	<array><dict>
 		<key>CFBundleURLName</key><string>app.quire.page</string>
@@ -63,5 +93,6 @@ PLIST
 codesign --force --sign - "$app"
 echo "built $app"
 
-killall Quire
+[ "$install" ] || exit 0
+killall Quire 2>/dev/null || true
 rm -rf /Applications/Quire.app && cp -R dist/Quire.app /Applications/

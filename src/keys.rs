@@ -98,6 +98,7 @@ actions!(
         ShowTrash,
         OpenSettings,
         OpenAbout,
+        CheckForUpdates,
         RevealInFinder,
         ToggleFullWidth,
         ToggleSmallText,

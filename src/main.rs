@@ -50,6 +50,7 @@ mod tiles;
 mod timing;
 mod top_bar;
 mod trade;
+mod updates;
 mod welcome;
 
 use std::path::PathBuf;
@@ -150,10 +151,12 @@ fn main() {
         keys::bind(cx);
         menus::install();
         prefs::load();
+        updates::start();
         cx.on_action(|_: &keys::OpenSettings, cx| settings_window::open(None, cx));
         cx.on_action(|_: &keys::ToggleSpelling, cx| {
             prefs::change(cx, |prefs| prefs.spelling = !prefs.spelling);
         });
+        cx.on_action(|_: &keys::CheckForUpdates, _| updates::check());
         cx.on_action(|_: &keys::OpenAbout, cx| settings_window::open(Some(Pane::About), cx));
         // A click on a reminder, which may be what the app is opened with.
         cx.on_system_notification_response(|response, cx| {
