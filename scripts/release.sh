@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Makes what a release needs: dist/quire-macOS-arm64.zip and dist/appcast.xml. Both go into a release of
-# https://github.com/shozed/quire-releases, and Quire finds the update from there.
+# Builds Quire and releases it on https://github.com/shozed/quire-releases, where Quire finds the update.
+# What is new can be passed as text, in Markdown: scripts/release.sh "- Tabs can be pinned"
+#
+# It goes there by way of the copy of that repository beside this one, on a branch of its own. The workflow
+# there, which is scripts/publish.yml, makes the release of it.
 #
 # Pass --key once, before the first release. It makes the key that updates are signed with.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 key=scripts/update-key.pub
-releases=https://github.com/shozed/quire-releases/releases
-feed=https://raw.githubusercontent.com/shozed/quire-releases/main/appcast.xml
+there=../quire-releases
+home=https://github.com/shozed/quire-releases
 sparkle=$(scripts/sparkle.sh)
 
 if [ "${1:-}" = --key ]; then
@@ -20,6 +23,12 @@ if [ "${1:-}" = --key ]; then
   exit
 fi
 
+notes=${1:-}
+if [ ! -d "$there/.git" ]; then
+  echo "There is no copy of quire-releases beside this folder. Get one with" >&2
+  echo "  git clone git@github.com:shozed/quire-releases.git $there" >&2
+  exit 1
+fi
 if [ ! -f "$key" ]; then
   echo "There is no key to sign updates with yet. Make one with scripts/release.sh --key" >&2
   exit 1
@@ -30,7 +39,7 @@ if [ "$("$sparkle/bin/generate_keys" -p)" != "$(cat "$key")" ]; then
 fi
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-if curl -fsSL "$feed" 2>/dev/null | grep -q "<sparkle:version>$version</sparkle:version>"; then
+if curl -fsIL -o /dev/null "$home/releases/download/$version/appcast.xml" 2>/dev/null; then
   echo "$version is out already. Give Cargo.toml the next version first." >&2
   exit 1
 fi
@@ -56,14 +65,36 @@ cat > dist/appcast.xml <<XML
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$system</sparkle:minimumSystemVersion>
       <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-      <enclosure url="$releases/download/$version/$zip" type="application/octet-stream" $signature/>
+      <enclosure url="$home/releases/download/$version/$zip" type="application/octet-stream" $signature/>
     </item>
   </channel>
 </rss>
 XML
 
+# In a folder of its own, so that whatever is open in the copy is left alone. Anyone can read it, so
+# fetching goes without the key for GitHub.
+git -C "$there" fetch -q "$home.git" main
+main=$(git -C "$there" rev-parse FETCH_HEAD)
+work=$(mktemp -d)
+trap 'git -C "$there" worktree remove --force "$work"' EXIT
+git -C "$there" worktree add -q --detach "$work" "$main"
+
+mkdir -p "$work/.github/workflows"
+cp scripts/publish.yml "$work/.github/workflows/"
+git -C "$work" add .github
+if ! git -C "$work" diff --cached --quiet; then
+  git -C "$work" commit -qm "update the workflow"
+  main=$(git -C "$work" rev-parse HEAD)
+fi
+
+mkdir -p "$work/release/files"
+cp "dist/$zip" dist/appcast.xml "$work/release/files/"
+printf '%s' "$notes" > "$work/release/notes.md"
+git -C "$work" add --force release
+git -C "$work" commit -qm "release $version"
+# Both at once, to be asked for the key only once. The branch may be left from a try that failed.
+git -C "$work" push -q origin "$main:refs/heads/main" "+HEAD:refs/heads/release/$version"
+
 echo
-echo "Quire $version is ready. Put these two into a release, with what is new as its text:"
-echo "  dist/$zip"
-echo "  dist/appcast.xml"
-echo "  $releases/new?tag=$version&title=$version"
+echo "Quire $version is on its way. It is out once this is done:"
+echo "  $home/actions"

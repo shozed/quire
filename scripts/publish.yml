@@ -1,11 +1,17 @@
-# Belongs in shozed/quire-releases, as .github/workflows/appcast.yml.
+# Runs in shozed/quire-releases, as .github/workflows/publish.yml. scripts/release.sh of Quire puts it
+# there, so changes belong in Quire's own repository.
 #
-# Quire looks for updates in the appcast.xml at the top of that repository. This keeps it that of the
+# What that script pushes to a branch release/<version> becomes a release, and the branch goes away. If
+# there is a release for that version already, the files are added to it.
+#
+# Quire looks for updates in the appcast.xml at the top of this repository. This keeps it that of the
 # newest release that has one, so releases that are only for Windows or Linux do not get in the way, and
 # adds the text of the release as what is new. Deleting a release brings back the one before it.
-name: Appcast
+name: Publish
 
 on:
+  push:
+    branches: ['release/**']
   release:
     types: [published, edited, unpublished, deleted]
   workflow_dispatch:
@@ -13,18 +19,33 @@ on:
 permissions:
   contents: write
 
-concurrency: appcast
+concurrency: publish
 
 jobs:
-  appcast:
+  publish:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+      - name: Make the release
+        if: github.event_name == 'push'
+        run: |
+          version=${GITHUB_REF_NAME#release/}
+          if gh release view "$version" >/dev/null 2>&1; then
+            gh release upload "$version" release/files/* --clobber
+            if [ -s release/notes.md ]; then
+              gh release edit "$version" --notes-file release/notes.md
+            fi
+          else
+            gh release create "$version" release/files/* \
+              --title "$version" --notes-file release/notes.md --target main
+          fi
+      - uses: actions/checkout@v4
         with:
           ref: main
-      - name: Take it from the newest release
+      - name: Take the appcast from the newest release
         shell: python
         run: |
           import json, os, subprocess, sys
@@ -59,7 +80,7 @@ jobs:
               notes.text = text
           ET.indent(root)
           ET.ElementTree(root).write("appcast.xml", encoding="utf-8", xml_declaration=True)
-      - name: Publish it
+      - name: Put it where Quire looks
         run: |
           git add appcast.xml
           git diff --cached --quiet && exit 0
@@ -67,3 +88,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "update the appcast"
           git push
+      - name: Remove the branch
+        if: github.event_name == 'push'
+        run: git push origin --delete "$GITHUB_REF_NAME"
