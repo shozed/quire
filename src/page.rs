@@ -147,7 +147,7 @@ impl PageView {
         let mut records = None;
         let mut scroll = ScrollHandle::new();
         if is_database {
-            let view = cx.new(|cx| Records::new(library.clone(), id, None, window, cx));
+            let view = cx.new(|cx| Records::new(library.clone(), id, id, None, window, cx));
             subscriptions.push(cx.subscribe(&view, Self::records_event));
             records = Some(view);
         } else {

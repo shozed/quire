@@ -16,6 +16,7 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -23,11 +24,13 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::base::{self, Scene, end_key};
 use crate::block::{Block, BlockKind};
-use crate::database::{Database, Library, Property, PropertyKind, Row, Value};
+use crate::database::{Database, Filter, Library, Property, PropertyKind, Row, Value, natural};
 use crate::date::{DateRange, Remind, Repeat, Stamp};
+use crate::facts::{self, Facts, FileField};
 use crate::front::Front;
 use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
+use crate::query::{self, Dialect};
 use crate::{Color, fresh_id, markdown};
 
 const PAGE: &str = ".md";
@@ -114,6 +117,9 @@ pub struct Node {
     folder: Option<PathBuf>,
     /// Whether it was made here, and its file says its id and times.
     own: bool,
+    facts: Facts,
+    /// The rows of a database that gathers them, once they were asked for.
+    gathered: OnceLock<Vec<Row>>,
     /// What its file held when last read or written. `None` before it has a file.
     seen: Option<u64>,
 }
@@ -129,6 +135,16 @@ impl Node {
 
     pub fn is_database(&self) -> bool {
         self.database.is_some()
+    }
+
+    /// Whether it is a database whose rows are notes from anywhere, and not in a folder of its own.
+    pub fn gathers(&self) -> bool {
+        self.database.as_ref().is_some_and(|database| database.gathers)
+    }
+
+    /// Whether what is in `folder` are the rows of this database.
+    fn holds(&self, folder: &Path) -> bool {
+        self.is_database() && !self.gathers() && self.inside() == folder
     }
 
     fn extension(&self) -> &'static str {
@@ -202,15 +218,31 @@ pub struct Workspace {
     unread: Vec<(PathBuf, String)>,
     /// Pictures and everything else that links can lead to.
     others: Vec<String>,
+    /// The same as rows, by ids that `file_id` makes.
+    files: HashMap<String, (Row, Facts)>,
     places: Places,
+    /// What links to each page or file, once that was asked for.
+    linked: OnceLock<HashMap<String, Vec<String>>>,
     /// The path to this folder in the vault that it is part of; empty when it is the vault.
     vault: String,
+    inline: HashMap<String, Inline>,
     /// Kinds of properties set in Obsidian.
     types: BTreeMap<String, String>,
     /// While files are written anew whether or not they say the same already.
     renew: bool,
     /// What new pages have for an icon, but not the rows of databases.
     pub new_icon: Option<String>,
+}
+
+/// A question about notes that is a part of a page, and what it finds.
+#[derive(Clone, Debug)]
+struct Inline {
+    /// The page that it is on.
+    host: String,
+    dialect: Dialect,
+    source: String,
+    /// The same as a database.
+    node: Node,
 }
 
 /// What shows several databases at once.
@@ -234,12 +266,112 @@ impl Overview {
 
 impl Library for Workspace {
     fn database(&self, id: &str) -> Option<&Database> {
-        self.nodes.get(id)?.database.as_ref()
+        self.node(id)?.database.as_ref()
     }
 
     fn row(&self, id: &str) -> Option<&Row> {
-        self.nodes.get(id).map(|node| &node.row)
+        self.nodes.get(id).map(|node| &node.row).or_else(|| self.files.get(id).map(|(row, _)| row))
     }
+
+    fn about(&self, row: &str, field: FileField) -> Option<Value> {
+        let (facts, path) = match self.nodes.get(row) {
+            Some(node) => (&node.facts, node.path()),
+            None => (&self.files.get(row)?.1, row.strip_prefix(FILE)?.to_owned()),
+        };
+        let path = self.in_vault(Path::new(&path));
+        let day = |stamp: Option<Stamp>| stamp.map_or(Value::Empty, |on| Value::Date(DateRange::on(on)));
+        let from = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        let links = |list: &[String]| Value::Links(self.lead(row, list));
+        Some(match field {
+            FileField::Tags => Value::Choices(facts.tags.clone()),
+            FileField::Folder => Value::Text(if from.is_empty() { "/" } else { from }.into()),
+            FileField::FullName => Value::Text(name.into()),
+            FileField::Extension => {
+                Value::Text(name.rsplit_once('.').map_or("", |(_, extension)| extension).into())
+            }
+            FileField::Path => Value::Text(path),
+            FileField::Links => links(&facts.links),
+            FileField::Embeds => links(&facts.embeds),
+            FileField::Backlinks => {
+                Value::Links(self.linked().get(row).cloned().unwrap_or_default())
+            }
+            FileField::Size => Value::Number(facts.size as f64),
+            FileField::Created => day(facts.created),
+            FileField::Edited => day(facts.edited),
+            FileField::File => Value::Links(vec![row.to_owned()]),
+        })
+    }
+
+    fn file_name(&self, row: &str) -> Option<String> {
+        let path = match self.nodes.get(row) {
+            Some(node) if node.is_database() => node.path(),
+            Some(node) => slashed(&node.stem),
+            None => row.strip_prefix(FILE)?.to_owned(),
+        };
+        Some(path.rsplit('/').next().unwrap_or(&path).to_owned())
+    }
+
+    fn note(&self, row: &str, key: &str) -> Option<Value> {
+        self.nodes.get(row)?.front.get(key).map(|json| facts::under(key, json))
+    }
+
+    fn follow_link(&self, row: &str, link: &str) -> Option<String> {
+        let path = links::inner(link).unwrap_or(link);
+        self.lead(row, &[path.to_owned()]).pop().filter(|id| !id.starts_with("[["))
+    }
+
+    fn has(&self, row: &str, key: &str) -> Option<bool> {
+        Some(self.nodes.get(row).is_some_and(|node| node.front.exact(key).is_some()))
+    }
+}
+
+/// All there is, as seen from the page that a base is on, which may be about that very page.
+pub struct Here<'a> {
+    workspace: &'a Workspace,
+    host: &'a str,
+}
+
+impl Library for Here<'_> {
+    fn database(&self, id: &str) -> Option<&Database> {
+        self.workspace.database(id)
+    }
+
+    fn row(&self, id: &str) -> Option<&Row> {
+        self.workspace.row(id)
+    }
+
+    fn about(&self, row: &str, field: FileField) -> Option<Value> {
+        self.workspace.about(row, field)
+    }
+
+    fn file_name(&self, row: &str) -> Option<String> {
+        self.workspace.file_name(row)
+    }
+
+    fn note(&self, row: &str, key: &str) -> Option<Value> {
+        self.workspace.note(row, key)
+    }
+
+    fn has(&self, row: &str, key: &str) -> Option<bool> {
+        self.workspace.has(row, key)
+    }
+
+    fn follow_link(&self, row: &str, link: &str) -> Option<String> {
+        self.workspace.follow_link(row, link)
+    }
+
+    fn host(&self) -> Option<&str> {
+        Some(self.host)
+    }
+}
+
+/// What the ids of files start with that are no pages and no databases.
+const FILE: &str = "file:";
+
+/// The path within the workspace of a file that is no page, from the id it has as a row.
+pub fn file_of(id: &str) -> Option<&str> {
+    id.strip_prefix(FILE)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -364,6 +496,10 @@ struct Walk<'a> {
     met: HashSet<String>,
 }
 
+fn invalid(what: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, what.into())
+}
+
 impl Workspace {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
@@ -385,8 +521,11 @@ impl Workspace {
             state,
             unread: Vec::new(),
             others: Vec::new(),
+            files: HashMap::new(),
             places: Places::default(),
+            linked: OnceLock::new(),
             vault: String::new(),
+            inline: HashMap::new(),
             types: BTreeMap::new(),
             renew: false,
             new_icon: None,
@@ -402,7 +541,7 @@ impl Workspace {
         let lost: Vec<String> = workspace
             .nodes
             .values()
-            .filter(|node| node.own)
+            .filter(|node| node.own && !node.gathers())
             .filter_map(|node| {
                 let says = base::folder_of(&node.database.as_ref()?.raw)?;
                 (says != workspace.in_vault(node.inside())).then(|| node.row.id.clone())
@@ -499,7 +638,8 @@ impl Workspace {
         let known = std::mem::take(&mut self.state.ids);
         self.vault = path_in_vault(&self.root);
         self.types = self.read_types();
-        let mut refused: Vec<(PathBuf, String)> = Vec::new();
+        // Bases that cannot have the folder they show to themselves.
+        let mut homeless: HashSet<PathBuf> = HashSet::new();
         loop {
             self.nodes.clear();
             self.unread.clear();
@@ -509,20 +649,18 @@ impl Workspace {
             self.find_bases(Path::new(""), &mut found)?;
             let mut walk = Walk {
                 known: &known,
-                claims: self.take_bases(found, &mut refused, &known),
+                claims: self.take_bases(found, &homeless, &known),
                 met: HashSet::new(),
             };
             self.scan_folder(Path::new(""), None, &mut walk)?;
-            // Two bases may each be in what the other holds. Then one has to go.
+            // Two bases may each be in what the other holds. Then one has to let go of it.
             let astray = walk.claims.values().find(|id| !walk.met.contains(*id));
             let astray = astray.and_then(|id| self.nodes.get(id)).map(|node| node.stem.clone());
             let Some(stem) = astray else {
                 break;
             };
-            refused.push((stem, "it is inside the folder that it shows".into()));
+            homeless.insert(stem);
         }
-        let refused = refused.into_iter();
-        self.unread.extend(refused.map(|(stem, why)| (with_suffix(&stem, DATABASE), why)));
         if !self.unread.is_empty() {
             // Nor are the ids of what is in a database that cannot be read right now lost.
             for (path, id) in &known {
@@ -573,6 +711,16 @@ impl Workspace {
             .collect()
     }
 
+    /// The folder here that Obsidian calls `says`, if it is in here.
+    fn from_vault(&self, says: &str) -> Option<PathBuf> {
+        let inner = match self.vault.as_str() {
+            "" => Some(says),
+            vault if says == vault => Some(""),
+            vault => says.strip_prefix(vault).and_then(|rest| rest.strip_prefix('/')),
+        };
+        inner.map(PathBuf::from)
+    }
+
     /// A folder as Obsidian names it.
     fn in_vault(&self, folder: &Path) -> String {
         match (self.vault.as_str(), slashed(folder)) {
@@ -616,59 +764,79 @@ impl Workspace {
         Ok(())
     }
 
-    /// Finds the folder of each base, and says which base each such folder belongs to.
+    /// Finds the folder of each base, and says which base each such folder belongs to. Those that
+    /// show anything else than the pages of one folder gather what they show.
     fn take_bases(
         &mut self,
         mut found: Vec<Found>,
-        refused: &mut Vec<(PathBuf, String)>,
+        homeless: &HashSet<PathBuf>,
         known: &BTreeMap<String, String>,
     ) -> BTreeMap<PathBuf, String> {
-        let mut claims = BTreeMap::new();
-        found.retain(|found| !refused.iter().any(|(stem, _)| *stem == found.stem));
         for found in &mut found {
-            let raw = found.node.database.as_ref().map(|database| &database.raw);
-            let folder = raw.and_then(base::folder_of).map(|says| {
-                let inner = match self.vault.as_str() {
-                    "" => Some(says.as_str()),
-                    vault => says.strip_prefix(vault).and_then(|rest| rest.strip_prefix('/')),
-                };
+            let Some(database) = &found.node.database else {
+                continue;
+            };
+            let raw = &database.raw;
+            let folder = base::folder_of(raw).map(|says| {
                 // The vault may have been another one when it was made.
                 let stem = slashed(&found.stem);
-                let same = inner == Some(&stem) || says.ends_with(&format!("/{stem}"));
-                PathBuf::from(if same { &stem } else { inner.unwrap_or_default() })
+                let inner = self.from_vault(&says);
+                let same = inner.as_deref() == Some(&found.stem) || says.ends_with(&format!("/{stem}"));
+                if same { found.stem.clone() } else { inner.unwrap_or_default() }
             });
+            let own = found.node.own;
+            let is_there = |folder: &Path| {
+                !folder.as_os_str().is_empty()
+                    && self.root.join(folder).is_dir()
+                    // What is further in would be missing among its rows.
+                    && (own || !base::goes_deep(raw) || !self.holds_folders(folder))
+            };
+            let mut gathers = homeless.contains(&found.stem) || database.gathers;
             found.node.folder = match folder {
-                Some(folder) if folder == found.stem => None,
-                Some(folder) if !folder.as_os_str().is_empty() && self.root.join(&folder).is_dir() => {
-                    Some(folder)
-                }
-                // One of ours was moved along with its folder.
-                _ if found.node.own => None,
-                folder => {
-                    let why = match folder {
-                        Some(_) => "the folder that it shows is not in here",
-                        None => "it does not show the pages of one folder, which only Obsidian can do",
-                    };
-                    refused.push((found.stem.clone(), why.into()));
-                    continue;
+                _ if gathers => None,
+                Some(folder) if is_there(&folder) => (folder != found.stem).then_some(folder),
+                // One of ours was moved along with its folder, or has no rows yet.
+                Some(_) if own => None,
+                None if own && base::is_bare(raw) => None,
+                _ => {
+                    gathers = true;
+                    None
                 }
             };
+            if let Some(database) = &mut found.node.database {
+                database.gathers = gathers;
+            }
         }
-        found.retain(|found| !refused.iter().any(|(stem, _)| *stem == found.stem));
         // Those with a folder of their own name come first.
         found.sort_by_key(|found| (found.node.folder.is_some(), !found.node.own, found.stem.clone()));
+        let mut claims = BTreeMap::new();
         for mut found in found {
             let folder = found.node.folder.clone().unwrap_or_else(|| found.stem.clone());
-            if claims.contains_key(&folder) {
-                refused.push((found.stem, "another database already shows its folder".into()));
-                continue;
-            }
             found.node.stem = found.stem;
             self.give_id(&mut found.node, known);
-            claims.insert(folder, found.node.row.id.clone());
-            self.nodes.insert(found.node.row.id.clone(), found.node);
+            let id = found.node.row.id.clone();
+            if claims.contains_key(&folder) && !found.node.gathers() {
+                // Another shows that folder already.
+                found.node.folder = None;
+                if let Some(database) = &mut found.node.database {
+                    database.gathers = true;
+                }
+            }
+            if !found.node.gathers() {
+                claims.insert(folder, id.clone());
+            }
+            self.nodes.insert(id, found.node);
         }
         claims
+    }
+
+    /// Whether there are pages in folders within this one.
+    fn holds_folders(&self, folder: &Path) -> bool {
+        let entries = fs::read_dir(self.root.join(folder)).into_iter().flatten().flatten();
+        entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            !name.starts_with('.') && self.holds_pages(&folder.join(name))
+        })
     }
 
     fn give_id(&mut self, node: &mut Node, known: &BTreeMap<String, String>) {
@@ -714,12 +882,17 @@ impl Workspace {
             let stem = folder.join(&name);
             let owner = walk.claims.get(&stem).cloned();
             let mut inner = parent.map(str::to_owned);
-            // A folder with no page of its own shows as an empty one, if it holds any pages.
-            let bare = directory && !page && !base && owner.is_none();
-            if bare && !self.holds_pages(&stem) {
-                self.find_others(&stem);
-                continue;
-            }
+            // A folder with no page of its own shows as an empty one, if it holds any pages. What
+            // is in that of a base that cannot be read right now are its rows, and wait for it.
+            let read = self.nodes.values().any(|node| node.is_database() && node.stem == stem);
+            let bare = directory && !page && (!base || read) && owner.is_none();
+            let bare = bare && {
+                let holds = self.holds_pages(&stem);
+                if !holds {
+                    self.find_others(&stem);
+                }
+                holds
+            };
             if page || bare {
                 let path = self.root.join(with_suffix(&stem, PAGE));
                 let source = match page.then(|| fs::read_to_string(&path)).transpose() {
@@ -772,7 +945,7 @@ impl Workspace {
         };
         node.parent = parent.map(str::to_owned);
         let folder = node.inside().to_owned();
-        if self.root.join(&folder).is_dir() {
+        if !node.gathers() && self.root.join(&folder).is_dir() {
             self.scan_folder(&folder, Some(id), walk)?;
         }
         Ok(())
@@ -792,7 +965,17 @@ impl Workspace {
         }
     }
 
+    /// Forgets what was worked out from files that are now others.
+    fn outdate(&mut self) {
+        self.linked = OnceLock::new();
+        let inline = self.inline.values_mut().map(|inline| &mut inline.node);
+        for node in self.nodes.values_mut().filter(|node| node.is_database()).chain(inline) {
+            node.gathered = OnceLock::new();
+        }
+    }
+
     fn reindex(&mut self) {
+        self.outdate();
         self.places = Places::default();
         for node in self.nodes.values().filter(|node| node.seen.is_some()) {
             self.places.add(node.path(), Some(node.row.id.clone()));
@@ -804,16 +987,34 @@ impl Workspace {
 
     /// Works out what everything that was read means, now that all of it is there to refer to.
     fn connect(&mut self) {
+        let files = self.others.iter().map(|path| {
+            let place = self.root.join(path);
+            let (created, edited) = times(&place);
+            let facts = Facts {
+                size: fs::metadata(&place).map_or(0, |about| about.len()),
+                created: Some(created),
+                edited: Some(edited),
+                ..Facts::default()
+            };
+            let id = format!("{FILE}{path}");
+            let title = path.rsplit('/').next().unwrap_or(path).to_owned();
+            (id.clone(), (Row::new(id, title, created, edited), facts))
+        });
+        self.files = files.collect();
         let databases = self.nodes.values().filter_map(|node| {
             let database = node.database.as_ref()?;
             let stored = node.own.then(|| database.clone());
-            let merged = self.in_scene(node, |scene| base::merge(stored, &database.raw, scene));
+            let rows = self.fronts(node, true);
+            let merged = self.in_scene_of(node, &rows, |scene| {
+                base::merge(stored, &database.raw, database.gathers, scene)
+            });
             Some((node.row.id.clone(), merged))
         });
         let databases: Vec<(String, Database)> = databases.collect();
         for (id, database) in databases {
             if let Some(node) = self.nodes.get_mut(&id) {
                 node.database = Some(database);
+                node.gathered = OnceLock::new();
             }
         }
         let pages = self.nodes.values().filter(|node| !node.is_database()).map(|node| {
@@ -828,6 +1029,11 @@ impl Workspace {
                 node.row.values = values;
                 (node.look, node.body, node.memo) = (look, body, memo);
             }
+        }
+        for (id, old) in std::mem::take(&mut self.inline) {
+            let node = self.read_inline(&id, &old.host, old.dialect, &old.source);
+            let node = node.unwrap_or(old.node);
+            self.inline.insert(id, Inline { node, ..old });
         }
     }
 
@@ -866,13 +1072,31 @@ impl Workspace {
         })
     }
 
-    fn in_scene<T>(&self, node: &Node, act: impl FnOnce(&Scene) -> T) -> T {
+    /// The front matter of the rows of a database. While that is only being read, those that it
+    /// gathers are found by what its file says.
+    fn fronts(&self, node: &Node, reading: bool) -> Vec<&Front> {
         let id = node.row.id.as_str();
-        let from = node.from();
-        let mut rows: Vec<&Node> =
-            self.nodes.values().filter(|row| row.parent.as_deref() == Some(id)).collect();
+        let mut rows: Vec<&Node> = match &node.database {
+            Some(database) if database.gathers && reading => {
+                let filter = base::as_written(&database.raw);
+                let rows = self.notes(database, &filter, id);
+                rows.iter().filter_map(|row| self.nodes.get(&row.id)).collect()
+            }
+            Some(database) if database.gathers => {
+                self.gather(node).iter().filter_map(|row| self.nodes.get(&row.id)).collect()
+            }
+            _ => self.nodes.values().filter(|row| row.parent.as_deref() == Some(id)).collect(),
+        };
         rows.sort_by(|a, b| a.stem.cmp(&b.stem));
-        let rows: Vec<&Front> = rows.into_iter().map(|row| &row.front).collect();
+        rows.into_iter().map(|row| &row.front).collect()
+    }
+
+    fn in_scene<T>(&self, node: &Node, act: impl FnOnce(&Scene) -> T) -> T {
+        self.in_scene_of(node, &self.fronts(node, false), act)
+    }
+
+    fn in_scene_of<T>(&self, node: &Node, rows: &[&Front], act: impl FnOnce(&Scene) -> T) -> T {
+        let from = node.from();
         act(&Scene {
             folder: &self.in_vault(node.inside()),
             name: &|id| {
@@ -885,9 +1109,336 @@ impl Workspace {
                 self.database(&parent).map(|_| parent)
             },
             database: &|id| self.database(id),
-            rows: &rows,
+            rows,
             types: &self.types,
         })
+    }
+
+    // ------------------------------------------------------------ gathering
+
+    /// All files that a filter lets through, by name, with their values as a database has them.
+    fn notes(&self, database: &Database, filter: &Filter, host: &str) -> Vec<Row> {
+        let here = Here { workspace: self, host };
+        // Where it depends on the page that it is on, that has to wait until this is known.
+        let all = base::asks_for_this(filter);
+        let today = Stamp::today().date;
+        let pages = self.nodes.values().filter(|node| node.seen.is_some());
+        let pages = pages.filter(|node| !self.is_template(&node.row.id));
+        let pages = pages.map(|node| self.row_for(database, node));
+        let rows = pages.chain(self.files.values().map(|(row, _)| row.clone()));
+        let rows = rows.filter(|row| all || filter.passes(&here, database, row, today));
+        let mut found: Vec<(String, String, Row)> = rows
+            .map(|row| {
+                let name = self.about(&row.id, FileField::FullName).unwrap_or_default().plain();
+                let path = self.about(&row.id, FileField::Path).unwrap_or_default().plain();
+                (name, path, row)
+            })
+            .collect();
+        found.sort_by(|a, b| natural(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+        found.into_iter().map(|(_, _, row)| row).collect()
+    }
+
+    fn row_for(&self, database: &Database, node: &Node) -> Row {
+        let mut row = node.row.clone();
+        row.values = match node.is_database() {
+            true => BTreeMap::new(),
+            false => self.read_values(database, &node.front, &node.from()),
+        };
+        row
+    }
+
+    /// The rows of a database that gathers them.
+    fn gather<'a>(&'a self, node: &'a Node) -> &'a [Row] {
+        match node.database.as_ref().filter(|database| database.gathers) {
+            Some(database) => {
+                node.gathered.get_or_init(|| self.notes(database, &database.filter, &node.row.id))
+            }
+            None => &[],
+        }
+    }
+
+    /// Every row that a database could show, whether its filters let it or not, with its values.
+    pub(crate) fn within_reach(&self, id: &str) -> Vec<Row> {
+        let Some(node) = self.node(id).filter(|node| node.gathers()) else {
+            return self.all_rows(id).cloned().collect();
+        };
+        let pages = self.nodes.values().filter(|page| !page.is_database() && page.seen.is_some());
+        let database = node.database.iter();
+        let rows = database.flat_map(|database| pages.clone().map(|page| self.row_for(database, page)));
+        let mut rows: Vec<Row> = rows.collect();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        rows
+    }
+
+    // ------------------------------------------------------------ queries in pages
+
+    /// A piece of code in the page `host` as a database, if it is a query that makes sense.
+    fn read_inline(&self, id: &str, host: &str, dialect: Dialect, source: &str) -> Result<Node, String> {
+        let mut keys: BTreeMap<&str, usize> = BTreeMap::new();
+        if dialect != Dialect::Base {
+            for entry in self.nodes.values().flat_map(|node| &node.front.entries) {
+                *keys.entry(&entry.key).or_default() += 1;
+            }
+        }
+        // Of two that differ only a little, the usual one.
+        let mut names: Vec<(&str, usize)> = keys.into_iter().collect();
+        names.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let names: Vec<String> = names.into_iter().map(|(key, _)| key.to_owned()).collect();
+        let mut query = query::read(dialect, source, &names)?;
+        query.whole.shift_remove(base::OWN);
+        if query.all {
+            let mut fields: Vec<String> = vec!["file.name".into()];
+            let filter = base::as_written(&query.whole);
+            let database = Database { gathers: true, ..Database::default() };
+            let found = self.notes(&database, &filter, host).into_iter().map(|row| row.id);
+            let found: HashSet<String> = found.collect();
+            let has = |key: &str| {
+                let mut notes = self.nodes.values().filter(|node| found.contains(&node.row.id));
+                notes.any(|node| node.front.exact(key).is_some())
+            };
+            let own = |key: &str| RESERVED.contains(&key);
+            fields.extend(names.iter().filter(|key| !own(key) && has(key)).map(|key| format!("note.{key}")));
+            query.whole["views"][0]["order"] = json!(fields);
+        }
+        let now = Stamp::now();
+        let mut node = Node {
+            row: Row::new(id.to_owned(), dialect.label().to_owned(), now, now),
+            look: Look::default(),
+            parent: None,
+            database: Some(Database { gathers: true, ..Database::default() }),
+            body: String::new(),
+            memo: Memo::new(),
+            front: Front::default(),
+            stem: self.nodes.get(host).map(|node| node.stem.clone()).unwrap_or_default(),
+            folder: None,
+            own: false,
+            facts: Facts::default(),
+            gathered: OnceLock::new(),
+            seen: None,
+        };
+        if let Some(database) = &mut node.database {
+            database.raw = query.whole;
+        }
+        let database = {
+            let rows = self.fronts(&node, true);
+            let raw = node.database.as_ref().map(|database| &database.raw);
+            let empty = Map::new();
+            self.in_scene_of(&node, &rows, |scene| base::merge(None, raw.unwrap_or(&empty), true, scene))
+        };
+        node.database = Some(database);
+        Ok(node)
+    }
+
+    /// What a query on the page `host` finds, as a database, for once.
+    pub fn query(&self, host: &str, language: &str, source: &str) -> Result<Node, String> {
+        self.read_inline("", host, Dialect::of(language).ok_or("This is no query")?, source)
+    }
+
+    /// Has a query in a page be there as a database under an id of its own.
+    pub fn set_inline(&mut self, id: &str, host: &str, language: &str, source: &str) -> Result<(), String> {
+        let dialect = Dialect::of(language).ok_or("This is no query")?;
+        let node = self.read_inline(id, host, dialect, source).inspect_err(|_| {
+            self.inline.remove(id);
+        })?;
+        let (host, source) = (host.to_owned(), source.to_owned());
+        self.inline.insert(id.to_owned(), Inline { host, dialect, source, node });
+        Ok(())
+    }
+
+    pub fn drop_inline(&mut self, id: &str) {
+        self.inline.remove(id);
+    }
+
+    /// What a query in a page now reads, after its database was changed.
+    pub fn inline_source(&self, id: &str) -> Option<&str> {
+        self.inline.get(id).map(|inline| inline.source.as_str())
+    }
+
+    /// Whether something about a database can be changed other than by writing its query anew.
+    pub fn is_fixed(&self, id: &str) -> bool {
+        self.inline.get(id).is_some_and(|inline| inline.dialect != Dialect::Base)
+    }
+
+    fn update_inline(&mut self, id: &str, change: impl FnOnce(&mut Node)) -> io::Result<()> {
+        if self.is_fixed(id) {
+            return Err(invalid("this is a query, and what it says has to be changed in its text"));
+        }
+        let mut node = self.inline.get(id).ok_or_else(|| missing(id))?.node.clone();
+        change(&mut node);
+        node.gathered = OnceLock::new();
+        if let Some(database) = &node.database {
+            let written = self.in_scene(&node, |scene| base::plain(database, scene));
+            let (source, whole) = written.map_err(io::Error::other)?;
+            if let Some(database) = &mut node.database {
+                base::remember(database, whole);
+            }
+            if let Some(inline) = self.inline.get_mut(id) {
+                (inline.source, inline.node) = (source, node);
+            }
+        }
+        Ok(())
+    }
+
+    /// The library as the page `host` sees it, or a database that is not on any.
+    pub fn seen_from<'a>(&'a self, host: &'a str) -> Here<'a> {
+        Here { workspace: self, host }
+    }
+
+    /// A row as a database has it, with the values that it goes by there.
+    pub fn row_in(&self, database: &str, row: &str) -> Option<&Row> {
+        match self.node(database) {
+            Some(node) if node.gathers() => self.gather(node).iter().find(|one| one.id == row),
+            _ => self.nodes.get(row).map(|node| &node.row),
+        }
+    }
+
+    /// What the notes in a database that gathers them have that it does not show yet, what most
+    /// of them have first.
+    pub fn further_keys(&self, id: &str) -> Vec<String> {
+        let Some((node, database)) = self.node(id).and_then(|node| Some((node, node.database.as_ref()?)))
+        else {
+            return Vec::new();
+        };
+        // These say something of the page, not of what it is about.
+        let own = ["id", "title", "icon", "font", "full_width", "small_text"];
+        let known: HashSet<String> = database
+            .properties
+            .iter()
+            .filter(|property| is_typed(property))
+            .map(|property| base::key_of(property).to_lowercase())
+            .collect();
+        let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        for front in self.fronts(node, false) {
+            for key in front.entries.iter().map(|entry| &entry.key).filter(|key| !key.is_empty()) {
+                let lower = key.to_lowercase();
+                if !known.contains(&lower) && !own.contains(&lower.as_str()) {
+                    counts.entry(lower).or_insert_with(|| (key.clone(), 0)).1 += 1;
+                }
+            }
+        }
+        let mut found: Vec<(String, usize)> = counts.into_values().collect();
+        found.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        found.into_iter().map(|(key, _)| key).collect()
+    }
+
+    /// The property that would show what notes have under a key, of the kind that fits it.
+    pub fn property_for(&self, id: &str, key: &str) -> Option<Property> {
+        let node = self.node(id)?;
+        let mut database = node.database.clone()?;
+        let new = self.in_scene(node, |scene| base::add_key(&mut database, key, false, scene))?;
+        database.property(&new).cloned()
+    }
+
+    /// The ids of what links of a page lead to; what leads nowhere stays a link.
+    fn lead(&self, row: &str, links: &[String]) -> Vec<String> {
+        let from = self.nodes.get(row).map(Node::from).unwrap_or_default();
+        let mut out: Vec<String> = Vec::new();
+        for link in links {
+            let id = match self.places.find(link, &from) {
+                Some(entry) => entry.id.clone().unwrap_or_else(|| format!("{FILE}{}", entry.path)),
+                None => format!("[[{link}]]"),
+            };
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    fn linked(&self) -> &HashMap<String, Vec<String>> {
+        self.linked.get_or_init(|| {
+            let mut out: HashMap<String, Vec<String>> = HashMap::new();
+            let mut nodes: Vec<&Node> = self.nodes.values().collect();
+            nodes.sort_by(|a, b| a.stem.cmp(&b.stem));
+            for node in nodes {
+                for to in self.lead(&node.row.id, &node.facts.links) {
+                    out.entry(to).or_default().push(node.row.id.clone());
+                }
+            }
+            out
+        })
+    }
+
+    /// Makes a row for a database: in its folder or, if it gathers them, where its filters and
+    /// those of `view` ask for one.
+    pub fn add_row(&mut self, id: &str, view: Option<&str>, title: &str) -> io::Result<String> {
+        let database = self.database(id).ok_or_else(|| missing(id))?;
+        if !database.gathers {
+            return self.add_page(Some(id), title);
+        }
+        let filters = [Some(&database.filter), view.and_then(|view| database.view(view)).map(|view| &view.filter)];
+        let mut folder = base::new_folder(&database.raw).map(str::to_owned);
+        let mut tags: Vec<String> = Vec::new();
+        for (inside, more) in filters.into_iter().flatten().map(base::needs) {
+            folder = folder.or(inside);
+            tags.extend(more.into_iter().filter(|tag| !tags.contains(tag)).collect::<Vec<_>>());
+        }
+        let folder = self.from_vault(folder.as_deref().unwrap_or(&self.vault)).unwrap_or_default();
+        // It must not lead out of the workspace.
+        let inner = folder.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        let folder = if inner { folder } else { PathBuf::new() };
+        let stem = self.free_stem(&folder, title, None);
+        let new = fresh_id();
+        let now = Stamp::now().to_string();
+        let mut front = Front::default();
+        front.set("id", json!(new));
+        if stem.file_name().is_none_or(|name| name != title) {
+            front.set("title", json!(title));
+        }
+        if !tags.is_empty() {
+            front.set("tags", json!(tags));
+        }
+        front.set("created", json!(now));
+        front.set("edited", json!(now));
+        write_whole(&self.root.join(with_suffix(&stem, PAGE)), &front.write())?;
+        self.scan()?;
+        self.save_state()?;
+        Ok(new)
+    }
+
+    /// Sets a value of a row as a database has it. One that gathers its rows writes it to the note.
+    pub fn set_value_in(
+        &mut self,
+        database: &str,
+        row: &str,
+        property: &str,
+        value: Value,
+    ) -> io::Result<()> {
+        let Some(gathering) = self.database(database).filter(|database| database.gathers) else {
+            return self.set_value(row, property, value);
+        };
+        let property = gathering.property(property).ok_or_else(|| missing(property))?.clone();
+        let node = self.nodes.get(row).filter(|node| !node.is_database());
+        let node = node.ok_or_else(|| invalid("only notes have properties, and this is another file"))?;
+        let key = base::key_of(&property);
+        if !is_typed(&property) || key == "id" {
+            return Err(invalid(format!("“{}” cannot be changed here", property.name)));
+        }
+        let was_done = self.is_done(row);
+        let from = node.from();
+        let mut front = node.front.clone();
+        let [new, end] = self.write_value(&value, &from);
+        front.set(&key, new);
+        if property.kind == PropertyKind::Date {
+            front.set(&end_key(&key), end);
+        }
+        // It may be one of the few that say something of the page itself.
+        let name = node.stem.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let path = self.root.join(with_suffix(&node.stem, PAGE));
+        let fresh = read_page(&front.write(), &name, &path);
+        let look = self.read_look(&front, &from);
+        let own = node.parent.as_deref().and_then(|parent| self.database(parent));
+        let values = own.map(|database| self.read_values(database, &front, &from)).unwrap_or_default();
+        self.update(row, |node| {
+            node.front = front;
+            node.look = look;
+            (node.row.title, node.row.created) = (fresh.row.title, fresh.row.created);
+            node.row.values = values;
+        })?;
+        if !was_done && self.is_done(row) {
+            self.come_round(row, Stamp::today().date)?;
+        }
+        Ok(())
     }
 
     /// The path of a file that a value names, whether as a link or plainly.
@@ -921,7 +1472,7 @@ impl Workspace {
     }
 
     fn read_value(&self, property: &Property, front: &Front, from: &str) -> Value {
-        let key = property_key(&property.name);
+        let key = base::key_of(property);
         let old = || front.exact(old_key(&property.name)?);
         let Some(json) = front.get(&key).or_else(old) else {
             return Value::Empty;
@@ -994,7 +1545,8 @@ impl Workspace {
                 })
             };
             let base = |database: &Database| {
-                node.own || base::folder_of(&database.raw) != Some(self.in_vault(node.inside()))
+                let folder = || base::folder_of(&database.raw) != Some(self.in_vault(node.inside()));
+                node.own || (!node.gathers() && folder())
             };
             node.seen.is_some()
                 && node.database.as_ref().map_or_else(|| links() || values(), base)
@@ -1041,7 +1593,7 @@ impl Workspace {
     // ------------------------------------------------------------ looking
 
     pub fn node(&self, id: &str) -> Option<&Node> {
-        self.nodes.get(id)
+        self.nodes.get(id).or_else(|| self.inline.get(id).map(|inline| &inline.node))
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
@@ -1063,9 +1615,17 @@ impl Workspace {
         self.all_rows(database).filter(|row| !self.is_template(&row.id))
     }
 
+    /// The same for a database that may be none of those in the workspace.
+    pub fn rows_of<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = &'a Row> {
+        let own = if node.gathers() { "" } else { &node.row.id };
+        self.gather(node).iter().chain(self.rows(own).filter(|_| !node.gathers()))
+    }
+
     /// All pages of a database, with its templates.
     pub fn all_rows(&self, database: &str) -> impl Iterator<Item = &Row> {
-        self.children(Some(database)).filter(|node| !node.is_database()).map(|node| &node.row)
+        let gathered = self.node(database).map_or(&[][..], |node| self.gather(node));
+        let children = self.children(Some(database)).filter(|node| !node.is_database());
+        gathered.iter().chain(children.map(|node| &node.row))
     }
 
     /// The pages a page is in, outermost first, without itself.
@@ -1346,8 +1906,19 @@ impl Workspace {
             write_whole(&path, &text)?;
         }
         let (key, new) = (node.key(), node.seen.is_none());
+        let (created, edited) = times(&path);
+        let body = Front::split(&text).1;
+        let known = if node.is_database() { Facts::default() } else { Facts::read(&front, body) };
+        let facts = Facts {
+            size: text.len() as u64,
+            created: Some(created),
+            edited: Some(edited),
+            ..known
+        };
+        self.outdate();
         if let Some(node) = self.nodes.get_mut(id) {
             node.seen = Some(fingerprint(&text));
+            node.facts = facts;
             node.front = front;
             if let Some(database) = &mut node.database {
                 base::remember(database, whole);
@@ -1379,6 +1950,10 @@ impl Workspace {
 
     /// Changes a page and writes it. The change is kept in memory even if writing fails.
     pub fn update(&mut self, id: &str, change: impl FnOnce(&mut Node)) -> io::Result<()> {
+        if self.inline.contains_key(id) {
+            return self.update_inline(id, change);
+        }
+        self.outdate();
         let node = self.nodes.get_mut(id).ok_or_else(|| missing(id))?;
         change(node);
         node.row.edited = Stamp::now();
@@ -1480,6 +2055,10 @@ impl Workspace {
 
     fn folder_of(&self, parent: Option<&str>) -> io::Result<PathBuf> {
         match parent {
+            Some(id) if self.nodes.get(id).is_some_and(Node::gathers) => {
+                let title = self.nodes.get(id).map_or(UNTITLED, Node::title);
+                Err(invalid(format!("“{title}” only shows notes that are elsewhere")))
+            }
             Some(id) if !self.owns_folder(id) => {
                 let title = self.nodes.get(id).map_or(UNTITLED, Node::title);
                 let what = format!("the folder “{title}” belongs to a database");
@@ -1494,8 +2073,8 @@ impl Workspace {
     /// base that shows that folder.
     fn owns_folder(&self, id: &str) -> bool {
         self.nodes.get(id).is_none_or(|node| {
-            node.is_database()
-                || !self.nodes.values().any(|other| other.is_database() && other.inside() == node.stem)
+            !node.gathers()
+                && (node.is_database() || !self.nodes.values().any(|other| other.holds(&node.stem)))
         })
     }
 
@@ -1555,6 +2134,8 @@ impl Workspace {
             stem: self.free_stem(&folder, title, None),
             folder: None,
             own: true,
+            facts: Facts::default(),
+            gathered: OnceLock::new(),
             seen: None,
         };
         let name = last_name(&node.path());
@@ -1708,6 +2289,9 @@ impl Workspace {
     }
 
     pub fn rename(&mut self, id: &str, title: &str) -> io::Result<()> {
+        if file_of(id).is_some() {
+            return Err(invalid("only notes can be renamed here, and this is another file"));
+        }
         let node = self.nodes.get(id).ok_or_else(|| missing(id))?;
         if node.row.title == title {
             return Ok(());
@@ -1809,6 +2393,7 @@ impl Workspace {
         if on {
             self.state.templates.push(id.to_owned());
         }
+        self.outdate();
         self.save_state()
     }
 
@@ -1833,7 +2418,10 @@ impl Workspace {
 
     /// The databases that can be in there, by title.
     pub fn fitting(&self, overview: Overview) -> Vec<&Node> {
-        let fits = |node: &&Node| node.database.as_ref().is_some_and(|own| overview.fits(own));
+        // What gathers its rows shows those of others once more.
+        let fits = |node: &&Node| {
+            node.database.as_ref().is_some_and(|own| overview.fits(own) && !own.gathers)
+        };
         let mut all: Vec<&Node> = self.nodes.values().filter(fits).collect();
         all.sort_by_key(|node| (node.title().to_lowercase(), node.row.id.clone()));
         all
@@ -1903,6 +2491,20 @@ impl Workspace {
         change: impl FnOnce(&mut Database),
     ) -> io::Result<()> {
         let before = self.database(id).ok_or_else(|| missing(id))?.clone();
+        if before.gathers {
+            // The notes are not its own. What it calls their properties is for it alone to know.
+            let used: HashSet<String> = self
+                .fronts(self.node(id).ok_or_else(|| missing(id))?, false)
+                .into_iter()
+                .flat_map(|front| front.entries.iter().map(|entry| entry.key.to_lowercase()))
+                .collect();
+            return self.update(id, |node| {
+                if let Some(database) = &mut node.database {
+                    change(database);
+                    keep_names(&before, database, &used);
+                }
+            });
+        }
         self.update(id, |node| {
             if let Some(database) = &mut node.database {
                 change(database);
@@ -1993,6 +2595,21 @@ impl Workspace {
                 }
             }
         })?;
+        if self.database(id).is_some_and(|database| database.gathers) {
+            let has = |row: &&Row| {
+                row.values.get(property).is_some_and(|value| value.items().iter().any(|one| one == from))
+            };
+            let rows: Vec<Row> = self.all_rows(id).filter(has).cloned().collect();
+            for row in rows {
+                let new = |name: &String| if name == from { to.to_owned() } else { name.clone() };
+                let value = match &row.values[property] {
+                    Value::Choices(names) => Value::Choices(names.iter().map(new).collect()),
+                    _ => Value::Choice(to.to_owned()),
+                };
+                self.set_value_in(id, &row.id, property, value)?;
+            }
+            return Ok(());
+        }
         let rows: Vec<String> = self.all_rows(id).map(|row| row.id.clone()).collect();
         for row in rows {
             let Some(node) = self.nodes.get_mut(&row) else {
@@ -2176,9 +2793,10 @@ impl Workspace {
                 })
                 .collect()
         };
-        let before = picture(self);
+        let files = |workspace: &Self| fingerprint(&workspace.others.join("\n"));
+        let before = (picture(self), files(self));
         self.scan()?;
-        Ok(picture(self) != before)
+        Ok((picture(self), files(self)) != before)
     }
 }
 
@@ -2188,6 +2806,23 @@ struct Composed {
     front: Front,
     /// For a database, the same as `text`.
     whole: Map<String, Json>,
+}
+
+/// Has a database that gathers notes call a property something else without the notes changing.
+fn keep_names(before: &Database, after: &mut Database, used: &HashSet<String>) {
+    for old in &before.properties {
+        let Some(new) = after.properties.iter_mut().find(|new| new.id == old.id) else {
+            continue;
+        };
+        let formula = !is_typed(old);
+        // One that no note has yet is only getting its name.
+        let free = !formula && !used.contains(&base::key_of(old).to_lowercase());
+        if new.name == old.name || old.kind == PropertyKind::Title || free {
+            continue;
+        }
+        let shown = std::mem::replace(&mut new.name, old.name.clone());
+        after.labels.insert(old.id.clone(), shown);
+    }
 }
 
 /// The name of a file as links find it.
@@ -2234,6 +2869,13 @@ fn read_page(source: &str, name: &str, path: &Path) -> Node {
         body: body.to_owned(),
         memo: Memo::new(),
         own,
+        facts: Facts {
+            size: source.len() as u64,
+            created: Some(made),
+            edited: Some(changed),
+            ..Facts::read(&front, body)
+        },
+        gathered: OnceLock::new(),
         front,
         stem: PathBuf::new(),
         folder: None,
@@ -2272,6 +2914,13 @@ fn read_database(source: &str, name: &str, path: &Path) -> Result<Node, String> 
         body: text("description").unwrap_or_default(),
         memo: Memo::new(),
         own,
+        facts: Facts {
+            size: source.len() as u64,
+            created: Some(made),
+            edited: Some(changed),
+            ..Facts::default()
+        },
+        gathered: OnceLock::new(),
         front: Front::default(),
         stem: PathBuf::new(),
         folder: None,
@@ -2940,12 +3589,17 @@ note: mine
         write(&folder, "Bases/Projects.base", base);
         write(&folder, "Bases/All.base", "views:\n  - type: table\n    name: All\n");
         let mut workspace = folder.open();
-        assert_eq!(workspace.unread().len(), 1, "{:?}", workspace.unread());
+        assert!(workspace.unread().is_empty(), "{:?}", workspace.unread());
+        // One without filters shows every file there is, and has no folder of its own.
+        let all: Vec<&str> =
+            workspace.rows(&id(&workspace, "All")).map(|row| row.title.as_str()).collect();
+        assert_eq!(all, ["All", "Ann", "Boat", "Projects", "Shed"]);
         let projects = id(&workspace, "Projects");
         let mut rows: Vec<_> = workspace.rows(&projects).map(|row| row.title.clone()).collect();
         rows.sort();
         assert_eq!(rows, ["Boat", "Shed"]);
         assert_eq!(titles(workspace.children(None)), ["Ann", "Bases", "Work"]);
+        assert_eq!(titles(workspace.children(Some(&id(&workspace, "Bases")))), ["All", "Projects"]);
         let database = workspace.database(&projects).unwrap().clone();
         let kinds: Vec<(&str, &str)> =
             database.properties.iter().map(|p| (p.name.as_str(), p.kind.label())).collect();
@@ -2953,6 +3607,8 @@ note: mine
             ("Project", "Title"),
             ("Twice", "Formula"),
             ("Shout", "Formula"),
+            ("File Size", "File Information"),
+            ("File Modified", "File Information"),
             ("Cost", "Number"),
             ("status", "Select"),
             ("Tags", "Multi-Select"),
@@ -2968,7 +3624,7 @@ note: mine
         assert_eq!(layouts, [Layout::Board, Layout::Table, Layout::Table]);
         let big = &database.views[1];
         assert_eq!(big.filter, Filter::Any(vec![
-            Filter::Expression("Tags.containsAny(\"a\", \"z\")".into()),
+            rule("Tags", Test::Contains, "a\nz"),
             rule("Due", Test::Is, "today"),
             rule("status", Test::IsNot, "Open"),
         ]));
@@ -2985,7 +3641,11 @@ note: mine
 
         // A change here leaves all the rest as it was.
         let cost = find("Cost");
-        workspace.update_database(&projects, |database| database.views[1].sorts[0].descending = false).unwrap();
+        workspace.update_database(&projects, |database| {
+            let sorts = &mut database.views[1].sorts;
+            sorts.remove(0);
+            sorts[0].descending = false;
+        }).unwrap();
         assert_eq!(order(&workspace), ["Shed", "Boat"]);
         let parse = |text: &str| -> Json { serde_yaml_ng::from_str(text).unwrap() };
         let (mut now, was) = (parse(&read(&folder, "Bases/Projects.base")), parse(base));
@@ -3003,6 +3663,143 @@ note: mine
         let again = folder.open();
         assert_eq!(again.rows(&projects).count(), 2);
         assert_eq!(again.database(&projects).unwrap().properties, database.properties);
+    }
+
+    #[test]
+    fn a_base_gathers_notes_from_anywhere() {
+        use crate::database::Filter;
+        let folder = Folder::new();
+        write(&folder, ".obsidian/app.json", "{}");
+        write(&folder, "Books/Dune.md", "---\ntags: [book]\nrating: 4\nstatus: reading\n---\n[[Emma]]\n");
+        write(&folder, "Books/Old/Emma.md", "---\nrating: 5\n---\nSome #book text\n");
+        write(&folder, "Loose.md", "See [[Dune]] and [[Emma]].\n");
+        write(&folder, "pic.png", "");
+        let base = "\
+filters:
+  and:
+    - file.hasTag(\"book\")
+properties:
+  rating:
+    displayName: Stars
+views:
+  - type: table
+    name: All
+    order: [file.name, rating, status, file.folder]
+  - type: table
+    name: This
+    filters: file.hasLink(this.file)
+";
+        write(&folder, "Books.base", base);
+        write(&folder, "Books.md", "About them\n");
+        let mut workspace = folder.open();
+        let books = workspace.nodes().find(|node| node.is_database()).unwrap().row.id.clone();
+        let shown = |workspace: &Workspace, view: usize, host: &str| -> Vec<String> {
+            let database = workspace.database(&books).unwrap();
+            let here = workspace.seen_from(host);
+            let rows = workspace.rows(&books);
+            let rows = database.arrange(&here, &database.views[view], rows, Stamp::today().date);
+            rows.iter().map(|row| row.title.clone()).collect()
+        };
+        assert_eq!(shown(&workspace, 0, &books), ["Dune", "Emma"]);
+        assert!(shown(&workspace, 1, &books).is_empty());
+        assert_eq!(shown(&workspace, 1, &id(&workspace, "Emma")), ["Dune"]);
+        // The folder with its name is that of the page beside it, and what is in there is shown.
+        assert_eq!(titles(workspace.children(None)), ["Books", "Books", "Loose"]);
+        let database = workspace.database(&books).unwrap();
+        let stars = database.properties.iter().find(|one| one.name == "rating").unwrap();
+        assert_eq!(database.label(stars), "Stars");
+        let (stars, dune) = (stars.id.clone(), id(&workspace, "Dune"));
+        assert_eq!(workspace.row_in(&books, &dune).unwrap().values[&stars], Value::Number(4.));
+
+        // A value is set in the note, which stays as it was otherwise and gets no id.
+        workspace.set_value_in(&books, &dune, &stars, Value::Number(3.)).unwrap();
+        let text = read(&folder, "Books/Dune.md");
+        assert_eq!(text, "---\ntags: [book]\nrating: 3\nstatus: reading\n---\n[[Emma]]\n");
+        assert_eq!(workspace.row_in(&books, &dune).unwrap().values[&stars], Value::Number(3.));
+        // Another name for a property, or none of it, is a matter of the base alone.
+        workspace.update_database(&books, |database| {
+            database.property_mut(&stars).unwrap().name = "Marks".into();
+        }).unwrap();
+        let parse = |text: &str| -> Json { serde_yaml_ng::from_str(text).unwrap() };
+        let now = parse(&read(&folder, "Books.base"));
+        assert_eq!(now["properties"]["rating"]["displayName"], "Marks");
+        assert_eq!(now["filters"], parse(base)["filters"]);
+        assert_eq!(now["views"][1], parse(base)["views"][1]);
+        assert_eq!(now["views"][0], parse(base)["views"][0]);
+        workspace.update_database(&books, |database| database.remove_property(&stars)).unwrap();
+        assert_eq!(read(&folder, "Books/Dune.md"), text);
+        let mut workspace = folder.open();
+        assert!(workspace.node(&books).unwrap().gathers());
+        assert_eq!(shown(&workspace, 0, &books), ["Dune", "Emma"]);
+
+        // Nothing can be put into it, but a new note is one that it shows.
+        assert!(workspace.move_to(&dune, Some(&books), 0).is_err());
+        let new = workspace.add_row(&books, None, "Ulysses").unwrap();
+        assert_eq!(workspace.node(&new).unwrap().parent, None);
+        assert_eq!(shown(&workspace, 0, &books), ["Dune", "Emma", "Ulysses"]);
+        workspace.update_database(&books, |database| {
+            let inside = Filter::Expression("file.inFolder(\"Books/New\")".into());
+            database.filter = Filter::All(vec![inside]);
+        }).unwrap();
+        assert!(shown(&workspace, 0, &books).is_empty());
+        workspace.add_row(&books, None, "Iliad").unwrap();
+        assert!(folder.files().contains(&"Books/New/Iliad.md".to_owned()));
+        assert_eq!(shown(&workspace, 0, &books), ["Iliad"]);
+        // And neither does it take along what it shows.
+        workspace.rename(&books, "Library").unwrap();
+        workspace.move_to_trash(&books).unwrap();
+        assert!(folder.files().contains(&"Books/Dune.md".to_owned()));
+        workspace.restore(&books).unwrap();
+        assert_eq!(shown(&workspace, 0, &books), ["Iliad"]);
+    }
+
+    #[test]
+    fn queries_in_pages_find_notes() {
+        let folder = Folder::new();
+        write(&folder, "Books/Dune.md", "---\nrating: 4\nRead On: 2026-01-05\n---\n#book\n");
+        write(&folder, "Books/Emma.md", "---\nrating: 5\n---\n[[Page]] #book\n");
+        write(&folder, "Page.md", "```sqlseal\nSELECT * FROM files WHERE rating > 4\n```\n");
+        let mut workspace = folder.open();
+        let page = id(&workspace, "Page");
+        let names = |workspace: &Workspace, id: &str| {
+            let (columns, rows) = crate::html::records(workspace, id, None);
+            let columns: Vec<&str> = columns.iter().map(|one| one.name.as_str()).collect();
+            let rows: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
+            format!("{}: {}", columns.join(" "), rows.join(" "))
+        };
+        let mut ask = |language: &str, source: &str| {
+            workspace.set_inline("q", &page, language, source).map(|()| names(&workspace, "q"))
+        };
+        assert_eq!(ask("dataview", "TABLE rating FROM #book SORT rating DESC").unwrap(), "Name rating: Emma Dune");
+        assert_eq!(ask("sqlseal", "select * from files where read_on < '2026-02-01'").unwrap(), "Name rating Read On: Dune");
+        assert_eq!(ask("base", "filters: file.hasTag(\"book\")").unwrap(), "Name: Dune Emma");
+        assert!(ask("dataview", "TASK").is_err());
+        assert!(workspace.node("q").is_none());
+        let html = crate::html::body(&workspace, &page);
+        assert!(html.contains("Emma") && !html.contains("Dune") && !html.contains("SELECT"), "{html}");
+
+        // What is changed about a base in a page goes into its text, and into no file.
+        let source = "filters: file.hasTag(\"book\")\nviews:\n  - type: table\n    name: All\n    order: [file.name, rating]";
+        workspace.set_inline("q", &page, "base", source).unwrap();
+        let before = folder.files();
+        workspace.update_database("q", |database| {
+            let property = database.properties[1].id.clone();
+            database.views[0].sorts = vec![crate::database::Sort { property, descending: true }];
+        }).unwrap();
+        assert_eq!(names(&workspace, "q"), "Name rating: Emma Dune");
+        let text = workspace.inline_source("q").unwrap();
+        assert!(text.contains("DESC") && !text.contains("quire"), "{text}");
+        let dune = id(&workspace, "Dune");
+        let rating = workspace.database("q").unwrap().properties[1].id.clone();
+        workspace.set_value_in("q", &dune, &rating, Value::Number(9.)).unwrap();
+        assert_eq!(names(&workspace, "q"), "Name rating: Dune Emma");
+        assert_eq!(read(&folder, "Books/Dune.md"), "---\nrating: 9\nRead On: 2026-01-05\n---\n#book\n");
+        write(&folder, "Books/New.md", "---\nrating: 7\n---\n#book\n");
+        workspace.refresh().unwrap();
+        assert_eq!(names(&workspace, "q"), "Name rating: Dune New Emma");
+        assert_eq!(folder.files().len(), before.len() + 1);
+        workspace.set_inline("q", &page, "dataview", "LIST").unwrap();
+        assert!(workspace.update_database("q", |_| {}).is_err());
     }
 
     #[test]
@@ -3310,7 +4107,11 @@ note: mine
         write(&folder, "D/deep/D.base", &base("D"));
         write(&folder, "D/d.md", "d");
         let mut workspace = folder.open();
-        assert_eq!(workspace.unread().len(), 2, "{:?}", workspace.unread());
+        assert!(workspace.unread().is_empty(), "{:?}", workspace.unread());
+        // One of the first two lets go of its folder, and still shows what is in it.
+        let gathering = workspace.nodes().filter(|node| node.gathers()).map(|node| node.title());
+        let gathering: HashSet<&str> = gathering.collect();
+        assert!(gathering.contains("D") && gathering.len() == 2, "{gathering:?}");
         for title in ["a", "b", "c", "d"] {
             id(&workspace, title);
         }

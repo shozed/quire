@@ -1,6 +1,6 @@
 //! A plain text field drawn by the app: page titles, table cells, and what is typed to search.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -9,6 +9,8 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
     Point, Render, SharedString, UTF16Selection, Window, canvas, div, prelude::*, size,
 };
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
 use quire_core::Block;
 use quire_core::edit::{Document, Pos, Unit};
 
@@ -36,7 +38,11 @@ pub struct Field {
     focus: FocusHandle,
     marked: Option<Range<usize>>,
     laid: Rc<RefCell<Option<Laid>>>,
+    /// How far a single line is scrolled, for the caret to be in sight.
+    scroll: Rc<Cell<Pixels>>,
     selecting: bool,
+    /// The keys went to a window of the system's, and will come back from there.
+    away: bool,
     _blur: gpui::Subscription,
 }
 
@@ -63,11 +69,21 @@ pub fn from_utf16(text: &str, at: usize) -> usize {
     text.len()
 }
 
+/// Whether the app has the keys, if not one of its windows.
+fn is_app_active() -> bool {
+    MainThreadMarker::new().is_some_and(|main| NSApplication::sharedApplication(main).isActive())
+}
+
 impl Field {
     pub fn new(text: &str, look: Look, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let blur = cx.on_blur(&focus, window, |field, _, cx| {
+        let blur = cx.on_blur(&focus, window, |field, window, cx| {
             field.selecting = false;
+            // What is picked in Emoji & Symbols, which takes the keys for that, is typed here.
+            field.away = field.focus.is_focused(window) && is_app_active();
+            if field.away {
+                return;
+            }
             cx.emit(FieldEvent::Blurred);
             cx.notify();
         });
@@ -79,7 +95,9 @@ impl Field {
             focus,
             marked: None,
             laid: Rc::default(),
+            scroll: Rc::default(),
             selecting: false,
+            away: false,
             _blur: blur,
         }
     }
@@ -308,6 +326,12 @@ impl EntityInputHandler for Field {
 impl Render for Field {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
+        if self.away && window.is_window_active() {
+            self.away = false;
+            if !focused {
+                cx.emit(FieldEvent::Blurred);
+            }
+        }
         let selection = self.document.selection;
         let range = selection.start().at..selection.end().at;
         let slot = self.laid.clone();
@@ -318,6 +342,9 @@ impl Render for Field {
             .selected((focused && !range.is_empty()).then_some(range))
             .caret((focused && selection.is_caret()).then_some(selection.head.at))
             .report(move |laid| *slot.borrow_mut() = Some(laid));
+        // Without the keys, it shows how it starts.
+        let seen = if focused { selection.head.at } else { 0 };
+        let line = if self.single { line.scrolled(self.scroll.clone(), seen) } else { line };
         let entity = cx.entity();
         let focus = self.focus.clone();
         div()

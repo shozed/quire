@@ -3,7 +3,10 @@
 //! What Obsidian writes in its bases is read as well: `Due.format("YYYY")`, `note["Tags"].length`.
 //! `to_base` turns one of our own formulas into one that Obsidian understands.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 
 use chrono::{Datelike, Days, Months, TimeDelta, Timelike};
 
@@ -39,6 +42,8 @@ enum Token {
     Text(String),
     Name(String),
     Mark(&'static str),
+    /// `/x/i`: what is between the slashes, and the letters after them.
+    Pattern(String, String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +60,8 @@ pub(crate) enum Expr {
     /// `x.contains(y)`
     Method(Box<Expr>, String, Vec<Expr>),
     List(Vec<Expr>),
+    /// `/x/i`
+    Pattern(String, String),
     Unary(&'static str, Box<Expr>),
     Binary(&'static str, Box<Expr>, Box<Expr>),
 }
@@ -142,7 +149,22 @@ fn tokens(source: &str) -> Result<(Vec<Token>, bool)> {
             out.push(word.map_or_else(|| Token::Name(rest[..end].to_owned()), Token::Mark));
             rest = &rest[end..];
         } else if c == '/' && !ends_operand(out.last()) {
-            return fail("Patterns between slashes are not supported");
+            let mut guarded = false;
+            let mut set = false;
+            let end = rest.char_indices().skip(1).find(|&(_, c)| {
+                let ends = c == '/' && !guarded && !set;
+                set = if guarded { set } else { (set || c == '[') && c != ']' };
+                guarded = c == '\\' && !guarded;
+                ends
+            });
+            let Some((end, _)) = end else {
+                return fail("A pattern is missing its closing slash");
+            };
+            let pattern = rest[1..end].to_owned();
+            rest = &rest[end + 1..];
+            let flags = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
+            out.push(Token::Pattern(pattern, rest[..flags].to_owned()));
+            rest = &rest[flags..];
         } else if let Some(mark) = MARKS.into_iter().find(|mark| rest.starts_with(mark)) {
             out.push(Token::Mark(mark));
             rest = &rest[mark.len()..];
@@ -312,6 +334,10 @@ impl Parser {
         match token {
             Token::Number(number) => Ok(Expr::Value(Value::Number(number))),
             Token::Text(text) => Ok(Expr::Value(Value::Text(text))),
+            Token::Pattern(pattern, flags) => {
+                self.foreign = true;
+                Ok(Expr::Pattern(pattern, flags))
+            }
             Token::Mark("(") => {
                 let inner = self.expression()?;
                 self.expect(")")?;
@@ -383,19 +409,51 @@ pub(crate) fn parse(source: &str) -> Result<Parsed> {
 
 type LookUp<'a> = &'a dyn Fn(&str) -> Option<Value>;
 
+thread_local! {
+    /// Formulas taken apart before. The same few are worked out for row after row.
+    static KNOWN: RefCell<HashMap<String, Rc<Result<Parsed>>>> = RefCell::default();
+}
+
+fn parse_once(source: &str) -> Rc<Result<Parsed>> {
+    KNOWN.with_borrow_mut(|known| {
+        if let Some(parsed) = known.get(source) {
+            return parsed.clone();
+        }
+        if known.len() > 500 {
+            known.clear();
+        }
+        let parsed = Rc::new(parse(source));
+        known.insert(source.to_owned(), parsed.clone());
+        parsed
+    })
+}
+
 /// Works a formula out. `look_up` gives the value of a property, or `None` if there is none.
 pub fn evaluate(source: &str, look_up: LookUp) -> Result<Value> {
+    work(source, look_up, false)
+}
+
+/// The same for what is sure to be Obsidian's, down to where the two differ.
+pub(crate) fn evaluate_foreign(source: &str, look_up: LookUp) -> Result<Value> {
+    work(source, look_up, true)
+}
+
+fn work(source: &str, look_up: LookUp, foreign: bool) -> Result<Value> {
     if source.trim().is_empty() {
         return Ok(Value::Empty);
     }
-    let parsed = parse(source)?;
+    let parsed = parse_once(source);
+    let parsed = parsed.as_ref().as_ref().map_err(Clone::clone)?;
     let scope = |name: &str| match name {
         // `date(x)` is the day of the month to us, but only a date to Obsidian.
-        "date()" => Some(Value::Checked(parsed.foreign)),
+        FOREIGN => Some(Value::Checked(foreign || parsed.foreign)),
         name => look_up(name),
     };
     run(&parsed.expr, &scope)
 }
+
+/// What is looked up to know whether a formula is Obsidian's.
+const FOREIGN: &str = "date()";
 
 /// Whether a value counts as true, as for a filter.
 pub(crate) fn holds(value: &Value) -> bool {
@@ -419,6 +477,8 @@ fn text(value: &Value) -> String {
 fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
     match expr {
         Expr::Value(value) => Ok(value.clone()),
+        Expr::Property(name) if name == "file" => Ok(look_up("file.file").unwrap_or_default()),
+        Expr::Property(name) if name == "this" => Ok(look_up("this.file.file").unwrap_or_default()),
         Expr::Property(name) => match look_up(name) {
             Some(value) => Ok(value),
             None => fail(format!("There is no property “{name}”")),
@@ -427,6 +487,9 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
             Some(value) => Ok(value),
             None => fail(format!("“file.{name}” is not known here")),
         },
+        Expr::Field(Scope::Formula, name) => {
+            Ok(look_up(&format!("formula.{name}")).or_else(|| look_up(name)).unwrap_or_default())
+        }
         Expr::Field(_, name) => match look_up(name) {
             Some(value) => Ok(value),
             // Rows in Obsidian need not all have the same properties.
@@ -438,6 +501,17 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
                 list.push(text(&run(item, look_up)?));
             }
             Ok(Value::Choices(list))
+        }
+        Expr::Pattern(..) => fail("A pattern has to be asked whether it matches something"),
+        Expr::Member(..) | Expr::Index(..) if of_this(expr).is_some() => {
+            Ok(of_this(expr).and_then(|name| look_up(&name)).unwrap_or_default())
+        }
+        Expr::Member(..) | Expr::Index(..) if of_linked(expr).is_some() => {
+            let Some((link, what)) = of_linked(expr) else {
+                return Ok(Value::Empty);
+            };
+            let link = text(&run(link, look_up)?);
+            Ok(look_up(&format!("at:{what}:{link}")).unwrap_or_default())
         }
         Expr::Member(inner, name) => member(&run(inner, look_up)?, name),
         Expr::Index(inner, index) => {
@@ -455,13 +529,34 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
                 let arguments = work_out(arguments, look_up)?;
                 return of_file(name, &arguments, look_up);
             }
+            if let Expr::Pattern(pattern, flags) = &**inner {
+                if name != "matches" {
+                    return fail(format!("There is no function “{name}” for a pattern"));
+                }
+                let whole = work_out(arguments, look_up)?.first().map(text).unwrap_or_default();
+                return Ok(Value::Checked(regex(pattern, flags)?.is_match(&whole)));
+            }
             let subject = run(inner, look_up)?;
+            if let [Expr::Pattern(pattern, flags), rest @ ..] = arguments.as_slice()
+                && matches!(name.as_str(), "replace" | "split")
+            {
+                if subject == Value::Empty {
+                    return Ok(Value::Empty);
+                }
+                let (pattern, all) = (regex(pattern, flags)?, flags.contains('g'));
+                let rest = work_out(rest, look_up)?;
+                return Ok(with_pattern(&text(&subject), name, &pattern, all, &rest));
+            }
             if matches!(name.as_str(), "map" | "filter" | "reduce") {
                 return each(&subject, name, arguments, look_up);
             }
             method(&subject, name, &work_out(arguments, look_up)?)
         }
-        Expr::Unary("!", inner) => Ok(Value::Checked(!truth(&run(inner, look_up)?))),
+        Expr::Unary("!", inner) => match run(inner, look_up)? {
+            // There, the opposite of nothing is nothing.
+            Value::Empty if is_foreign(look_up) => Ok(Value::Empty),
+            value => Ok(Value::Checked(!truth(&value))),
+        },
         Expr::Unary(_, inner) => Ok(match run(inner, look_up)?.number() {
             Some(number) => Value::Number(-number),
             None => Value::Empty,
@@ -473,7 +568,26 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
             truth(&run(left, look_up)?) || truth(&run(right, look_up)?),
         )),
         Expr::Binary(mark, left, right) => {
-            Ok(combine(mark, &run(left, look_up)?, &run(right, look_up)?))
+            let (left, right) = (run(left, look_up)?, run(right, look_up)?);
+            // Nothing is neither more nor less than anything there, and cannot be reckoned with.
+            let lacks = match *mark {
+                "==" | "!=" => false,
+                "+" => {
+                    let bare = |value: &Value| matches!(value, Value::Empty | Value::Number(_));
+                    bare(&left) && bare(&right)
+                }
+                _ => true,
+            };
+            if (left == Value::Empty || right == Value::Empty) && is_foreign(look_up) {
+                if lacks {
+                    return Ok(Value::Empty);
+                }
+                // Nor is it the same as `false`.
+                if left != right && *mark != "+" {
+                    return Ok(Value::Checked(*mark == "!="));
+                }
+            }
+            Ok(combine(mark, &left, &right))
         }
         // Only the branch taken is worked out.
         Expr::Call(name, arguments) if name == "if" => match arguments.as_slice() {
@@ -496,13 +610,129 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
             match (name.as_str(), values.as_slice()) {
                 ("date", [Value::Text(text)]) => Ok(Stamp::parse(text)
                     .map_or(Value::Empty, |stamp| Value::Date(DateRange::on(stamp)))),
-                ("date", [value]) if look_up("date()") == Some(Value::Checked(true)) => {
+                ("date", [value]) if is_foreign(look_up) => {
                     Ok(value.clone())
+                }
+                ("min" | "max", values) if values.contains(&Value::Empty) && is_foreign(look_up) => {
+                    Ok(Value::Empty)
                 }
                 _ => call(name, &values),
             }
         }
     }
+}
+
+fn is_foreign(look_up: LookUp) -> bool {
+    look_up(FOREIGN) == Some(Value::Checked(true))
+}
+
+/// The name that something of `this` is looked up by: `this.file.name` or `this.status`.
+fn of_this(expr: &Expr) -> Option<String> {
+    let (inner, name) = match expr {
+        Expr::Member(inner, name) => (inner, name),
+        Expr::Index(inner, index) => match &**index {
+            Expr::Value(Value::Text(name)) => (inner, name),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let this = |expr: &Expr| *expr == Expr::Property("this".into());
+    match &**inner {
+        inner if this(inner) && name == "file" => Some("this.file.file".into()),
+        inner if this(inner) => Some(format!("this.{name}")),
+        Expr::Member(outer, file) if this(outer) && file == "file" => Some(format!("this.file.{name}")),
+        _ => None,
+    }
+}
+
+/// What is asked of the file that a link leads to: the link, and `file.name` or `status`.
+fn of_linked(expr: &Expr) -> Option<(&Expr, String)> {
+    let (inner, name) = match expr {
+        Expr::Member(inner, name) => (inner, name),
+        Expr::Index(inner, index) => match &**index {
+            Expr::Value(Value::Text(name)) => (inner, name),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let file = |expr| match expr {
+        &Expr::Method(ref link, ref name, _) if name == "asFile" => Some(&**link),
+        _ => None,
+    };
+    if let Some(link) = file(&**inner) {
+        return (name != "properties").then(|| (link, format!("file.{name}")));
+    }
+    match &**inner {
+        Expr::Member(outer, middle) if middle == "properties" => Some((file(&**outer)?, name.clone())),
+        _ => None,
+    }
+}
+
+/// How long ago something was, or how long it is until then, in words.
+fn relative(then: Stamp) -> String {
+    let now = Stamp::now();
+    let minutes = |stamp: Stamp| {
+        let time = stamp.time.unwrap_or_default();
+        i64::from(stamp.date.num_days_from_ce()) * 1440 + i64::from(time.hour() * 60 + time.minute())
+    };
+    let past = minutes(then) - minutes(now);
+    let far = past.abs() as f64;
+    let (hours, days) = (far / 60., far / 1440.);
+    let some = |number: f64, one: &str, many: &str| {
+        let number = number.round() as i64;
+        if number <= 1 { one.to_owned() } else { format!("{number} {many}") }
+    };
+    let words = match far {
+        far if far < 1. => "a few seconds".to_owned(),
+        far if far < 45. => some(far, "a minute", "minutes"),
+        _ if hours < 22. => some(hours, "an hour", "hours"),
+        _ if days < 26. => some(days, "a day", "days"),
+        _ if days < 320. => some(days / 30.4, "a month", "months"),
+        _ => some(days / 365., "a year", "years"),
+    };
+    if past > 0 { format!("in {words}") } else { format!("{words} ago") }
+}
+
+fn regex(pattern: &str, flags: &str) -> Result<regex::Regex> {
+    let built = regex::RegexBuilder::new(pattern)
+        .case_insensitive(flags.contains('i'))
+        .multi_line(flags.contains('m'))
+        .dot_matches_new_line(flags.contains('s'))
+        .size_limit(1 << 20)
+        .build();
+    built.map_err(|_| Error(format!("“/{pattern}/” is not a pattern")))
+}
+
+fn with_pattern(whole: &str, name: &str, pattern: &regex::Regex, all: bool, rest: &[Value]) -> Value {
+    if name == "split" {
+        let most = rest.first().and_then(Value::number).map_or(usize::MAX, |most| most.max(0.) as usize);
+        return Value::Choices(pattern.split(whole).take(most).map(str::to_owned).collect());
+    }
+    let new = rest.first().map(text).unwrap_or_default();
+    Value::Text(pattern.replacen(whole, usize::from(!all), new.as_str()).into_owned())
+}
+
+/// How links are compared: by the file they lead to, however that is written.
+fn bare(text: &str) -> &str {
+    let inner = text.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]")).unwrap_or(text);
+    let path = inner.split(['|', '#']).next().unwrap_or(inner);
+    path.strip_suffix(".md").unwrap_or(path)
+}
+
+fn is_link(text: &str) -> bool {
+    text.starts_with("[[") && text.ends_with("]]")
+}
+
+/// Whether two texts are the same or, if one is a link, lead to the same.
+pub(crate) fn same_text(a: &str, b: &str) -> bool {
+    if a == b || !(is_link(a) || is_link(b)) {
+        return a == b;
+    }
+    let (a, b) = (bare(a).to_lowercase(), bare(b).to_lowercase());
+    let ends = |long: &str, short: &str| {
+        long.strip_suffix(short).is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+    };
+    !a.is_empty() && !b.is_empty() && (ends(&a, &b) || ends(&b, &a))
 }
 
 fn work_out(arguments: &[Expr], look_up: LookUp) -> Result<Vec<Value>> {
@@ -584,12 +814,29 @@ fn of_file(name: &str, arguments: &[Value], look_up: LookUp) -> Result<Value> {
             });
             Ok(Value::Checked(found))
         }
+        "hasLink" => {
+            let links = look_up("file.links").unwrap_or_default();
+            let wanted: Vec<String> = arguments.iter().map(|one| format!("[[{}]]", bare(&text(one)))).collect();
+            let found = |link: &String| wanted.iter().any(|wanted| same_text(link, wanted));
+            Ok(Value::Checked(wanted.first().is_some_and(|one| one != "[[]]") && links.items().iter().any(found)))
+        }
+        "inFolder" => {
+            let folder = look_up("file.folder").map(|folder| text(&folder)).unwrap_or_default();
+            let wanted = arguments.first().map(text).unwrap_or_default();
+            let wanted = wanted.trim_matches('/');
+            let rest = folder.strip_prefix(wanted);
+            let inside = rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+            Ok(Value::Checked(wanted.is_empty() || inside))
+        }
         "hasProperty" => {
             let name = arguments.first().map(text).unwrap_or_default();
+            if let Some(there) = look_up(&format!("has:{name}")) {
+                return Ok(there);
+            }
             let there = look_up(&name).is_some_and(|value| value != Value::Empty);
             Ok(Value::Checked(there))
         }
-        "asLink" => Ok(look_up("file.name").unwrap_or_default()),
+        "asLink" => Ok(look_up("file.file").or_else(|| look_up("file.name")).unwrap_or_default()),
         _ => fail(format!("“file.{name}” is not known here")),
     }
 }
@@ -657,6 +904,8 @@ fn method(subject: &Value, name: &str, arguments: &[Value]) -> Result<Value> {
         start..at(1, length).max(start)
     };
     match name {
+        // As there.
+        "toString" if *subject == Value::Empty => return words("null".into()),
         "toString" => return words(text(subject)),
         "isTruthy" => return yes(truth(subject)),
         "isType" => {
@@ -681,7 +930,7 @@ fn method(subject: &Value, name: &str, arguments: &[Value]) -> Result<Value> {
                 "format" => words(format_date(stamp, &string(0))),
                 "date" => Ok(Value::Date(DateRange::on(Stamp::day(stamp.date)))),
                 "time" => words(stamp.time.unwrap_or_default().format("%H:%M:%S").to_string()),
-                "relative" => words(stamp.label(Stamp::today().date)),
+                "relative" => words(relative(stamp)),
                 _ => fail(format!("There is no function “{name}” for a date")),
             }
         }
@@ -749,7 +998,13 @@ fn method(subject: &Value, name: &str, arguments: &[Value]) -> Result<Value> {
         Value::Choices(list) | Value::Files(list) => {
             let has = |wanted: &Value| {
                 let wanted = text(wanted).to_lowercase();
-                list.iter().any(|item| item.to_lowercase() == wanted)
+                let same = |item: &String| {
+                    let item = item.to_lowercase();
+                    // Tags are the same with a hash and without.
+                    let bare = |text: &str| text.strip_prefix('#').unwrap_or(text).to_owned();
+                    same_text(&item, &wanted) || bare(&item) == bare(&wanted)
+                };
+                list.iter().any(same)
             };
             let several: Vec<Value> = match arguments {
                 [Value::Choices(list)] => list.iter().cloned().map(Value::Text).collect(),
@@ -848,6 +1103,11 @@ fn combine(mark: &str, left: &Value, right: &Value) -> Value {
         },
     };
     let same = || {
+        if let (Value::Text(left) | Value::Choice(left), Value::Text(right) | Value::Choice(right)) = (left, right)
+            && (is_link(left) || is_link(right))
+        {
+            return same_text(left, right);
+        }
         // The hour only counts if both have one.
         if let (Value::Date(left), Value::Date(right)) = (left, right)
             && (left.start.time.is_none() || right.start.time.is_none())
@@ -1306,6 +1566,7 @@ impl Translator<'_> {
             }
             Expr::Field(scope, name) => (field(*scope, name), WHOLE),
             Expr::List(items) => (format!("[{}]", self.all(items)?), WHOLE),
+            Expr::Pattern(pattern, flags) => (format!("/{pattern}/{flags}"), WHOLE),
             Expr::Member(inner, name) => (format!("{}.{name}", self.within(inner, WHOLE)?), WHOLE),
             Expr::Index(inner, index) => {
                 let index = self.within(index, 0)?;
@@ -1620,7 +1881,11 @@ mod tests {
         assert_eq!(shows("note.Missing.lower()"), "");
         assert_eq!(shows("if(Nothing, 1)"), "");
         assert_eq!(shows("2.5.round() + 3.round()"), "6");
-        for source in ["/a/.matches(Name)", "Name.frob()", "file.size", "Name.", "Tags["] {
+        assert_eq!(shows("/^m.l/i.matches(Name)"), "true");
+        assert_eq!(shows("Name.replace(/[aeiou]/g, \"_\")"), "M_lk");
+        assert_eq!(shows("Name.split(/i|l/).length"), "3");
+        assert_eq!(shows("(4 / 2 / 1).toString()"), "2");
+        for source in ["/a", "/(/.matches(Name)", "/a/", "Name.frob()", "file.size", "Name.", "Tags["] {
             assert!(work_out(source).is_err(), "{source}");
         }
         assert!(work_out(&format!("Name{}", ".lower()".repeat(10_000))).is_err());

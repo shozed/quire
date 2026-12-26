@@ -143,6 +143,8 @@ pub struct Shell {
     sidebar: Option<NativeSidebar>,
     /// Ids of the favourites, where the sidebar's menus can see them.
     favorites: Rc<RefCell<Vec<String>>>,
+    /// The row of the sidebar that was clicked last. A favourite is there twice.
+    picked: RefCell<Option<String>>,
     /// And those of databases.
     databases: Rc<RefCell<Vec<String>>>,
     /// And the colours that were chosen for large buttons.
@@ -341,6 +343,7 @@ impl Shell {
             setup: None,
             sidebar: None,
             favorites: Rc::default(),
+            picked: RefCell::default(),
             databases: Rc::default(),
             tints: Rc::default(),
             page: None,
@@ -1398,6 +1401,7 @@ impl Shell {
                 Some(id) => Place::of(id.strip_prefix(FAVORITE).unwrap_or(id)),
                 None => return,
             };
+            *shell.picked.borrow_mut() = id.as_deref().map(str::to_owned);
             shell.follow(place, window, cx);
         }));
         let (favorites, databases) = (self.favorites.clone(), self.databases.clone());
@@ -1697,7 +1701,14 @@ impl Shell {
             tiles::refresh(&window);
         }
         let here = self.tabs.here().place.id();
-        sidebar.set_selected(here);
+        // A favourite that was clicked stays the one that is selected, for as long as it is shown.
+        let mut picked = self.picked.borrow_mut();
+        let favorite = |id: &str| !self.tiles.favorites && self.favorites.borrow().iter().any(|one| one == id);
+        let own = picked.as_deref().map(|id| id.strip_prefix(FAVORITE).unwrap_or(id));
+        if own.is_none() || own != here || !own.is_some_and(favorite) {
+            *picked = None;
+        }
+        sidebar.set_selected(picked.as_deref().or(here));
     }
 
     /// The toolbar's menu, for the page that is open.

@@ -45,7 +45,9 @@ impl Picture {
         let mut database = workspace.database(id)?.clone();
         // What only Obsidian knows of is no concern of ours, now or later.
         database.raw.clear();
-        let rows = workspace.all_rows(id).map(|row| (row.id.clone(), Kept::of(row)));
+        // All that could be, so that one its filters no longer let through is not taken for gone.
+        let rows = workspace.within_reach(id);
+        let rows = rows.iter().map(|row| (row.id.clone(), Kept::of(row)));
         Some(Self { id: id.to_owned(), database, rows: rows.collect() })
     }
 
@@ -171,8 +173,17 @@ fn go(workspace: &mut Workspace, step: &Step, back: bool) -> io::Result<()> {
             result = done;
         }
     };
+    let gathers = workspace.node(&step.database).is_some_and(|node| node.gathers());
     let there = |workspace: &Workspace, row: &str| {
-        workspace.node(row).is_some_and(|node| node.parent.as_deref() == Some(&step.database))
+        let node = workspace.node(row);
+        node.is_some_and(|node| gathers || node.parent.as_deref() == Some(&step.database))
+    };
+    // Read as another kind, a value seems to be another one, but the notes still say the same.
+    let same_kind = |id: &str| {
+        step.about.as_ref().is_none_or(|(before, after)| {
+            let kinds = before.property(id).zip(after.property(id));
+            kinds.is_some_and(|(a, b)| std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind))
+        })
     };
     for Change { row, before, after } in &step.rows {
         match if back { (after, before) } else { (before, after) } {
@@ -204,6 +215,16 @@ fn go(workspace: &mut Workspace, step: &Step, back: bool) -> io::Result<()> {
         if differ.is_empty() && from.repeat == to.repeat && from.remind == to.remind {
             continue;
         }
+        if gathers {
+            for key in differ.iter().filter(|key| same_kind(key)) {
+                let value = to.values.get(*key).cloned().unwrap_or_default();
+                note(workspace.set_value_in(&step.database, row, key, value));
+            }
+        }
+        let differ = if gathers { Vec::new() } else { differ };
+        if gathers && from.repeat == to.repeat && from.remind == to.remind {
+            continue;
+        }
         note(workspace.update(row, |node| {
             for key in differ {
                 match to.values.get(key) {
@@ -219,7 +240,7 @@ fn go(workspace: &mut Workspace, step: &Step, back: bool) -> io::Result<()> {
             }
         }));
     }
-    if let Some((before, after)) = &step.order {
+    if let Some((before, after)) = step.order.as_ref().filter(|_| !gathers) {
         note(workspace.arrange_rows(&step.database, if back { before } else { after }));
     }
     result
@@ -281,6 +302,44 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.folder).ok();
         }
+    }
+
+    #[test]
+    fn a_note_that_a_base_no_longer_shows_is_not_gone() {
+        let mut it = Try::new();
+        let write = |name: &str, text: &str| std::fs::write(it.folder.join(name), text).unwrap();
+        write("Some.base", "filters: status == \"open\"\nviews:\n  - type: table\n    name: All\n    order: [file.name, status]\n");
+        write("One.md", "---\nstatus: open\n---\nText\n");
+        let read = |it: &Try, name: &str| std::fs::read_to_string(it.folder.join(name)).unwrap();
+        it.workspace.refresh().unwrap();
+        let some = it.workspace.nodes().find(|node| node.title() == "Some").unwrap().row.id.clone();
+        it.tasks = some;
+        let one = it.row("One");
+        let status = it.workspace.database(&it.tasks).unwrap().properties[1].id.clone();
+        it.change(|workspace, id| workspace.set_value_in(id, &one, &status, Value::Text("shut".into())));
+        assert_eq!(it.titles(), "");
+        assert!(it.step(true));
+        assert_eq!(read(&it, "One.md"), "---\nstatus: \"open\"\n---\nText\n");
+        assert_eq!(it.titles(), "One");
+        assert!(it.step(false));
+        assert_eq!(read(&it, "One.md"), "---\nstatus: \"shut\"\n---\nText\n");
+        assert!(it.step(true));
+        // A new one that comes to be shown goes to the trash again.
+        it.change(|workspace, id| {
+            let new = workspace.add_row(id, None, "Two")?;
+            workspace.set_value_in(id, &new, &status, Value::Text("open".into()))
+        });
+        assert_eq!(it.titles(), "One Two");
+        assert!(it.step(true));
+        assert_eq!(it.titles(), "One");
+        assert!(it.step(false));
+        assert_eq!(it.titles(), "One Two");
+        // Shown as another kind, what the notes say stays.
+        it.change(|workspace, id| {
+            workspace.update_database(id, |data| data.properties[1].kind = PropertyKind::Checkbox)
+        });
+        assert!(it.step(true));
+        assert_eq!(read(&it, "One.md"), "---\nstatus: \"open\"\n---\nText\n");
     }
 
     #[test]

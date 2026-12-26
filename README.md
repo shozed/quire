@@ -84,6 +84,17 @@ A calendar view can be shown in Apple Calendar: choose Show in Apple Calendar in
 Quire makes a calendar for it and keeps it up to date while it is open. It goes one way, so what is
 changed there is put back when Quire next changes it. Which views are shown is remembered on this Mac.
 
+## Queries
+
+Type `/query` in a page for a table of all notes, to be narrowed down with filters. It is a code block
+with the language `base`. Click Query above the table to see its text. Two other languages are read as
+well, for those who know them from Obsidian's plugins:
+
+- `dataview`: `TABLE` and `LIST`, with `FROM`, `WHERE`, `SORT`, `GROUP BY` and `LIMIT`. There is no
+  `TASK`, `CALENDAR` or `FLATTEN`, and fields within the text (`key:: value`) are not found.
+- `sqlseal`: `SELECT … FROM files`, with `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`, over the
+  properties of all notes. There are no joins, and no sums. A block with the language `sql` stays code.
+
 ## Obsidian
 
 The folder is also an Obsidian vault, and a vault can be opened in Quire. Both can be open at once.
@@ -93,6 +104,9 @@ The folder is also an Obsidian vault, and a vault can be opened in Quire. Both c
 - Databases are [Bases](https://help.obsidian.md/bases): columns, filters, sorting, groups, totals,
   formulas and rollups work in both, and changes made in either show in the other. Boards need an
   Obsidian that has the Kanban view; checked against 1.16.2.
+- A base that gathers notes, by tag, folder, link or any other filter, finds the same ones in Quire.
+  Its rows stay where they are; what is changed in a column is written to the note. Bases within a
+  page work too, as ` ```base ` or `![[Name.base#View]]`.
 - What Obsidian has no place for is kept under `quire:` in the `.base` file: colours of options,
   the calendar and timeline (tables in Obsidian), the order of rows set by hand, the default view
   (Obsidian opens the first).
@@ -103,9 +117,8 @@ Where the two differ:
   base, and so are filters on it. An empty number counts as 0 in Quire and as nothing in Obsidian.
 - Sorting by status goes by the order of the options in Quire and by the alphabet in Obsidian.
 - The last day of a date range is a property of its own, `Due (end)`.
-- Quire shows a base that lists the notes of one folder. Others, such as those that gather notes by
-  tag, are left alone. Filters Quire has no words for are shown as they are, and can be removed.
-- Plugins of Obsidian do not run in Quire; what they need stays in the text.
+- Filters Quire has no words for are shown as they are, and can be removed.
+- Plugins of Obsidian do not run in Quire; what they need stays in the text. Queries are the exception.
 
 The app used to be called Sheaf. A `.sheaf/` folder is renamed when it is first opened, and `sheaf:`
 in a `.base` file is read, and becomes `quire:` when the database is next changed.

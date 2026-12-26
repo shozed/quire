@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point,
-    Render, ScrollHandle, SharedString, Task, UTF16Selection, Window, canvas, div, img, point,
+    Render, ScrollHandle, SharedString, Size, Task, UTF16Selection, Window, canvas, div, img, point,
     prelude::*, px, relative, size,
 };
 use native_gpui::tokens::SystemColor;
@@ -26,6 +26,7 @@ use quire_core::block::{Table, ordinal, parent, subtree, visible};
 use quire_core::date::Stamp;
 use quire_core::edit::{Document, Pos, Unit};
 use quire_core::marks::Mark;
+use quire_core::query::Dialect;
 use quire_core::store::Typeface;
 use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, markdown};
 
@@ -69,6 +70,10 @@ struct Finding {
 struct Embed {
     database: String,
     records: Entity<Records>,
+    /// The language and the text of the query that this is, as they were last read.
+    query: Option<(String, String)>,
+    /// What is wrong with that.
+    fault: Option<String>,
     _events: gpui::Subscription,
 }
 
@@ -112,6 +117,7 @@ enum Pick {
     File,
     Subpage,
     Database,
+    Query,
     Page { id: String, title: String },
     Date(Stamp),
     Color(Option<Color>, bool),
@@ -175,7 +181,7 @@ pub struct Editor {
     link: Option<LinkBar>,
     finding: Option<Finding>,
     /// How wide pictures are by themselves, by where they are.
-    widths: RefCell<HashMap<PathBuf, Option<Pixels>>>,
+    sizes: RefCell<HashMap<PathBuf, Option<Size<Pixels>>>>,
     /// The databases shown on the page, by their blocks.
     embeds: HashMap<BlockId, Embed>,
     drop: Option<(BlockId, Side)>,
@@ -271,6 +277,7 @@ fn choices() -> Vec<Choice> {
         other("paperclip", "File", Pick::File),
         other("doc.badge.plus", "Page", Pick::Subpage),
         other("tablecells.badge.ellipsis", "Database", Pick::Database),
+        other("text.magnifyingglass", "Query of Notes", Pick::Query),
     ]
 }
 
@@ -307,6 +314,7 @@ impl Editor {
             }),
             cx.observe(&library, |_, _, cx| cx.notify()),
             cx.observe(&equations, |_, _, cx| cx.notify()),
+            cx.on_release(Self::drop_queries),
             // Back from Terminal, what was missing may be there.
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
@@ -332,7 +340,7 @@ impl Editor {
             cell: None,
             link: None,
             finding: None,
-            widths: RefCell::default(),
+            sizes: RefCell::default(),
             embeds: HashMap::new(),
             drop: None,
             reveal: false,
@@ -1089,6 +1097,11 @@ impl Editor {
                     }
                 }
             }
+            Pick::Query => {
+                let kind = BlockKind::Code { language: "base".into() };
+                // With the caret after it, what it finds is there to be seen.
+                self.document.insert_blocks(vec![Block::new(kind, ALL_NOTES), Block::default()]);
+            }
             Pick::Page { id, title } => self.mention(&title, format!("page:{id}")),
             Pick::Date(day) => {
                 let label = day.date.format("%-d %B %Y").to_string();
@@ -1185,26 +1198,42 @@ impl Editor {
     fn embed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut wanted = Vec::new();
         for block in self.document.blocks() {
-            if let BlockKind::Database { id, view } = &block.kind {
-                wanted.push((block.id, id.clone(), view.clone()));
+            match &block.kind {
+                BlockKind::Database { id, view } => {
+                    wanted.push((block.id, id.clone(), view.clone(), None));
+                }
+                BlockKind::Code { language } if is_query(language) => {
+                    let id = format!("inline:{}", block.id.0);
+                    let query = (language.clone(), block.text.as_str().to_owned());
+                    wanted.push((block.id, id, None, Some(query)));
+                }
+                _ => {}
             }
         }
-        self.embeds
-            .retain(|block, _| wanted.iter().any(|(wanted, _, _)| wanted == block));
-        for (block, database, view) in wanted {
-            if self
-                .embeds
-                .get(&block)
-                .is_some_and(|embed| embed.database == database)
-            {
+        let gone = self.embeds.extract_if(|block, embed| {
+            !wanted.iter().any(|(wanted, id, ..)| wanted == block && *id == embed.database)
+        });
+        let gone: Vec<Embed> = gone.map(|(_, embed)| embed).collect();
+        for embed in gone.iter().filter(|embed| embed.query.is_some()) {
+            self.library.update(cx, |library, _| library.workspace.drop_inline(&embed.database));
+        }
+        for (block, database, view, query) in wanted {
+            let fault = query.and_then(|query| self.read_query(block, &database, query, cx));
+            if self.embeds.contains_key(&block) {
                 continue;
             }
-            let library = self.library.clone();
-            let records = cx.new(|cx| Records::new(library, &database, view, window, cx));
+            let (library, page) = (self.library.clone(), self.page.clone());
+            let records = cx.new(|cx| Records::new(library, &database, &page, view, window, cx));
             let events = cx.subscribe(&records, move |editor, _, event, cx| match event {
                 RecordsEvent::Open(id) => editor.follow(&format!("page:{id}"), cx),
                 RecordsEvent::Viewed(new) => {
-                    editor.document.change_block(block, |block| {
+                    let block = editor.document.blocks().iter().find(|one| one.id == block);
+                    // A query has no place for this.
+                    let Some(BlockKind::Database { .. }) = block.map(|block| &block.kind) else {
+                        return;
+                    };
+                    let id = block.map(|block| block.id);
+                    editor.document.change_block(id.unwrap_or(BlockId(0)), |block| {
                         if let BlockKind::Database { view, .. } = &mut block.kind {
                             *view = Some(new.clone());
                         }
@@ -1212,13 +1241,134 @@ impl Editor {
                     editor.schedule_save(cx);
                 }
             });
-            let embed = Embed {
-                database,
-                records,
-                _events: events,
-            };
+            let (query, fault) = fault.unzip();
+            let fault = fault.flatten();
+            let embed = Embed { database, records, query, fault, _events: events };
             self.embeds.insert(block, embed);
         }
+    }
+
+    /// Has a query and its text say the same, whichever of them has changed. For one that is new
+    /// here, this gives what was read and what is wrong with it.
+    fn read_query(
+        &mut self,
+        block: BlockId,
+        id: &str,
+        query: (String, String),
+        cx: &mut Context<Self>,
+    ) -> Option<((String, String), Option<String>)> {
+        let known = self.embeds.get(&block).and_then(|embed| embed.query.clone());
+        if known.as_ref() == Some(&query) {
+            let now = self.library.read(cx).workspace.inline_source(id);
+            if let Some(now) = now.filter(|now| *now != query.1).map(str::to_owned) {
+                // Something was changed in the table, such as how it is sorted.
+                self.document.change_block(block, |block| block.text = now.clone().into());
+                if let Some(embed) = self.embeds.get_mut(&block) {
+                    embed.query = Some((query.0, now));
+                }
+                self.schedule_save(cx);
+            }
+            return None;
+        }
+        let page = self.page.clone();
+        let read = self.library.update(cx, |library, _| {
+            library.workspace.set_inline(id, &page, &query.0, &query.1)
+        });
+        let fault = read.err();
+        match self.embeds.get_mut(&block) {
+            Some(embed) => {
+                (embed.query, embed.fault) = (Some(query), fault);
+                None
+            }
+            None => Some((query, fault)),
+        }
+    }
+
+    /// Lets go of the queries on the page, which are only there while it is open.
+    fn drop_queries(&mut self, cx: &mut App) {
+        let queries = self.embeds.drain().filter(|(_, embed)| embed.query.is_some());
+        let queries: Vec<String> = queries.map(|(_, embed)| embed.database).collect();
+        self.library.update(cx, |library, _| {
+            queries.iter().for_each(|id| library.workspace.drop_inline(id));
+        });
+    }
+
+    /// A query shows what it finds, and above that its text while the caret is in it.
+    fn draw_query(
+        &self,
+        index: usize,
+        language: &str,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let block = &self.document.blocks()[index];
+        let id = block.id;
+        let selection = self.document.selection;
+        let covered = focused
+            && self.cell.is_none()
+            && (selection.start().block..=selection.end().block).contains(&index);
+        let writing = covered && selection.start().block == selection.end().block;
+        let Some(embed) = self.embeds.get(&id) else {
+            return self.draw_code(index, language, focused, cx);
+        };
+        let fault = embed.fault.clone().map(|fault| {
+            div()
+                .flex()
+                .gap_2()
+                .px_1()
+                .text_size(px(12.))
+                .text_color(theme::secondary())
+                .child(theme::symbol("exclamationmark.triangle", px(13.), SystemColor::SystemOrange))
+                .child(div().flex_1().min_w_0().child(fault))
+        });
+        if writing || fault.is_some() {
+            let found = fault.is_none().then(|| embed.records.clone());
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.draw_code(index, language, focused, cx))
+                .children(fault)
+                .children(found)
+                .into_any_element();
+        }
+        // The caret goes to the block as a whole.
+        self.laid.borrow_mut().remove(&id);
+        let name = match Dialect::of(language) {
+            Some(Dialect::Dataview) => "Dataview Query",
+            Some(Dialect::Sql) => "SQL Query",
+            _ => "Query",
+        };
+        let line = div()
+            .id(("query", id.0))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px_1()
+            .py(px(2.))
+            .rounded_md()
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .text_size(px(12.))
+            .text_color(theme::secondary())
+            .child(theme::symbol("text.magnifyingglass", px(12.), SystemColor::SecondaryLabel))
+            .child(name)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                if let Some(index) = editor.document.index_of(id) {
+                    window.focus(&editor.focus, cx);
+                    let end = editor.document.blocks()[index].text.as_str().len();
+                    editor.document.place(Pos::new(index, end), false);
+                    editor.touched(cx);
+                }
+            }));
+        div()
+            .py_1()
+            .rounded_md()
+            .when(covered, |frame| frame.bg(theme::selection()))
+            .child(div().flex().pb_1().child(line))
+            .child(embed.records.clone())
+            .into_any_element()
     }
 
     // ------------------------------------------------------------ finding
@@ -1464,15 +1614,17 @@ impl Editor {
 
     /// How wide a picture is by itself, in points, so that one from a sharp screen is not twice as
     /// large as what it shows.
-    fn width_of(&self, path: &Path) -> Option<Pixels> {
-        if let Some(width) = self.widths.borrow().get(path) {
-            return *width;
+    fn size_of(&self, path: &Path) -> Option<Size<Pixels>> {
+        if let Some(size) = self.sizes.borrow().get(path) {
+            return *size;
         }
         let file = NSString::from_str(&path.to_string_lossy());
         let picture = NSImage::initWithContentsOfFile(NSImage::alloc(), &file);
-        let width = picture.map(|picture| px(picture.size().width as f32)).filter(|width| *width > px(0.));
-        self.widths.borrow_mut().insert(path.to_owned(), width);
-        width
+        let own = picture.map(|picture| picture.size());
+        let own = own.filter(|own| own.width > 0. && own.height > 0.);
+        let own = own.map(|own| size(px(own.width as f32), px(own.height as f32)));
+        self.sizes.borrow_mut().insert(path.to_owned(), own);
+        own
     }
 
     fn drag_over(&mut self, block: BlockId, place: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1646,6 +1798,74 @@ impl Editor {
             Some(Math { range, drawn })
         });
         math.collect()
+    }
+
+    fn draw_code(
+        &self,
+        index: usize,
+        language: &str,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown = if language.is_empty() {
+            "Plain Text"
+        } else {
+            language
+        };
+        let source = self.document.blocks()[index].text.as_str().to_owned();
+        let id = self.document.blocks()[index].id;
+        div()
+            .rounded_lg()
+            .bg(theme::inset())
+            .p_4()
+            .pt_2()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .pb_1()
+                    .text_size(px(11.))
+                    .text_color(theme::secondary())
+                    .child(
+                        plain_menu_on(
+                            ("language", id.0),
+                            div()
+                                .cursor(CursorStyle::PointingHand)
+                                .child(shown.to_owned()),
+                            |_| LANGUAGES.into_iter().map(MenuEntry::item).collect(),
+                        )
+                        .opens_on_click()
+                        .on_select(cx.listener(move |editor, index: &usize, _, cx| {
+                            let language = match *index {
+                                0 => String::new(),
+                                index => match LANGUAGES[index] {
+                                        "SQL Query" => "sqlseal".into(),
+                                        name => name.to_lowercase(),
+                                    },
+                            };
+                            editor.document.change_block(id, |block| {
+                                block.kind = BlockKind::Code { language };
+                            });
+                            editor.touched(cx);
+                        })),
+                    )
+                    .child(
+                        div()
+                            .id(("copy", id.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.text_color(theme::label()))
+                            .child("Copy")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_, _, cx| {
+                                let item = ClipboardItem::new_string(source.clone());
+                                cx.write_to_clipboard(item);
+                            }),
+                    ),
+            )
+            .child(self.text(index, focused, cx))
+            .into_any_element()
     }
 
     fn draw_equation(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -2001,63 +2221,10 @@ impl Editor {
                     .child(div().flex_1().min_w_0().child(self.text(index, focused, cx)))
                     .into_any_element()
             }
-            BlockKind::Code { language } => {
-                let shown = if language.is_empty() {
-                    "Plain Text"
-                } else {
-                    language
-                };
-                let source = block.text.as_str().to_owned();
-                div()
-                    .rounded_lg()
-                    .bg(theme::inset())
-                    .p_4()
-                    .pt_2()
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .pb_1()
-                            .text_size(px(11.))
-                            .text_color(theme::secondary())
-                            .child(
-                                plain_menu_on(
-                                    ("language", id.0),
-                                    div()
-                                        .cursor(CursorStyle::PointingHand)
-                                        .child(shown.to_owned()),
-                                    |_| LANGUAGES.into_iter().map(MenuEntry::item).collect(),
-                                )
-                                .opens_on_click()
-                                .on_select(cx.listener(move |editor, index: &usize, _, cx| {
-                                    let language = match *index {
-                                        0 => String::new(),
-                                        index => LANGUAGES[index].to_lowercase(),
-                                    };
-                                    editor.document.change_block(id, |block| {
-                                        block.kind = BlockKind::Code { language };
-                                    });
-                                    editor.touched(cx);
-                                })),
-                            )
-                            .child(
-                                div()
-                                    .id(("copy", id.0))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(|style| style.text_color(theme::label()))
-                                    .child("Copy")
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        let item = ClipboardItem::new_string(source.clone());
-                                        cx.write_to_clipboard(item);
-                                    }),
-                            ),
-                    )
-                    .child(self.text(index, focused, cx))
-                    .into_any_element()
+            BlockKind::Code { language } if is_query(language) => {
+                self.draw_query(index, &language.clone(), focused, cx)
             }
+            BlockKind::Code { language } => self.draw_code(index, &language.clone(), focused, cx),
             BlockKind::Equation => self.draw_equation(index, focused, cx),
             BlockKind::Image { source, width } => {
                 let source = source.clone();
@@ -2066,9 +2233,15 @@ impl Editor {
                     (img(SharedString::from(source)), None)
                 } else {
                     let path = self.library.read(cx).workspace.root().join(&source);
-                    let own = self.width_of(&path).filter(|_| width.is_none());
+                    let own = self.size_of(&path);
                     (img(path), own)
                 };
+                // As large as it is, but not so tall that hardly anything else is to be seen, unless
+                // it was asked to be. The frame is only ever as wide as the picture.
+                let most = own.filter(|_| width.is_none()).map(|own| {
+                    own.width * f32::min(TALLEST / own.height, 1.) + px(4.)
+                });
+                let shape = own.map(|own| own.width / own.height);
                 div()
                     .flex()
                     .flex_col()
@@ -2077,16 +2250,19 @@ impl Editor {
                     .child(
                         div()
                             .w(relative(width.unwrap_or(1.).clamp(0.1, 1.)))
-                            // A small one is not blown up unless it was asked to be.
-                            .when_some(own, |frame, own| frame.max_w(own + px(4.)))
+                            .when_some(most, |frame, most| frame.max_w(most))
                             .rounded_lg()
                             .overflow_hidden()
                             .border_2()
                             .border_color(ring(chosen))
-                            .child(
+                            // In one of its own, as its height goes by the width that is left.
+                            .child(div().w_full().when_some(shape, |inner, shape| inner.aspect_ratio(shape)).child(
                                 picture
                                     .w_full()
-                                    .max_h(px(620.))
+                                    .map(|picture| match shape {
+                                        Some(_) => picture.h_full(),
+                                        None => picture.max_h(TALLEST),
+                                    })
                                     .object_fit(ObjectFit::Contain)
                                     .with_fallback(|| {
                                         div()
@@ -2097,7 +2273,7 @@ impl Editor {
                                             .child("This picture cannot be shown")
                                             .into_any_element()
                                     }),
-                            ),
+                            )),
                     )
                     .when(chosen || !block.text.is_empty(), |figure| {
                         figure.child(self.text(index, focused, cx))
@@ -2429,6 +2605,7 @@ impl Editor {
             BlockKind::Divider | BlockKind::File { .. } | BlockKind::Page { .. } => return None,
             // The title over the records.
             BlockKind::Database { .. } if self.embeds.contains_key(&block.id) => (7., px(24.)),
+            BlockKind::Code { language } if is_query(language) => (8., px(18.)),
             BlockKind::Database { .. } => return None,
             BlockKind::Equation => {
                 let selection = self.document.selection;
@@ -2960,11 +3137,30 @@ const CALLOUTS: [&str; 12] = [
     "💡", "ℹ️", "✅", "⚠️", "❗️", "❓", "📌", "🔥", "🎯", "⭐️", "📝", "🚧",
 ];
 
-const LANGUAGES: [&str; 22] = [
+/// How tall a picture is at most, if no width was chosen for it.
+const TALLEST: Pixels = px(400.);
+
+/// A base of every note there is, to be narrowed down.
+const ALL_NOTES: &str = "\
+filters:
+  and:
+    - file.ext == \"md\"
+views:
+  - type: table
+    name: Table
+    order:
+      - file.name";
+
+const LANGUAGES: [&str; 25] = [
     "Plain Text", "Bash", "C", "C++", "CSS", "Diff", "Go", "HTML", "Java", "JavaScript", "JSON",
     "Kotlin", "Markdown", "PHP", "Python", "Ruby", "Rust", "SQL", "Swift", "TOML", "TypeScript",
-    "YAML",
+    "YAML", "Base", "Dataview", "SQL Query",
 ];
+
+/// Whether a code block says what notes to find, and shows them.
+fn is_query(language: &str) -> bool {
+    Dialect::of(language).is_some()
+}
 
 fn change_table(table: &mut Table, picked: usize, row: usize, column: usize) {
     let columns = table.columns();
@@ -3106,7 +3302,7 @@ fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
         ..
     }) = block
     {
-        let own = MenuEntry::item("Original Size").checked(width.is_none());
+        let own = MenuEntry::item("Automatic").checked(width.is_none());
         let sizes = Menu::new().entry(own, BlockAct::Width(None)).separator();
         let sizes = sizes.each([25, 50, 75, 100], |menu, percent| {
             let share = percent as f32 / 100.;

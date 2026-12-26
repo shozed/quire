@@ -6,6 +6,7 @@ pub mod csv;
 pub mod database;
 pub mod date;
 pub mod edit;
+pub mod facts;
 pub mod formula;
 pub mod front;
 pub mod history;
@@ -14,6 +15,7 @@ pub mod icon;
 pub mod links;
 pub mod markdown;
 pub mod marks;
+pub mod query;
 pub mod store;
 pub mod text;
 

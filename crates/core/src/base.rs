@@ -11,9 +11,10 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::database::{
     Calculation, Choice, Database, Filter, Layout, NumberFormat, Property, PropertyKind, Sort, Test,
-    Value, View, natural,
+    Value, View, join_operands, natural, operands,
 };
 use crate::date::{DateRange, Stamp};
+use crate::facts::FileField;
 use crate::formula::{self, Expr, Place, Scope, field, quote};
 use crate::front::Front;
 use crate::store::{in_file_name, property_key};
@@ -25,7 +26,7 @@ const TITLE: &str = "file.name";
 
 /// What there is to know around a database to read or write its file.
 pub(crate) struct Scene<'a> {
-    /// The folder its rows are in, as Obsidian names it.
+    /// The folder its rows are in, as Obsidian names it. One that gathers its rows has none.
     pub folder: &'a str,
     /// What a link to a row says, by the row's id, and back.
     pub name: &'a dyn Fn(&str) -> Option<String>,
@@ -36,6 +37,18 @@ pub(crate) struct Scene<'a> {
     pub rows: &'a [&'a Front],
     /// The kinds of properties set in Obsidian, by their names in lower case.
     pub types: &'a BTreeMap<String, String>,
+}
+
+/// What the id of a property made from a key of Obsidian's starts with.
+const FROM_NOTE: &str = "note:";
+
+/// The key a property has in the files of rows.
+pub(crate) fn key_of(property: &Property) -> String {
+    // One that gathers notes may well show what elsewhere is the app's own, such as `title`.
+    match property.id.strip_prefix(FROM_NOTE) {
+        Some(key) if key == property.name => key.to_owned(),
+        _ => property_key(&property.name),
+    }
 }
 
 /// The key that the last day of a date goes by.
@@ -95,7 +108,8 @@ impl Names {
                 PropertyKind::Formula { .. } | PropertyKind::Rollup { .. } => {
                     format!("formula.{}", property.name)
                 }
-                _ => format!("note.{}", property_key(&property.name)),
+                PropertyKind::File { field } => format!("file.{}", field.key()),
+                _ => format!("note.{}", key_of(property)),
             };
             full.insert(property.id.clone(), name);
         }
@@ -286,16 +300,21 @@ impl Rules<'_, '_> {
     fn rule(&self, property: &Property, test: Test, operand: &str, careful: bool) -> Option<String> {
         let name = self.names.text(&property.id)?;
         let kind = &property.kind;
-        let dates = matches!(kind, PropertyKind::Created | PropertyKind::Edited);
+        let dates = kind.is_date() && *kind != PropertyKind::Date;
+        let listed = matches!(kind, PropertyKind::File { field } if field.is_links() || *field == FileField::Tags);
         match test {
             Test::Empty | Test::NotEmpty => {
                 let not = if test == Test::NotEmpty { "!" } else { "" };
                 // `true` and lengths of time have no `isEmpty`.
-                let name = if kind.is_computed() && !dates { as_words(&name) } else { name };
+                let name = if kind.is_computed() && !dates && !listed { as_words(&name) } else { name };
                 return Some(format!("{not}{name}.isEmpty()"));
             }
             _ if operand.is_empty() => return None,
             _ => {}
+        }
+        let several: Vec<&str> = operands(operand).collect();
+        if several.len() > 1 {
+            return self.several(property, test, &several, careful);
         }
         // There it is text, such as `50%`.
         if matches!(kind, PropertyKind::Rollup { calculation: Calculation::PercentFilled, .. }) {
@@ -314,7 +333,7 @@ impl Rules<'_, '_> {
                 let on = (operand == "true") == (test == Test::Is);
                 return Some(format!("{name} {} true", if on { "==" } else { "!=" }));
             }
-            PropertyKind::Date | PropertyKind::Created | PropertyKind::Edited => {
+            kind if kind.is_date() => {
                 let day = write_day(operand)?;
                 let end = careful.then(|| self.is_ranged(&property.id)).flatten();
                 return Some(match (test, end) {
@@ -337,6 +356,7 @@ impl Rules<'_, '_> {
             {
                 operand.trim().to_owned()
             }
+            PropertyKind::File { field: FileField::Size } => operand.trim().parse::<f64>().ok()?.to_string(),
             PropertyKind::Number { .. } => return None,
             PropertyKind::Formula { .. } if matches!(operand, "true" | "false") => operand.into(),
             _ => quote(operand),
@@ -353,7 +373,9 @@ impl Rules<'_, '_> {
         // A formula may well give something other than text, and so may text that looks like it.
         let text = match kind {
             PropertyKind::Formula { .. } => as_words(&name),
-            PropertyKind::MultiSelect { .. } | PropertyKind::Relation { .. } => name.clone(),
+            PropertyKind::MultiSelect { .. } | PropertyKind::Relation { .. } | PropertyKind::File { .. } => {
+                name.clone()
+            }
             _ if careful && texts && self.is_mixed(&property.id) => as_words(&name),
             _ => name.clone(),
         };
@@ -371,6 +393,61 @@ impl Rules<'_, '_> {
             Test::EndsWith => format!("{text}.endsWith({value})"),
             _ => format!("{name} {mark} {value}"),
         })
+    }
+
+    /// A rule with several values, as one condition.
+    fn several(&self, property: &Property, test: Test, all: &[&str], careful: bool) -> Option<String> {
+        let texts = matches!(property.kind, PropertyKind::MultiSelect { .. } | PropertyKind::File { .. });
+        if texts && matches!(test, Test::Contains | Test::DoesNotContain) {
+            let list: Vec<String> = all.iter().map(|one| quote(one)).collect();
+            let not = if test == Test::DoesNotContain { " != true" } else { "" };
+            return Some(format!("{}.containsAny({}){not}", self.names.text(&property.id)?, list.join(", ")));
+        }
+        let rules: Option<Vec<String>> =
+            all.iter().map(|one| self.rule(property, test, one, careful)).collect();
+        Some(rules?.join(if test.is_denial() { " && " } else { " || " }))
+    }
+
+    /// The other way round: the rule that several about the same property come to.
+    fn read_several(&self, mark: &str, expr: &Expr, source: &str) -> Option<Filter> {
+        let (mut left, mut found) = (expr, Vec::new());
+        loop {
+            match left {
+                Expr::Binary(other, more, last) if *other == mark => {
+                    found.push(&**last);
+                    left = more;
+                }
+                last => {
+                    found.push(last);
+                    break;
+                }
+            }
+        }
+        found.reverse();
+        let mut same: Option<(String, Test)> = None;
+        let mut list = Vec::new();
+        for one in found {
+            // A date with an end is a rule of its own, and not one of several.
+            if matches!(one, Expr::Binary("||" | "&&", ..)) {
+                return None;
+            }
+            let Filter::Rule { property, test, operand } = self.read_rule(one, source)? else {
+                return None;
+            };
+            let fits = test.takes_several() && test.is_denial() == (mark == "&&") && !operand.is_empty();
+            let new = (property, test);
+            if !fits || same.as_ref().is_some_and(|same| *same != new) {
+                return None;
+            }
+            same = Some(new);
+            list.push(operand);
+        }
+        let (property, test) = same?;
+        // Two dates, or ticked and not, can be said but not chosen here.
+        let kind = &self.database.property(&property)?.kind;
+        let chosen = kind.options().is_some()
+            || matches!(kind, PropertyKind::Relation { .. } | PropertyKind::Text | PropertyKind::Title | PropertyKind::File { .. });
+        chosen.then(|| Filter::Rule { property, test, operand: join_operands(&list) })
     }
 
     /// Whether Obsidian takes any value of a property for something other than text.
@@ -471,7 +548,8 @@ impl Rules<'_, '_> {
                 }
                 subject => {
                     let property = self.property(subject)?;
-                    let checkbox = property.kind == PropertyKind::Checkbox;
+                    // Not even that is said of notes without the property, which a base may gather.
+                    let checkbox = property.kind == PropertyKind::Checkbox && !self.database.gathers;
                     checkbox.then(|| rule(property, Test::Is, "false".into())).flatten()
                 }
             },
@@ -502,6 +580,16 @@ impl Rules<'_, '_> {
                     "isEmpty" if arguments.is_empty() => {
                         return rule(property, Test::Empty, String::new());
                     }
+                    "containsAny" if arguments.len() > 1 => {
+                        let lists = matches!(
+                            property.kind,
+                            PropertyKind::MultiSelect { .. } | PropertyKind::File { field: FileField::Tags }
+                        );
+                        let all: Option<Vec<String>> =
+                            arguments.iter().map(|one| self.operand(property, one)).collect();
+                        let all = all.filter(|_| lists && !small)?;
+                        return rule(property, Test::Contains, join_operands(&all));
+                    }
                     "contains" => Test::Contains,
                     "startsWith" => Test::StartsWith,
                     "endsWith" => Test::EndsWith,
@@ -530,7 +618,11 @@ impl Rules<'_, '_> {
                     _ => None,
                 }
             }
+            Expr::Binary("&&", ..) => self.read_several("&&", expr, source),
             Expr::Binary("||", simple, _) => {
+                if let Some(several) = self.read_several("||", expr, source) {
+                    return Some(several);
+                }
                 let found = self.read_rule(simple, source)?;
                 let Filter::Rule {
                     property,
@@ -561,6 +653,7 @@ impl Rules<'_, '_> {
                 let property = self.property(subject)?;
                 let operand = self.operand(property, value)?;
                 match (&property.kind, test, operand.as_str()) {
+                    (PropertyKind::Checkbox, _, "false") if self.database.gathers => None,
                     (PropertyKind::Checkbox, Test::IsNot, "true") => {
                         rule(property, Test::Is, "false".into())
                     }
@@ -578,7 +671,7 @@ impl Rules<'_, '_> {
             _ => None,
         };
         Some(match (&property.kind, expr) {
-            (PropertyKind::Date | PropertyKind::Created | PropertyKind::Edited, expr) => match expr {
+            (kind, expr) if kind.is_date() => match expr {
                 Expr::Value(Value::Text(day)) => Stamp::parse(day)?.to_string(),
                 Expr::Call(name, arguments) if name == "date" => {
                     Stamp::parse(&text(arguments.first()?)?)?.to_string()
@@ -600,6 +693,9 @@ impl Rules<'_, '_> {
                 _ => return None,
             },
             (PropertyKind::Formula { .. }, Expr::Value(Value::Checked(on))) => on.to_string(),
+            (PropertyKind::File { field: FileField::Tags }, expr) => {
+                text(expr)?.trim_start_matches('#').to_owned()
+            }
             (PropertyKind::Number { .. }, _) => return None,
             (_, expr) => text(expr).filter(|text| !text.is_empty())?,
         })
@@ -619,6 +715,10 @@ fn as_text(json: &Json) -> String {
             Some((key, list)) if key == "and" => join(list, " && "),
             Some((key, list)) if key == "or" => join(list, " || "),
             Some((_, list)) if list.as_array().is_none_or(Vec::is_empty) => "true".into(),
+            // The opposite of nothing would be nothing again, and this makes it false first.
+            Some((_, list)) if list.as_array().is_some_and(|list| list.len() == 1) => {
+                format!("!({} || false)", join(list, ""))
+            }
             Some((_, list)) => format!("!({})", join(list, " || ")),
             None => "true".into(),
         },
@@ -696,6 +796,175 @@ pub(crate) fn folder_of(whole: &Map<String, Json>) -> Option<String> {
     whereabouts(whole.get("filters")).folder
 }
 
+/// Whether what is in folders of that one counts as well.
+pub(crate) fn goes_deep(whole: &Map<String, Json>) -> bool {
+    whereabouts(whole.get("filters")).form.iter().any(|form| form == "file.inFolder")
+}
+
+/// Whether a file is only a database of ours, and says nothing yet that Obsidian would know.
+pub(crate) fn is_bare(whole: &Map<String, Json>) -> bool {
+    whole.keys().all(|key| key == OWN)
+}
+
+/// The filter of a base just as its file has it, for when nothing is known yet of its properties.
+pub(crate) fn as_written(whole: &Map<String, Json>) -> Filter {
+    fn read(json: &Json) -> Filter {
+        match json {
+            Json::String(source) if !source.trim().is_empty() => Filter::Expression(source.clone()),
+            Json::Object(map) => {
+                let list = |key: &str| -> Option<Vec<Filter>> {
+                    let list = map.get(key)?;
+                    Some(match list.as_array() {
+                        Some(list) => list.iter().map(read).collect(),
+                        None => vec![read(list)],
+                    })
+                };
+                if let Some(all) = list("and") {
+                    return Filter::All(all);
+                }
+                if let Some(any) = list("or") {
+                    return Filter::Any(any);
+                }
+                // None of them, which has no filter of its own here.
+                Filter::Expression(as_text(json))
+            }
+            _ => Filter::default(),
+        }
+    }
+    whole.get("filters").map(read).unwrap_or_default()
+}
+
+/// Whether what a base shows depends on where it is shown.
+pub(crate) fn asks_for_this(filter: &Filter) -> bool {
+    match filter {
+        Filter::All(list) | Filter::Any(list) => list.iter().any(asks_for_this),
+        Filter::Rule { .. } => false,
+        Filter::Expression(source) => source.contains("this"),
+    }
+}
+
+/// The folder that new notes of a base go to, if it says so.
+pub(crate) fn new_folder(whole: &Map<String, Json>) -> Option<&str> {
+    whole.get("newItemFolder").and_then(Json::as_str).map(|folder| folder.trim_matches('/'))
+}
+
+/// What a note needs for a filter to let it through, as far as that is plain to see: a folder to
+/// be in, and tags.
+pub(crate) fn needs(filter: &Filter) -> (Option<String>, Vec<String>) {
+    let (mut folder, mut tags) = (None, Vec::new());
+    let list = match filter {
+        Filter::All(list) => list.as_slice(),
+        // One of them is enough.
+        Filter::Any(list) => {
+            let mut all = list.iter().map(needs);
+            return all.find(|(folder, tags)| folder.is_some() || !tags.is_empty()).unwrap_or_default();
+        }
+        Filter::Expression(_) => std::slice::from_ref(filter),
+        _ => return (folder, tags),
+    };
+    let word = |expr: &Expr| match expr {
+        Expr::Value(Value::Text(text)) => Some(text.clone()),
+        _ => None,
+    };
+    for one in list {
+        let Filter::Expression(source) = one else {
+            let (inner, more) = match one {
+                Filter::All(_) | Filter::Any(_) => needs(one),
+                _ => continue,
+            };
+            folder = folder.or(inner);
+            tags.extend(more);
+            continue;
+        };
+        match formula::parse(source).map(|parsed| parsed.expr) {
+            Ok(Expr::Method(file, name, arguments)) if *file == Expr::Property("file".into()) => {
+                match (name.as_str(), arguments.first().and_then(word)) {
+                    ("hasTag", Some(tag)) => tags.push(tag.trim_start_matches('#').to_owned()),
+                    ("inFolder", Some(inside)) => folder = folder.or(Some(inside.trim_matches('/').to_owned())),
+                    _ => {}
+                }
+            }
+            Ok(Expr::Method(list, name, arguments))
+                if *list == Expr::Field(Scope::File, "tags".into()) && name == "contains" =>
+            {
+                tags.extend(arguments.first().and_then(word).map(|tag| tag.trim_start_matches('#').to_owned()));
+            }
+            Ok(Expr::Binary("==", file, value)) if *file == Expr::Field(Scope::File, "folder".into()) => {
+                folder = folder.or(word(&value).map(|inside| inside.trim_matches('/').to_owned()));
+            }
+            _ => {}
+        }
+    }
+    (folder, tags)
+}
+
+/// What a condition from Obsidian comes to in words, if it is one of the plain ones.
+pub fn in_words(source: &str) -> Option<String> {
+    expr_in_words(formula::parse(source).ok()?.expr, false)
+}
+
+/// Words that go on within a sentence.
+pub fn small_first(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map(|first| first.to_lowercase().chain(letters).collect()).unwrap_or_default()
+}
+
+fn expr_in_words(expr: Expr, not: bool) -> Option<String> {
+    let word = |expr: &Expr| match expr {
+        Expr::Value(Value::Text(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let either = |yes: &str, no: &str| if not { no.to_owned() } else { yes.to_owned() };
+    match expr {
+        Expr::Unary("!", inner) => expr_in_words(*inner, !not),
+        // How a lone condition under `not` is written, see `as_text`.
+        Expr::Binary("||", one, last) if *last == Expr::Value(Value::Checked(false)) => expr_in_words(*one, not),
+        // None of several is not the first and not the second.
+        Expr::Binary("||", one, other) if not => {
+            Some(format!("{} and {}", expr_in_words(*one, true)?, small_first(&expr_in_words(*other, true)?)))
+        }
+        Expr::Method(file, name, arguments) if *file == Expr::Property("file".into()) => {
+            let words: Option<Vec<String>> = arguments.iter().map(word).collect();
+            match (name.as_str(), words) {
+                ("hasTag", Some(tags)) if !tags.is_empty() => {
+                    let tags: Vec<String> =
+                        tags.iter().map(|tag| format!("#{}", tag.trim_start_matches('#'))).collect();
+                    Some(format!("{} {}", either("Tagged", "Not tagged"), tags.join(" or ")))
+                }
+                ("inFolder", Some(folder)) if folder.len() == 1 => {
+                    Some(format!("{} “{}”", either("In", "Not in"), folder[0].trim_matches('/')))
+                }
+                ("hasLink", Some(to)) if to.len() == 1 => {
+                    Some(format!("{} “{}”", either("Links to", "Does not link to"), to[0]))
+                }
+                ("hasLink", None) if matches!(&arguments[..], [Expr::Member(this, file)]
+                    if file == "file" && **this == Expr::Property("this".into())) =>
+                {
+                    Some(either("Links here", "Does not link here"))
+                }
+                _ => None,
+            }
+        }
+        Expr::Binary(mark @ ("==" | "!="), file, value) => {
+            let is = (mark == "==") != not;
+            let value = word(&value)?;
+            match (*file, is) {
+                (Expr::Field(Scope::File, field), true) if field == "ext" && value == "md" => {
+                    Some("Notes only".into())
+                }
+                (Expr::Field(Scope::File, field), _) if field == "ext" => {
+                    Some(format!("File type is {}{value}", if is { "" } else { "not " }))
+                }
+                (Expr::Field(Scope::File, field), _) if field == "folder" => {
+                    Some(format!("Folder is {}“{value}”", if is { "" } else { "not " }))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------- writing
 
 fn view_type(layout: Layout) -> &'static str {
@@ -724,7 +993,7 @@ const PERCENT: (&str, &str) = (
 );
 
 fn summary(calculation: Calculation, kind: &PropertyKind) -> Option<&'static str> {
-    let date = matches!(kind, PropertyKind::Date | PropertyKind::Created | PropertyKind::Edited);
+    let date = kind.is_date();
     let checkbox = *kind == PropertyKind::Checkbox;
     Some(match calculation {
         Calculation::Show => return None,
@@ -852,7 +1121,7 @@ impl Reader<'_, '_> {
         let mut out = vec![String::new()];
         out.extend(property.kind.options().into_iter().flatten().map(|choice| choice.name.clone()));
         let mut met: Vec<String> = Vec::new();
-        let key = property_key(&property.name);
+        let key = key_of(property);
         for row in self.rules.scene.rows {
             if let Some(json) = row.get(&key)
                 && let Value::Choice(name) = Value::from_json(&property.kind, json)
@@ -920,13 +1189,14 @@ fn write_view(reader: &Reader, view: &View) -> Map<String, Json> {
     let foreign = |id: &&String| id.starts_with("file.") && names.id(id).is_none();
     let known: Vec<&String> = raw.iter().filter(|id| !foreign(id)).collect();
     let bare = |list: &[&str]| -> Vec<String> {
-        list.iter().filter(|id| **id != TITLE).map(|id| id.to_lowercase()).collect()
+        let named = |id: &&&str| matches!(**id, TITLE | "file.basename");
+        list.iter().filter(|id| !named(id)).map(|id| id.to_lowercase()).collect()
     };
     let known: Vec<&str> = known.into_iter().map(String::as_str).collect();
     let same = bare(&known) == bare(&shown)
         // Obsidian can hide the name, which cannot be done here.
         && (!known.contains(&TITLE) || known.first() == shown.first());
-    if !same || raw.is_empty() {
+    if !same || (raw.is_empty() && !database.gathers) {
         let mut order: Vec<&str> = shown.iter().map(|id| short(id)).collect();
         order.extend(raw.iter().filter(foreign).map(|id| short(id)));
         out.insert("order".into(), json!(order));
@@ -995,19 +1265,23 @@ fn write_base(database: &Database, scene: &Scene) -> Map<String, Json> {
     let mut out = database.raw.clone();
     out.shift_remove(OWN);
 
-    let mut old = whereabouts(database.raw.get("filters"));
-    if old.folder.is_none() {
-        old.form = vec!["file.folder == ".into(), "file.ext == \"md\"".into()];
-    }
-    let mut filters = write_whereabouts(&old.form, scene.folder);
-    let rest = json!({ "and": old.rest });
-    match reader.rules.write(&database.filter, Some(&rest)) {
-        Some(Json::Object(mut map)) if map.contains_key("and") => {
-            filters.append(map["and"].as_array_mut().unwrap_or(&mut Vec::new()));
+    if database.gathers {
+        put(&mut out, "filters", reader.rules.write(&database.filter, database.raw.get("filters")));
+    } else {
+        let mut old = whereabouts(database.raw.get("filters"));
+        if old.folder.is_none() {
+            old.form = vec!["file.folder == ".into(), "file.ext == \"md\"".into()];
         }
-        other => filters.extend(other),
+        let mut filters = write_whereabouts(&old.form, scene.folder);
+        let rest = json!({ "and": old.rest });
+        match reader.rules.write(&database.filter, Some(&rest)) {
+            Some(Json::Object(mut map)) if map.contains_key("and") => {
+                filters.append(map["and"].as_array_mut().unwrap_or(&mut Vec::new()));
+            }
+            other => filters.extend(other),
+        }
+        out.insert("filters".into(), json!({ "and": filters }));
     }
-    out.insert("filters".into(), json!({ "and": filters }));
 
     let formulas: Map<String, Json> =
         names.formulas.iter().map(|(name, text)| (name.clone(), json!(text))).collect();
@@ -1020,7 +1294,7 @@ fn write_base(database: &Database, scene: &Scene) -> Map<String, Json> {
     // Those of properties since removed or renamed would only stay about.
     properties.retain(|id, _| {
         let id = full(id);
-        id.starts_with("file.") || names.id(&id).is_some()
+        database.gathers || id.starts_with("file.") || names.id(&id).is_some()
     });
     for property in &database.properties {
         let Some(name) = names.get(&property.id) else {
@@ -1028,14 +1302,18 @@ fn write_base(database: &Database, scene: &Scene) -> Map<String, Json> {
         };
         let key = properties.keys().find(|key| full(key) == name).cloned();
         let key = key.unwrap_or_else(|| short(name).to_owned());
-        let usual = name.split_once('.').is_some_and(|(_, last)| last == property.name);
+        let usual = matches!(property.kind, PropertyKind::File { .. })
+            // One from Obsidian is not to be told what we call it.
+            || (database.gathers && property.kind == PropertyKind::Title && property.name == "Name")
+            || name.split_once('.').is_some_and(|(_, last)| last == property.name);
         let mut about = properties.get(&key).and_then(Json::as_object).cloned().unwrap_or_default();
-        if !usual {
-            about.insert("displayName".into(), json!(property.name));
+        match database.labels.get(&property.id) {
+            Some(label) => put(&mut about, "displayName", Some(json!(label))),
+            None if !usual => put(&mut about, "displayName", Some(json!(property.name))),
+            None if property.kind == PropertyKind::Title => {}
+            None => put(&mut about, "displayName", None),
         }
-        if !about.is_empty() {
-            properties.insert(key, about.into());
-        }
+        put(&mut properties, &key, (!about.is_empty()).then(|| about.into()));
     }
     put(&mut out, "properties", (!properties.is_empty()).then(|| properties.into()));
 
@@ -1053,7 +1331,9 @@ fn write_base(database: &Database, scene: &Scene) -> Map<String, Json> {
 
     let views: Vec<Json> = database.views.iter().map(|view| write_view(&reader, view).into()).collect();
     out.insert("views".into(), views.into());
-    out.insert("newItemFolder".into(), json!(scene.folder));
+    if !database.gathers {
+        out.insert("newItemFolder".into(), json!(scene.folder));
+    }
     out
 }
 
@@ -1106,6 +1386,16 @@ pub(crate) fn write(
     Ok((text, out))
 }
 
+/// The text of a base with nothing in it but what Obsidian knows, and what it holds.
+pub(crate) fn plain(
+    database: &Database,
+    scene: &Scene,
+) -> Result<(String, Map<String, Json>), String> {
+    let out = write_base(database, scene);
+    let text = serde_yaml_ng::to_string(&out).map_err(|error| error.to_string())?;
+    Ok((text.trim_end().to_owned(), out))
+}
+
 /// Notes what the file of a database now holds.
 pub(crate) fn remember(database: &mut Database, mut whole: Map<String, Json>) {
     whole.shift_remove(OWN);
@@ -1143,7 +1433,12 @@ pub(crate) fn stored(whole: &Map<String, Json>) -> Result<Option<Database>, Stri
 }
 
 /// Takes over what was changed in Obsidian. `database` is what the file says is stored.
-pub(crate) fn merge(database: Option<Database>, whole: &Map<String, Json>, scene: &Scene) -> Database {
+pub(crate) fn merge(
+    database: Option<Database>,
+    whole: &Map<String, Json>,
+    gathers: bool,
+    scene: &Scene,
+) -> Database {
     let mut base = whole.clone();
     let own = base.shift_remove(OWN);
     let base = base;
@@ -1157,8 +1452,13 @@ pub(crate) fn merge(database: Option<Database>, whole: &Map<String, Json>, scene
         }],
         views: Vec::new(),
         default_view: None,
+        gathers,
+        labels: BTreeMap::new(),
         raw: Map::new(),
     });
+    // It may have had a folder of its own when it was last written.
+    let turned = database.gathers != gathers;
+    database.gathers = gathers;
     database.raw = base.clone();
     let views: Vec<Map<String, Json>> = base
         .get("views")
@@ -1178,7 +1478,7 @@ pub(crate) fn merge(database: Option<Database>, whole: &Map<String, Json>, scene
         let was = own.as_ref().and_then(|own| own.get("mark")).and_then(Json::as_str);
         was != Some(format!("{:016x}", mark(&Json::Object(base.clone()))).as_str())
     };
-    if !touched && kept.iter().all(Option::is_some) && kept.len() == database.views.len() {
+    if !touched && !turned && kept.iter().all(Option::is_some) && kept.len() == database.views.len() {
         for (view, raw) in kept.into_iter().flatten().zip(views) {
             database.views[view].raw = raw;
         }
@@ -1253,6 +1553,17 @@ pub(crate) fn merge(database: Option<Database>, whole: &Map<String, Json>, scene
         }
     }
     add_properties(&mut database, &views, scene);
+    database.labels = {
+        let names = Names::new(&database, scene);
+        let title = |property: &&Property| {
+            !matches!(property.kind, PropertyKind::Title | PropertyKind::Created | PropertyKind::Edited)
+        };
+        let labels = database.properties.iter().filter(title).filter_map(|property| {
+            let shown = label(&base, names.get(&property.id)?)?;
+            (shown != property.name).then(|| (property.id.clone(), shown))
+        });
+        labels.collect()
+    };
 
     // Views that are gone, new, or in another order.
     let mut left = std::mem::take(&mut database.views);
@@ -1300,9 +1611,15 @@ pub(crate) fn merge(database: Option<Database>, whole: &Map<String, Json>, scene
             scene,
         },
     };
-    let global = whereabouts(base.get("filters")).rest;
-    if foreign || whereabouts(expected.get("filters")).rest != global {
-        database.filter = reader.rules.read(&json!({ "and": global }));
+    if gathers {
+        if foreign || turned || expected.get("filters") != base.get("filters") {
+            database.filter = base.get("filters").map(|all| reader.rules.read(all)).unwrap_or_default();
+        }
+    } else {
+        let global = whereabouts(base.get("filters")).rest;
+        if foreign || whereabouts(expected.get("filters")).rest != global {
+            database.filter = reader.rules.read(&json!({ "and": global }));
+        }
     }
     let mut sorted: Vec<(String, Vec<String>)> = Vec::new();
     for (view, expected) in database.views.iter_mut().zip(expected_for) {
@@ -1344,7 +1661,9 @@ pub(crate) fn merge(database: Option<Database>, whole: &Map<String, Json>, scene
                 sorted.push((by, names_in(order)));
             }
         }
-        if changed("order") && raw.contains_key("order") {
+        // Without an order of its own, only the name is shown there.
+        let bare = foreign && gathers && !raw.contains_key("order");
+        if bare || (changed("order") && raw.contains_key("order")) {
             let order = reader.order(&raw);
             let hidden = |property: &&Property| {
                 property.kind != PropertyKind::Title
@@ -1429,7 +1748,12 @@ fn add_properties(database: &mut Database, views: &[Map<String, Json>], scene: &
         let sorts = sorts.filter_map(|sort| sort.get("property")?.as_str());
         let shown = view.get("order").into_iter().flat_map(names);
         for id in shown.chain(sorts).chain(group) {
-            let Some(name) = full(id).strip_prefix("note.").map(str::to_owned) else {
+            let name = full(id);
+            if let Some(field) = name.strip_prefix("file.").and_then(FileField::parse) {
+                add_field(database, field);
+                continue;
+            }
+            let Some(name) = name.strip_prefix("note.").map(str::to_owned) else {
                 continue;
             };
             let grouped = group == Some(id);
@@ -1440,35 +1764,59 @@ fn add_properties(database: &mut Database, views: &[Map<String, Json>], scene: &
         }
     }
     for (name, grouped) in wanted {
-        let lower = name.to_lowercase();
-        let known = database.properties.iter().any(|property| {
-            let key = match &property.kind {
-                PropertyKind::Created => "created".into(),
-                PropertyKind::Edited => "edited".into(),
-                PropertyKind::Formula { .. } | PropertyKind::Rollup { .. } | PropertyKind::Title => {
-                    return false;
-                }
-                _ => property_key(&property.name),
-            };
-            key.to_lowercase() == lower
-        });
-        if known {
-            continue;
-        }
-        let kind = match lower.as_str() {
-            "created" => PropertyKind::Created,
-            "edited" => PropertyKind::Edited,
-            _ => kind_of(&name, grouped, scene),
-        };
-        // The key itself is not to be changed, so only one that is free can be shown.
-        if property_key(&name) != name && !kind.is_computed()
-            || database.properties.iter().any(|property| property.name.to_lowercase() == lower)
-        {
-            continue;
-        }
-        let id = free_id(database, format!("note:{name}"));
-        database.properties.push(Property { id, name, kind });
+        add_key(database, &name, grouped, scene);
     }
+}
+
+/// Has a database show something of the files of its rows. Says the id of that property.
+pub(crate) fn add_field(database: &mut Database, field: FileField) -> String {
+    let kind = PropertyKind::File { field };
+    if let Some(known) = database.properties.iter().find(|property| property.kind == kind) {
+        return known.id.clone();
+    }
+    let id = free_id(database, format!("file:{}", field.key()));
+    let name = database.free_name(field.label());
+    database.properties.push(Property { id: id.clone(), name, kind });
+    id
+}
+
+/// Makes a property for a key that notes have, unless there is one already. Says its id.
+pub(crate) fn add_key(
+    database: &mut Database,
+    name: &str,
+    grouped: bool,
+    scene: &Scene,
+) -> Option<String> {
+    let lower = name.to_lowercase();
+    let known = database.properties.iter().find(|property| {
+        let key = match &property.kind {
+            PropertyKind::Created => "created".into(),
+            PropertyKind::Edited => "edited".into(),
+            PropertyKind::Formula { .. }
+            | PropertyKind::Rollup { .. }
+            | PropertyKind::File { .. }
+            | PropertyKind::Title => return false,
+            _ => key_of(property),
+        };
+        key.to_lowercase() == lower
+    });
+    if let Some(known) = known {
+        return Some(known.id.clone());
+    }
+    let kind = match lower.as_str() {
+        "created" if !database.gathers => PropertyKind::Created,
+        "edited" if !database.gathers => PropertyKind::Edited,
+        _ => kind_of(name, grouped, scene),
+    };
+    // The key itself is not to be changed, so in a folder of ours only one that is free can be shown.
+    let taken = property_key(name) != name && !kind.is_computed()
+        || database.properties.iter().any(|property| property.name.to_lowercase() == lower);
+    if taken && !database.gathers {
+        return None;
+    }
+    let id = free_id(database, format!("{FROM_NOTE}{name}"));
+    database.properties.push(Property { id: id.clone(), name: name.to_owned(), kind });
+    Some(id)
 }
 
 /// The kind of property that fits what the rows have under `key`.
@@ -1542,7 +1890,7 @@ fn kind_of(key: &str, grouped: bool, scene: &Scene) -> PropertyKind {
 /// Choices typed in Obsidian join the options here.
 fn add_options(database: &mut Database, scene: &Scene) {
     for property in &mut database.properties {
-        let key = property_key(&property.name);
+        let key = key_of(property);
         let kind = property.kind.clone();
         let Some(options) = property.kind.options_mut() else {
             continue;
@@ -1575,6 +1923,8 @@ mod tests {
             }],
             views: Vec::new(),
             default_view: None,
+            gathers: false,
+            labels: BTreeMap::new(),
             raw: Map::new(),
         };
         for (name, kind) in [
@@ -1618,6 +1968,32 @@ mod tests {
     }
 
     #[test]
+    fn plain_conditions_are_put_in_words() {
+        for (source, words) in [
+            ("file.hasTag(\"book\", \"#film\")", Some("Tagged #book or #film")),
+            ("!file.inFolder(\"Work/Old\")", Some("Not in “Work/Old”")),
+            ("file.hasLink(this.file)", Some("Links here")),
+            ("file.ext == \"md\"", Some("Notes only")),
+            ("file.ext != \"md\"", Some("File type is not md")),
+            ("!((file.hasTag(\"home\")) || false)", Some("Not tagged #home")),
+            ("!((file.hasTag(\"home\")) || (file.inFolder(\"Old\")))", Some("Not tagged #home and not in “Old”")),
+            ("file.name.length > 3", None),
+        ] {
+            assert_eq!(in_words(source).as_deref(), words, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_new_note_meets_one_of_several_conditions() {
+        let one = |source: &str| Filter::Expression(source.into());
+        let both = Filter::All(vec![one("file.inFolder(\"Projects\")"), one("!(file.hasTag(\"home\"))")]);
+        let either = Filter::Any(vec![one("file.hasTag(\"book\")"), both.clone()]);
+        assert_eq!(needs(&either), (None, vec!["book".to_owned()]));
+        let either = Filter::All(vec![Filter::Any(vec![one("rating > 3"), both])]);
+        assert_eq!(needs(&either), (Some("Projects".to_owned()), Vec::new()));
+    }
+
+    #[test]
     fn rules_come_back_from_a_base_as_they_were() {
         with_rules(|database, rules| {
             for property in &database.properties {
@@ -1630,6 +2006,9 @@ mod tests {
                             &["today", "tomorrow", "one month ago", "2026-02-28"]
                         }
                         PropertyKind::Formula { .. } => &["some \"text\"", "3"],
+                        PropertyKind::Url | PropertyKind::Files => &["a \"b\" \\ c", "3"],
+                        // The last has several values.
+                        _ if test.takes_several() && test != Test::Is => &["a \"b\" \\ c", "3", "x\ny"],
                         _ => &["a \"b\" \\ c", "3"],
                     };
                     for operand in operands {

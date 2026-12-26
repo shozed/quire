@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use crate::date::{DateRange, Remind, Repeat, Stamp};
+use crate::facts::FileField;
 use crate::formula;
 use crate::text::Color;
 
@@ -173,6 +174,10 @@ pub enum PropertyKind {
     },
     Created,
     Edited,
+    /// Something of the file itself, as Obsidian's bases have it.
+    File {
+        field: FileField,
+    },
 }
 
 impl PropertyKind {
@@ -195,6 +200,7 @@ impl PropertyKind {
             Self::Formula { .. } => "Formula",
             Self::Created => "Created Time",
             Self::Edited => "Last Edited Time",
+            Self::File { .. } => "File Information",
         }
     }
 
@@ -217,6 +223,7 @@ impl PropertyKind {
             Self::Rollup { .. } => "magnifyingglass",
             Self::Formula { .. } => "function",
             Self::Created | Self::Edited => "clock",
+            Self::File { field } => field.symbol(),
         }
     }
 
@@ -224,8 +231,21 @@ impl PropertyKind {
     pub fn is_computed(&self) -> bool {
         matches!(
             self,
-            Self::Rollup { .. } | Self::Formula { .. } | Self::Created | Self::Edited
+            Self::Rollup { .. }
+                | Self::Formula { .. }
+                | Self::Created
+                | Self::Edited
+                | Self::File { .. }
         )
+    }
+
+    /// Whether its values are days.
+    pub fn is_date(&self) -> bool {
+        match self {
+            Self::Date | Self::Created | Self::Edited => true,
+            Self::File { field } => field.is_date(),
+            _ => false,
+        }
     }
 
     pub fn options(&self) -> Option<&Vec<Choice>> {
@@ -413,10 +433,47 @@ pub struct Row {
     pub remind: Option<Remind>,
 }
 
+impl Row {
+    /// One that nothing was filled in for.
+    pub(crate) fn new(id: String, title: String, created: Stamp, edited: Stamp) -> Self {
+        Self { id, title, created, edited, values: BTreeMap::new(), repeat: None, remind: None }
+    }
+}
+
 /// Finds rows and databases by id, for relations.
 pub trait Library {
     fn database(&self, id: &str) -> Option<&Database>;
     fn row(&self, id: &str) -> Option<&Row>;
+
+    /// Something of a row's file.
+    fn about(&self, _row: &str, _field: FileField) -> Option<Value> {
+        None
+    }
+
+    /// The name of a row's file; that of a note is without its extension.
+    fn file_name(&self, _row: &str) -> Option<String> {
+        None
+    }
+
+    /// What a row's file has under a key, whatever its database makes of that.
+    fn note(&self, _row: &str, _key: &str) -> Option<Value> {
+        None
+    }
+
+    /// Whether a row's file has a key spelled just so.
+    fn has(&self, _row: &str, _key: &str) -> Option<bool> {
+        None
+    }
+
+    /// The row that a link in the file of another leads to.
+    fn follow_link(&self, _row: &str, _link: &str) -> Option<String> {
+        None
+    }
+
+    /// What `this` is in a base: the page that it is shown on, or the base.
+    fn host(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Relations can go round in circles; computed values stop looking at this depth.
@@ -473,8 +530,13 @@ fn value_at(
                 return Value::Empty;
             }
             let look_up = |name: &str| known(library, database, row, name, depth - 1);
-            formula::evaluate(expression, &look_up).unwrap_or_default()
+            if database.gathers {
+                formula::evaluate_foreign(expression, &look_up).unwrap_or_default()
+            } else {
+                formula::evaluate(expression, &look_up).unwrap_or_default()
+            }
         }
+        PropertyKind::File { field } => library.about(&row.id, *field).unwrap_or_default(),
         _ => row.values.get(&property.id).cloned().unwrap_or_default(),
     }
 }
@@ -487,32 +549,95 @@ fn known(
     name: &str,
     depth: usize,
 ) -> Option<Value> {
-    let named = |name: &str| {
+    if let Some(name) = name.strip_prefix("this.") {
+        let this = library.host()?;
+        return match name.strip_prefix("file.") {
+            Some(name) => of_file(library, library.row(this)?, name),
+            None => library.note(this, name),
+        };
+    }
+    if let Some((what, link)) = name.strip_prefix("at:").and_then(|rest| rest.split_once(':')) {
+        let there = library.follow_link(&row.id, link)?;
+        return match what.strip_prefix("file.") {
+            Some(name) => of_file(library, library.row(&there)?, name),
+            None => library.note(&there, what),
+        };
+    }
+    if let Some(key) = name.strip_prefix("has:") {
+        return library.has(&row.id, key).map(Value::Checked);
+    }
+    let named = |name: &str, computed: Option<bool>| {
         let lower = name.to_lowercase();
-        let own = database.properties.iter();
+        let own = database.properties.iter().filter(|property| {
+            let wanted = computed.is_none_or(|computed| property.kind.is_computed() == computed);
+            wanted && !matches!(property.kind, PropertyKind::File { .. })
+        });
         own.clone()
             .find(|property| property.name == name)
             .or_else(|| { own }.find(|property| property.name.to_lowercase() == lower))
     };
-    if let Some(property) = named(name) {
-        return Some(match value_at(library, database, row, property, depth) {
-            Value::Links(ids) => {
-                let title = |id: String| library.row(&id).map_or(id, |row| row.title.clone());
-                Value::Choices(ids.into_iter().map(title).collect())
-            }
-            value => value,
-        });
-    }
-    let day = |stamp| Some(Value::Date(DateRange::on(stamp)));
-    match name {
-        "file.name" | "file.basename" | "file.file" => Some(Value::Text(row.title.clone())),
-        "file.ext" => Some(Value::Text("md".into())),
-        "file.ctime" => day(row.created),
-        "file.mtime" => day(row.edited),
-        "file.tags" => {
-            let tags = value_at(library, database, row, named("tags")?, depth);
-            Some(Value::Choices(tags.items().to_vec()))
+    let of = |property: &Property| match value_at(library, database, row, property, depth) {
+        Value::Links(ids) => {
+            let title = |id: String| library.row(&id).map_or(id, |row| row.title.clone());
+            Value::Choices(ids.into_iter().map(title).collect())
         }
+        value => value,
+    };
+    if let Some(name) = name.strip_prefix("formula.") {
+        return named(name, Some(true)).map(of);
+    }
+    if let Some(name) = name.strip_prefix("file.") {
+        if let Some(value) = of_file(library, row, name) {
+            return Some(value);
+        }
+        if name == "tags" {
+            let tags = value_at(library, database, row, named("tags", None)?, depth);
+            return Some(Value::Choices(tags.items().to_vec()));
+        }
+        return None;
+    }
+    if database.gathers {
+        // It is the note's own that is meant there, just as the note has it.
+        let own = library.note(&row.id, name);
+        return own.or_else(|| named(name, Some(true)).map(of)).or(Some(Value::Empty));
+    }
+    named(name, None).map(of)
+}
+
+/// What `file.` and a name stand for.
+fn of_file(library: &dyn Library, row: &Row, name: &str) -> Option<Value> {
+    let day = |stamp| Some(Value::Date(DateRange::on(stamp)));
+    let link = |id: &String| {
+        // Links are told apart by where they lead, which their titles need not.
+        let path = library.about(id, FileField::Path);
+        let path = path.map_or_else(|| id.clone(), |path| path.plain());
+        if path.starts_with("[[") { path } else { format!("[[{path}]]") }
+    };
+    if matches!(name, "name" | "basename") {
+        let mut whole = library.file_name(&row.id).unwrap_or_else(|| row.title.clone());
+        let extension = library.about(&row.id, FileField::Extension).map(|end| end.plain());
+        if let Some(end) = extension.filter(|end| name == "basename" && end != "md")
+            && let Some(rest) = whole.strip_suffix(&format!(".{end}"))
+        {
+            whole = rest.to_owned();
+        }
+        return Some(Value::Text(whole));
+    }
+    let value = FileField::parse(name).and_then(|field| Some((field, library.about(&row.id, field)?)));
+    match (value, name) {
+        (Some((FileField::File, _)), _) => Some(Value::Text(link(&row.id))),
+        (Some((_, Value::Links(ids))), _) => Some(Value::Choices(ids.iter().map(link).collect())),
+        (Some((field, Value::Empty)), _) if field.is_links() || field == FileField::Tags => {
+            Some(Value::Choices(Vec::new()))
+        }
+        (Some((FileField::Tags, Value::Choices(tags))), _) => {
+            Some(Value::Choices(tags.iter().map(|tag| format!("#{tag}")).collect()))
+        }
+        (Some((_, value)), _) => Some(value),
+        (None, "file") => Some(Value::Text(row.title.clone())),
+        (None, "ext") => Some(Value::Text("md".into())),
+        (None, "ctime") => day(row.created),
+        (None, "mtime") => day(row.edited),
         _ => None,
     }
 }
@@ -667,6 +792,13 @@ impl Test {
                 &[Contains, DoesNotContain, Empty, NotEmpty]
             }
             PropertyKind::Files => &[Empty, NotEmpty],
+            PropertyKind::File { field } => match field {
+                FileField::Tags => &[Contains, DoesNotContain, Empty, NotEmpty],
+                FileField::Size => &[Greater, Less, AtLeast, AtMost],
+                field if field.is_date() => &[Is, Less, Greater, AtMost, AtLeast],
+                field if field.is_links() => &[Empty, NotEmpty],
+                _ => &[Is, IsNot, Contains, DoesNotContain, StartsWith, EndsWith],
+            },
             _ => &[
                 Contains,
                 DoesNotContain,
@@ -681,10 +813,7 @@ impl Test {
     }
 
     pub fn label(self, kind: &PropertyKind) -> &'static str {
-        let date = matches!(
-            kind,
-            PropertyKind::Date | PropertyKind::Created | PropertyKind::Edited
-        );
+        let date = kind.is_date();
         match self {
             Self::Is => "is",
             Self::IsNot => "is not",
@@ -709,6 +838,15 @@ impl Test {
         !matches!(self, Self::Empty | Self::NotEmpty)
     }
 
+    pub fn is_denial(self) -> bool {
+        matches!(self, Self::IsNot | Self::DoesNotContain)
+    }
+
+    /// Whether it can be asked about several values at once.
+    pub fn takes_several(self) -> bool {
+        matches!(self, Self::Is | Self::IsNot | Self::Contains | Self::DoesNotContain)
+    }
+
     fn accepts(self, ordering: Ordering) -> bool {
         match self {
             Self::Is => ordering.is_eq(),
@@ -721,7 +859,13 @@ impl Test {
         }
     }
 
+    /// Whether a value passes. Of several operands, one is enough, or none for a test that asks
+    /// for something not to be.
     pub fn passes(self, value: &Value, operand: &str, today: NaiveDate) -> bool {
+        if operand.contains(SEVERAL) && self.needs_operand() {
+            let mut each = operands(operand).map(|operand| self.passes(value, operand, today));
+            return if self.is_denial() { each.all(|passes| passes) } else { each.any(|passes| passes) };
+        }
         match self {
             Self::Empty => return value.is_empty(),
             Self::NotEmpty => return !value.is_empty(),
@@ -786,6 +930,30 @@ impl Test {
     }
 }
 
+/// What is between the values of a rule that has several. None of them has a line break in it.
+const SEVERAL: char = '\n';
+
+/// The values of a rule. One that has none yet has an empty one.
+pub fn operands(operand: &str) -> impl Iterator<Item = &str> {
+    operand.split(SEVERAL)
+}
+
+/// `operand` with a value more or, if it is one of them already, without it.
+pub fn toggled(operand: &str, value: &str) -> String {
+    let mut list: Vec<&str> = operands(operand).filter(|one| !one.is_empty()).collect();
+    match list.iter().position(|one| *one == value) {
+        Some(at) => {
+            list.remove(at);
+        }
+        None => list.push(value),
+    }
+    join_operands(&list)
+}
+
+pub(crate) fn join_operands(list: &[impl std::borrow::Borrow<str>]) -> String {
+    list.join(&SEVERAL.to_string())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Filter {
@@ -839,13 +1007,39 @@ impl Filter {
                 operand,
             } => database.property(property).is_none_or(|property| {
                 let value = value_of(library, database, row, property);
+                // Obsidian tells large letters from small ones there, and notes are not all ours.
+                if let (true, Test::Is | Test::IsNot, Value::Text(text) | Value::Choice(text)) =
+                    (database.gathers && !operand.is_empty(), test, &value)
+                {
+                    let same = operands(operand).any(|one| formula::same_text(text, one));
+                    return same == (*test == Test::Is);
+                }
                 test.passes(&value, operand, today)
             }),
-            // One that makes no sense here should not make every row vanish.
             Self::Expression(source) => {
-                let look_up = |name: &str| known(library, database, row, name, DEPTH);
-                formula::evaluate(source, &look_up).map_or(true, |value| formula::holds(&value))
+                let look_up = |name: &str| {
+                    // Obsidian goes by what the note has, and not by what we take that for.
+                    let own = || (!name.contains(['.', ':'])).then(|| library.note(&row.id, name)).flatten();
+                    own().or_else(|| known(library, database, row, name, DEPTH)).or(Some(Value::Empty))
+                };
+                // One that makes no sense here should not make every row vanish, but neither
+                // should it have a base show every note there is.
+                formula::evaluate_foreign(source, &look_up)
+                    .map_or(!database.gathers, |value| formula::holds(&value))
             }
+        }
+    }
+
+    /// A condition from Obsidian as it is shown: in words, if it is a plain one.
+    pub fn in_words(source: &str) -> String {
+        crate::base::in_words(source).unwrap_or_else(|| source.replace('\n', " "))
+    }
+
+    /// The same, for the middle of a sentence.
+    pub fn in_words_within(source: &str) -> String {
+        match crate::base::in_words(source) {
+            Some(words) => crate::base::small_first(&words),
+            None => Filter::in_words(source),
         }
     }
 
@@ -897,6 +1091,11 @@ impl Layout {
         }
     }
 
+    /// Whether its rows can stand in groups.
+    pub fn is_grouped(self) -> bool {
+        matches!(self, Self::Table | Self::Board | Self::List | Self::Gallery)
+    }
+
     pub fn symbol(self) -> &'static str {
         match self {
             Self::Table => "tablecells",
@@ -942,6 +1141,17 @@ pub struct View {
 }
 
 impl View {
+    /// How many rows it shows at most, if that was set in Obsidian.
+    pub fn limit(&self) -> Option<usize> {
+        self.raw.get("limit")?.as_u64().filter(|limit| *limit > 0).map(|limit| limit as usize)
+    }
+
+    /// Whether its groups go from last to first.
+    fn turned(&self) -> bool {
+        let direction = self.raw.get("groupBy").and_then(|group| group.get("direction"));
+        direction.and_then(Json::as_str) == Some("DESC")
+    }
+
     pub fn new(name: impl Into<String>, layout: Layout) -> Self {
         Self {
             id: crate::fresh_id(),
@@ -962,6 +1172,13 @@ pub struct Database {
     /// The view that is shown until another is picked, by id, if one was chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_view: Option<String>,
+    /// Whether its rows are notes from anywhere that its filters let through, and not those of a
+    /// folder of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gathers: bool,
+    /// What properties are shown as by their ids, where that is not their name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
     /// The whole file, with what only Obsidian knows of.
     #[serde(skip)]
     pub(crate) raw: Map<String, Json>,
@@ -981,6 +1198,8 @@ impl Default for Database {
             ],
             views: vec![View::new("Table", Layout::Table)],
             default_view: None,
+            gathers: false,
+            labels: BTreeMap::new(),
             filter: Filter::default(),
             raw: Map::new(),
         }
@@ -1004,6 +1223,49 @@ impl Database {
 
     pub fn property_mut(&mut self, id: &str) -> Option<&mut Property> {
         self.properties.iter_mut().find(|property| property.id == id)
+    }
+
+    /// One that gathers its rows from all notes, as those of Obsidian do.
+    pub fn gathering() -> Self {
+        let raw = json!({
+            "filters": { "and": ["file.ext == \"md\""] },
+            "views": [{ "type": "table", "name": "Table", "order": ["file.name"] }],
+        });
+        let mut database = Self {
+            gathers: true,
+            filter: Filter::All(vec![Filter::Expression("file.ext == \"md\"".into())]),
+            ..Self::default()
+        };
+        database.properties.truncate(1);
+        database.raw = raw.as_object().cloned().unwrap_or_default();
+        database
+    }
+
+    /// What a view from Obsidian has as the picture on the card of a row: a link, an address, a
+    /// path, or a colour.
+    pub fn picture(&self, library: &dyn Library, view: &View, row: &Row) -> Option<String> {
+        let source = view.raw.get("image")?.as_str()?;
+        let look_up = |name: &str| known(library, self, row, name, DEPTH);
+        let value = formula::evaluate_foreign(source, &look_up).ok()?;
+        let text = match value.items() {
+            [first, ..] => first.clone(),
+            [] => value.plain(),
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Has something of the files themselves be there to show. Says its id.
+    pub fn add_file_field(&mut self, field: FileField) -> String {
+        crate::base::add_field(self, field)
+    }
+
+    /// What a property is shown as.
+    pub fn label<'a>(&'a self, property: &'a Property) -> &'a str {
+        match (self.labels.get(&property.id), &property.kind) {
+            (Some(label), _) => label,
+            (None, PropertyKind::File { field }) => field.label(),
+            (None, _) => &property.name,
+        }
     }
 
     pub fn title(&self) -> Option<&Property> {
@@ -1059,6 +1321,7 @@ impl Database {
             return;
         }
         self.filter.forget(id);
+        self.labels.remove(id);
         for view in &mut self.views {
             view.filter.forget(id);
             view.order.retain(|other| other != id);
@@ -1227,11 +1490,20 @@ impl Database {
         if !view.sorts.is_empty() {
             rows.sort_by(|a, b| self.compare(library, &view.sorts, a, b));
         }
+        if let Some(limit) = view.limit() {
+            rows.truncate(limit);
+        }
         rows
     }
 
     /// Splits rows by a property. A row with several choices is in several groups.
-    pub fn group(&self, library: &dyn Library, property: &Property, rows: &[&Row]) -> Vec<Group> {
+    pub fn group(
+        &self,
+        library: &dyn Library,
+        view: &View,
+        property: &Property,
+        rows: &[&Row],
+    ) -> Vec<Group> {
         let many = matches!(property.kind, PropertyKind::MultiSelect { .. });
         let wrap = |name: &str| {
             if many {
@@ -1290,10 +1562,13 @@ impl Database {
         }
         // Options keep their own order; values met along the way go by theirs.
         groups[listed..].sort_by(|a, b| compare_values(property, &a.value, &b.value));
+        if view.turned() && view.layout != Layout::Board {
+            groups.reverse();
+        }
         if !without.is_empty() || property.kind.options().is_some() {
             let group = Group {
                 value: Value::Empty,
-                title: format!("No {}", property.name),
+                title: format!("No {}", self.label(property)),
                 color: None,
                 rows: without,
             };
@@ -1546,7 +1821,7 @@ mod tests {
             row("C", &[("status", Value::Choice("Dropped".into()))]),
         ];
         let rows: Vec<&Row> = rows.iter().collect();
-        let groups = database.group(&Shelf::default(), status, &rows);
+        let groups = database.group(&Shelf::default(), &database.views[0], status, &rows);
         let shown: Vec<_> = groups
             .iter()
             .map(|group| (group.title.as_str(), group.rows.clone()))

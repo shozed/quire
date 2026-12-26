@@ -1,6 +1,6 @@
 //! Draws styled, wrapped text with a caret and a selection, and remembers where each glyph went.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -285,6 +285,8 @@ pub struct TextLine {
     marks: Vec<Mark>,
     passed: Option<(usize, usize)>,
     single: bool,
+    /// How far a text that never wraps is scrolled, and what of it has to be in sight.
+    scroll: Option<(Rc<Cell<Pixels>>, usize)>,
     report: Option<Report>,
 }
 
@@ -300,6 +302,7 @@ pub fn text_line(text: RichText, look: Look) -> TextLine {
         marks: Vec::new(),
         passed: None,
         single: false,
+        scroll: None,
         report: None,
     }
 }
@@ -342,6 +345,12 @@ impl TextLine {
     /// Never wraps.
     pub fn single(mut self, single: bool) -> Self {
         self.single = single;
+        self
+    }
+
+    /// Keeps to the width that there is, and shows the part of the text around an offset.
+    pub fn scrolled(mut self, by: Rc<Cell<Pixels>>, to: usize) -> Self {
+        self.scroll = Some((by, to));
         self
     }
 
@@ -593,7 +602,7 @@ impl Element for TextLine {
         let lines: Rc<RefCell<Rc<Lines>>> = Rc::default();
         let kept = lines.clone();
         let look = self.look.clone();
-        let single = self.single;
+        let (single, scrolls) = (self.single, self.scroll.is_some());
         let passed = self.passed;
         let id = window.request_measured_layout(
             LayoutStyle::default(),
@@ -605,7 +614,8 @@ impl Element for TextLine {
                 let wrap = width.filter(|_| !single);
                 let (shaped, size) = shape(&text, &runs, passed, &look, wrap, window);
                 *kept.borrow_mut() = shaped;
-                size
+                let most = width.filter(|_| scrolls).unwrap_or(Pixels::MAX);
+                gpui::size(size.width.min(most), size.height)
             },
         );
         (
@@ -640,12 +650,22 @@ impl Element for TextLine {
     ) {
         let lines = shaping.lines.borrow().clone();
         let line_height = self.look.line_height;
-        let laid = Laid {
+        let mut laid = Laid {
             bounds,
             line_height,
             lines: lines.clone(),
             length: self.text.len(),
         };
+        if let Some((by, to)) = &self.scroll {
+            // Room for the caret past the last letter.
+            let room = bounds.size.width - px(2.);
+            let whole = lines.lines.iter().fold(px(0.), |most, line| most.max(line.shaped.width()));
+            let caret = laid.point_of(*to).x - bounds.left();
+            let shift = by.get().clamp((caret - room).max(px(0.)), caret.max(px(0.)));
+            by.set(shift.min((whole - room).max(px(0.))));
+            laid.bounds.origin.x -= by.get();
+        }
+        let bounds = laid.bounds;
         for line in &lines.lines {
             let origin = point(bounds.left(), bounds.top() + line.top);
             line.shaped

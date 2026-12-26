@@ -489,6 +489,51 @@ fn ordinary(source: &str) -> Option<(bool, &str, &str, usize)> {
     Some((picture, label, target, source.len() - tail.len()))
 }
 
+/// What comes up on the way through a page: its links, and the text around them.
+pub(crate) enum Seen<'a> {
+    Link { target: &'a str, embed: bool },
+    Text(&'a str),
+}
+
+/// Goes over a page as its file has it, but for what is code.
+pub(crate) fn each_seen(source: &str, mut act: impl FnMut(Seen)) {
+    each_line(source, |line| {
+        let mut seen = Vec::new();
+        let rest = each_link(line, |rest| {
+            let (target, embed, used) = if let Some((link, tail)) = wiki(rest) {
+                (link.path.to_owned(), link.embed, rest.len() - tail.len())
+            } else {
+                let (picture, _, target, used) = ordinary(rest)?;
+                let path = percent_decode(target);
+                let path = path.split('#').next().unwrap_or_default().to_owned();
+                (if target.contains(':') { String::new() } else { path }, picture, used)
+            };
+            seen.push((target, embed));
+            Some((String::from("]"), used))
+        });
+        for (target, embed) in &seen {
+            act(Seen::Link { target, embed: *embed });
+        }
+        act(Seen::Text(&without_code(&rest)));
+        String::new()
+    });
+}
+
+/// A line with a blank for each piece of code in it.
+fn without_code(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find('`') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let ticks = rest.bytes().take_while(|&byte| byte == b'`').count();
+        let end = markdown::closing_ticks(&rest[ticks..], ticks).map_or(ticks, |end| end + 2 * ticks);
+        out.push('`');
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
 /// A page's Markdown from its file with its links by id, and what those were.
 pub(crate) fn read(source: &str, context: &Context) -> (String, Memo) {
     let mut memo = Memo::new();

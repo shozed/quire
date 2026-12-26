@@ -5,9 +5,10 @@ use std::fs;
 use std::ops::Range;
 
 use crate::block::{Block, BlockKind, Table, subtree};
-use crate::database::{Property, PropertyKind, Row, Value, value_of};
+use crate::database::{Database, Library, Property, PropertyKind, Row, Value, value_of};
 use crate::date::{DateRange, Stamp};
-use crate::store::Workspace;
+use crate::query::Dialect;
+use crate::store::{Here, Node, Workspace};
 use crate::text::{Color, RichText, Style};
 
 /// Pictures past this size are named rather than put into the text.
@@ -84,8 +85,8 @@ pub fn plain_value(workspace: &Workspace, property: &Property, value: &Value) ->
         (Value::Links(ids), _) => {
             let titles = ids
                 .iter()
-                .filter_map(|id| match workspace.node(id) {
-                    Some(node) => Some(node.title().to_owned()),
+                .filter_map(|id| match workspace.row(id) {
+                    Some(row) => Some(workspace.node(id).map_or(row.title.as_str(), Node::title).to_owned()),
                     None => crate::links::dangling(id).map(str::to_owned),
                 });
             titles.collect::<Vec<_>>().join(", ")
@@ -108,10 +109,19 @@ pub fn records<'a>(
     let Some(database) = workspace.node(id).and_then(|node| node.database.as_ref()) else {
         return Default::default();
     };
+    arranged(&workspace.seen_from(id), workspace.rows(id), database, view)
+}
+
+fn arranged<'a>(
+    here: &Here,
+    rows: impl Iterator<Item = &'a Row>,
+    database: &'a Database,
+    view: Option<&str>,
+) -> (Vec<&'a Property>, Vec<&'a Row>) {
     let Some(view) = database.view_or_default(view) else {
-        return (database.properties.iter().collect(), workspace.rows(id).collect());
+        return (database.properties.iter().collect(), rows.collect());
     };
-    let rows = database.arrange(workspace, view, workspace.rows(id), Stamp::today().date);
+    let rows = database.arrange(here, view, rows, Stamp::today().date);
     let mut properties: Vec<&Property> = database.shown(view).collect();
     properties.sort_by_key(|property| property.kind != PropertyKind::Title);
     (properties, rows)
@@ -119,6 +129,8 @@ pub fn records<'a>(
 
 struct Writer<'a> {
     workspace: &'a Workspace,
+    /// The page that is written, if it is one.
+    page: Option<&'a str>,
     blocks: &'a [Block],
     equations: Equations<'a>,
     out: String,
@@ -223,18 +235,22 @@ impl Writer<'_> {
     }
 
     fn database(&mut self, id: &str, view: Option<&str>) {
+        if let Some(node) = self.workspace.node(id) {
+            self.node(node, view);
+        }
+    }
+
+    fn node(&mut self, node: &Node, view: Option<&str>) {
         let workspace = self.workspace;
-        let Some(node) = workspace.node(id) else {
-            return;
-        };
         let Some(database) = &node.database else {
             return;
         };
-        let (properties, rows) = records(workspace, id, view);
-        let head = properties.iter().map(|property| escape(&property.name));
+        let here = workspace.seen_from(self.page.unwrap_or(&node.row.id));
+        let (properties, rows) = arranged(&here, workspace.rows_of(node), database, view);
+        let head = properties.iter().map(|property| escape(database.label(property)));
         let rows = rows.into_iter().map(|row| {
             let cells = properties.iter().map(|property| {
-                let value = value_of(workspace, database, row, property);
+                let value = value_of(&here, database, row, property);
                 escape(&plain_value(workspace, property, &value))
             });
             cells.collect()
@@ -329,6 +345,13 @@ impl Writer<'_> {
                 let icon = escape(crate::markdown::callout_icon(icon));
                 self.line("aside", &format!("<span>{icon}</span><div>{text}</div>"));
             }
+            BlockKind::Code { language } if Dialect::of(language).is_some() => {
+                let host = self.page.unwrap_or_default();
+                match self.workspace.query(host, language, block.text.as_str()) {
+                    Ok(node) => self.node(&node, None),
+                    Err(_) => self.line("pre", &escape(block.text.as_str()).replace("<br>", "\n")),
+                }
+            }
             BlockKind::Code { .. } => {
                 let code = escape(block.text.as_str()).replace("<br>", "\n");
                 self.line("pre", &code);
@@ -410,6 +433,7 @@ pub fn body_with(workspace: &Workspace, id: &str, equations: Equations) -> Strin
     };
     let blocks = workspace.blocks(id);
     let mut writer = Writer {
+        page: Some(id),
         workspace,
         blocks: &blocks,
         equations,
