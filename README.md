@@ -21,6 +21,12 @@ Needs macOS, Rust and the Xcode Command Line Tools. Start it as an app bundle: a
 
 `cargo test --workspace` runs the tests.
 
+## Icon
+
+`assets/Quire.icon` opens in Icon Composer. After changing it, run `scripts/icon.sh`, which turns it into
+`assets/Assets.car`, the file macOS draws the icon from. It doesn't need Xcode. It only knows what this icon
+uses, and says so if there is more to one, such as a layer that was moved.
+
 ## Release
 
 Updates are brought by [Sparkle](https://sparkle-project.org). Quire looks for them once a day in

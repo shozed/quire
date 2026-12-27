@@ -23,12 +23,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-target}/$profile/quire" "$app/Contents/MacOS/Quire"
 
-if [ ! -f target/Quire.icns ] || [ scripts/icon.swift -nt target/Quire.icns ]; then
-  rm -rf target/Quire.iconset
-  swift scripts/icon.swift target/Quire.iconset
-  iconutil -c icns target/Quire.iconset -o target/Quire.icns
-fi
-cp target/Quire.icns "$app/Contents/Resources/"
+# scripts/icon.sh makes it from assets/Quire.icon.
+cp assets/Assets.car "$app/Contents/Resources/"
 
 # Updates are only for a Quire that knows the key they are signed with; scripts/release.sh --key makes it.
 updates=
@@ -61,7 +57,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>CFBundleDevelopmentRegion</key><string>en_GB</string>
 	<key>CFBundleLocalizations</key><array><string>en_GB</string></array>
 	<key>CFBundleExecutable</key><string>Quire</string>
-	<key>CFBundleIconFile</key><string>Quire</string>
+	<key>CFBundleIconName</key><string>Quire</string>
 	<key>CFBundleIdentifier</key><string>app.quire.Quire</string>
 	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 	<key>CFBundleName</key><string>Quire</string>
