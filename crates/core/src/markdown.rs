@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::block::{Block, BlockKind, Table, normalize, ordinal};
+use crate::block::{Block, BlockKind, Table, normalize, ordinal, written};
 use crate::text::{Color, RichText, Style};
 
 const STEP: &str = "    ";
@@ -612,6 +612,13 @@ pub(crate) fn read_target(target: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| target.to_owned())
+}
+
+/// Takes away what older versions wrote for empty lines at the end and for space after a text.
+pub(crate) fn tidy(body: &mut String) {
+    if body.contains("&#") || body.contains("<br>") {
+        *body = patch(body, &written(&read(body)));
+    }
 }
 
 pub fn write_inline(text: &RichText) -> String {

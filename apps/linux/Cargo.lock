@@ -5082,7 +5082,7 @@ dependencies = [
 
 [[package]]
 name = "quire"
-version = "2027.1.21"
+version = "2027.1.22"
 dependencies = [
  "chrono",
  "ed25519-dalek",

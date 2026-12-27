@@ -198,7 +198,7 @@ const SETTINGS: [Setting; 24] = [
     setting(Pane::About, "Laura", TESTER),
     setting(Pane::About, "Luiggi", TESTER),
 ];
-const TESTER: &str = "beta testers thanks credits website";
+const TESTER: &str = "early beta testers thanks credits website";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {

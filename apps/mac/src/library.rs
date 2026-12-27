@@ -5,11 +5,13 @@ use std::io;
 use gpui::{Context, EventEmitter};
 use quire_core::history::{History, Picture, Scope};
 use quire_core::store::Workspace;
+use quire_core::watch::Change;
 
 use crate::ask::Trouble;
 use crate::calendar::Calendars;
 use crate::prefs;
 use crate::reminders::Reminders;
+use crate::spotlight::Spotlight;
 
 pub struct Library {
     pub workspace: Workspace,
@@ -20,6 +22,8 @@ pub struct Library {
     /// The views that Apple Calendar shows too.
     pub calendars: Calendars,
     pub reminders: Reminders,
+    /// `None` where Spotlight is not to know of the pages.
+    pub spotlight: Option<Spotlight>,
     /// What was done in databases.
     history: History,
     /// Databases as they were before what is being done to them just now.
@@ -39,6 +43,7 @@ impl Library {
             trouble: None,
             lost: false,
             reminders: Reminders::default(),
+            spotlight: None,
             history: History::default(),
             before: Vec::new(),
         };
@@ -70,6 +75,7 @@ impl Library {
         let done = act(&mut self.workspace);
         self.calendars_soon(cx);
         self.reminders_soon(cx);
+        self.spotlight_soon(cx);
         cx.notify();
         match done {
             Ok(value) => Some(value),
@@ -140,7 +146,11 @@ impl Library {
         done
     }
 
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Reads the folder again, unless `change` was made from here.
+    pub fn refresh(&mut self, change: Option<&Change>, cx: &mut Context<Self>) {
+        if !self.lost && change.is_some_and(|change| self.workspace.knows(change)) {
+            return;
+        }
         let unread = self.workspace.unread().to_vec();
         let changed = self.attempt_again(self.lost, "read the folder", cx, Workspace::refresh);
         self.lost = changed.is_none();

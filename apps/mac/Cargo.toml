@@ -1,6 +1,6 @@
 [package]
 name = "quire"
-version = "2027.1.21"
+version = "2027.1.22"
 edition = "2024"
 description = "Notes and databases in a folder of your own, native to the Mac"
 publish = false
@@ -31,7 +31,9 @@ objc2-user-notifications = "0.3.2"
 objc2-web-kit = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"
+objc2-core-spotlight = { version = "0.3.2", features = ["objc2-uniform-type-identifiers"] }
 objc2-quartz-core = "0.3.2"
+objc2-uniform-type-identifiers = "0.3.2"
 # The version GPUI has, for handing it pictures.
 image = { version = "0.25", default-features = false }
 

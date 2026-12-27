@@ -5,6 +5,7 @@ use std::io;
 use gpui::{Context, EventEmitter};
 use quire_core::history::{History, Picture, Scope};
 use quire_core::store::Workspace;
+use quire_core::watch::Change;
 
 use crate::ask::Trouble;
 use crate::calendar::Calendars;
@@ -140,7 +141,11 @@ impl Library {
         done
     }
 
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Reads the folder again, unless `change` was made from here.
+    pub fn refresh(&mut self, change: Option<&Change>, cx: &mut Context<Self>) {
+        if !self.lost && change.is_some_and(|change| self.workspace.knows(change)) {
+            return;
+        }
         let unread = self.workspace.unread().to_vec();
         let changed = self.attempt_again(self.lost, "read the folder", cx, Workspace::refresh);
         self.lost = changed.is_none();

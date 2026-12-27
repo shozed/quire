@@ -19,6 +19,7 @@ pub mod marks;
 pub mod query;
 pub mod store;
 pub mod text;
+pub mod watch;
 
 pub use block::{Block, BlockId, BlockKind};
 pub use text::{Color, RichText, Run, Style};

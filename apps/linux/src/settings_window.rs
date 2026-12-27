@@ -434,7 +434,7 @@ pub fn credits(mark: impl Fn(usize, Vec<AnyElement>) -> Vec<AnyElement>) -> gpui
         .flex_col()
         .gap(px(24.))
         .child(section("Made With", mark(0, parts.into())))
-        .child(section("Beta Testers", mark(PARTS.len(), testers.into())))
+        .child(section("Early Testers", mark(PARTS.len(), testers.into())))
 }
 
 /// A row that says what is chosen, and opens a menu to choose something else. On GNOME the whole row does.

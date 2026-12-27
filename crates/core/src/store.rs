@@ -31,9 +31,10 @@ use crate::front::Front;
 use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
 use crate::query::{self, Dialect};
+use crate::watch::Change;
 use crate::{Color, fresh_id, markdown};
 
-const PAGE: &str = ".md";
+pub(crate) const PAGE: &str = ".md";
 const DATABASE: &str = ".base";
 /// What databases were kept in before they were bases.
 const OLD_DATABASE: &str = ".database.json";
@@ -1045,13 +1046,7 @@ impl Workspace {
         });
         self.files = files.collect();
         let databases = self.nodes.values().filter_map(|node| {
-            let database = node.database.as_ref()?;
-            let stored = node.own.then(|| database.clone());
-            let rows = self.fronts(node, true);
-            let merged = self.in_scene_of(node, &rows, |scene| {
-                base::merge(stored, &database.raw, database.gathers, scene)
-            });
-            Some((node.row.id.clone(), merged))
+            Some((node.row.id.clone(), self.merged(node)?))
         });
         let databases: Vec<(String, Database)> = databases.collect();
         for (id, database) in databases {
@@ -1061,13 +1056,9 @@ impl Workspace {
             }
         }
         let pages = self.nodes.values().filter(|node| !node.is_database()).map(|node| {
-            let database = node.parent.as_deref().and_then(|parent| self.database(parent));
-            let values = database.map(|database| self.read_values(database, &node.front, &node.from()));
-            let look = self.read_look(&node.front, &node.from());
-            let (body, memo) = self.with_links(node, |context| links::read(&node.body, context));
-            (node.row.id.clone(), values.unwrap_or_default(), look, body, memo)
+            (node.row.id.clone(), self.made_out(node))
         });
-        for (id, values, look, body, memo) in pages.collect::<Vec<_>>() {
+        for (id, (values, look, body, memo)) in pages.collect::<Vec<_>>() {
             if let Some(node) = self.nodes.get_mut(&id) {
                 node.row.values = values;
                 (node.look, node.body, node.memo) = (look, body, memo);
@@ -1078,6 +1069,60 @@ impl Workspace {
             let node = node.unwrap_or(old.node);
             self.inline.insert(id, Inline { node, ..old });
         }
+    }
+
+    /// A database along with what was done to it in Obsidian.
+    fn merged(&self, node: &Node) -> Option<Database> {
+        let database = node.database.as_ref()?;
+        let stored = node.own.then(|| database.clone());
+        let rows = self.fronts(node, true);
+        Some(self.in_scene_of(node, &rows, |scene| {
+            base::merge(stored, &database.raw, database.gathers, scene)
+        }))
+    }
+
+    /// What a page that was only just read means.
+    fn made_out(&self, node: &Node) -> (BTreeMap<String, Value>, Look, String, Memo) {
+        let database = node.parent.as_deref().and_then(|parent| self.database(parent));
+        let values = database.map(|database| self.read_values(database, &node.front, &node.from()));
+        let look = self.read_look(&node.front, &node.from());
+        let (body, memo) = self.with_links(node, |context| links::read(&node.body, context));
+        (values.unwrap_or_default(), look, body, memo)
+    }
+
+    /// Whether reading everything again after a change would bring nothing new, as when it was made
+    /// from here.
+    pub fn knows(&self, change: &Change) -> bool {
+        let Change::Pages(pages) = change else {
+            return false;
+        };
+        let inline = |(id, inline): (&String, &Inline)| {
+            let read = self.read_inline(id, &inline.host, inline.dialect, &inline.source);
+            read.is_ok_and(|read| read.database == inline.node.database)
+        };
+        pages.iter().all(|(path, source)| self.knows_page(path, source))
+            // What the pages say may give a column another type, or another option.
+            && self.nodes.values().all(|node| self.merged(node) == node.database)
+            && self.inline.iter().all(inline)
+    }
+
+    fn knows_page(&self, path: &Path, source: &str) -> bool {
+        let stem = path.to_str().and_then(|path| path.strip_suffix(PAGE)).map(Path::new);
+        let node = self.nodes.values().find(|node| !node.is_database() && Some(node.stem.as_path()) == stem);
+        let Some(node) = node.filter(|node| node.seen == Some(fingerprint(source))) else {
+            return false;
+        };
+        let name = node.stem.file_name().unwrap_or_default().to_string_lossy();
+        let mut read = read_page(source, &name, &self.root.join(path));
+        if read.row.id.is_empty() {
+            read.row.id.clone_from(&node.row.id);
+        }
+        read.stem.clone_from(&node.stem);
+        read.parent.clone_from(&node.parent);
+        let (values, look, body, _) = self.made_out(&read);
+        let (read, known) = (&read.row, &node.row);
+        (&read.id, &read.title, read.repeat, read.remind) == (&known.id, &known.title, known.repeat, known.remind)
+            && (&values, &look, &body) == (&known.values, &node.look, &node.body)
     }
 
     // ------------------------------------------------------------ links
@@ -2004,6 +2049,9 @@ impl Workspace {
         self.outdate();
         let node = self.nodes.get_mut(id).ok_or_else(|| missing(id))?;
         change(node);
+        if !node.is_database() {
+            markdown::tidy(&mut node.body);
+        }
         node.row.edited = Stamp::now();
         let parent = node.parent.clone();
         self.save(id)?;
@@ -2012,7 +2060,7 @@ impl Workspace {
 
     pub fn save_blocks(&mut self, id: &str, blocks: &[Block]) -> io::Result<()> {
         let node = self.nodes.get(id).ok_or_else(|| missing(id))?;
-        let body = markdown::patch(&node.body, block::written(blocks));
+        let body = markdown::patch(&node.body, &block::written(blocks));
         if node.body == body {
             return Ok(());
         }
@@ -3145,6 +3193,39 @@ mod tests {
     }
 
     #[test]
+    fn what_older_versions_left_goes_when_a_page_is_saved() {
+        let folder = Folder::new();
+        for (left, tidy) in [
+            ("words\n\n<br>\n", "words"),
+            ("*  words\n\n[[Page]]&#32;\n\nmore\n\n<br>\n\n<br>\n", "*  words\n\n[[Page]]\n\nmore"),
+            ("- ![](a.png)\n\n    <br>\n", "- ![](a.png)"),
+            ("# words<br>\n", "# words"),
+            ("one\n\n<br>\n\ntwo\n", "one\n\n<br>\n\ntwo"),
+            ("```\n<br>\n```\n", "```\n<br>\n```"),
+            ("<br>\n", ""),
+        ] {
+            fs::write(folder.0.join("Page.md"), left).unwrap();
+            let mut workspace = folder.open();
+            let page = workspace.nodes().next().unwrap().row.id.clone();
+            assert_eq!(workspace.markdown(&page).unwrap().trim_end(), left.trim_end());
+            workspace.update(&page, |node| node.look.icon = Some("📚".into())).unwrap();
+            assert_eq!(workspace.markdown(&page).unwrap().trim_end(), tidy);
+        }
+    }
+
+    #[test]
+    fn a_column_at_the_end_keeps_a_line_only_if_it_has_nothing_else() {
+        let column = || Block::new(BlockKind::Column { share: 1. }, "").indented(1);
+        let words = |text: &str| Block::paragraph(text).indented(2);
+        let list = Block::new(BlockKind::Columns, "");
+        let mut blocks = vec![list, column(), words("one "), column(), words("two"), words("")];
+        assert_eq!(block::written(&blocks).len(), 5);
+        assert_eq!(block::written(&blocks)[2].text.as_str(), "one");
+        blocks.remove(4);
+        assert_eq!(block::written(&blocks).len(), 5);
+    }
+
+    #[test]
     fn empty_lines_at_the_end_of_a_page_are_not_written() {
         let folder = Folder::new();
         let mut workspace = folder.open();
@@ -3710,6 +3791,59 @@ mod tests {
         workspace.rename(&note, "Better").unwrap();
         assert_eq!(read(&folder, "Sub/Two.md"), "[[Better#Top]] and ![[Better]]\n");
         assert!(read(&folder, "Better.md").starts_with("---\naliases:\n  - S\nicon: LiHome\n---\n# Top\n"));
+    }
+
+    #[test]
+    fn what_was_written_from_here_need_not_be_read_again() {
+        use crate::watch::Sight;
+
+        let folder = Folder::new();
+        write(&folder, "One.md", "words\n");
+        write(&folder, "Two.md", "---\nstatus: open\n---\nsee [[One]]\n");
+        write(&folder, "All.base", "filters:\n  and:\n  - status\nviews:\n- type: table\n  name: All\n  order: [file.name, status]\n");
+        let mut workspace = folder.open();
+        let (one, two) = (id(&workspace, "One"), id(&workspace, "Two"));
+        let mut before = Sight::of(&folder.0);
+        let mut change = || {
+            let now = Sight::of(&folder.0);
+            let change = now.since(&before, &folder.0);
+            before = now;
+            change
+        };
+        assert_eq!(change(), None);
+
+        // Written from here.
+        workspace.save_blocks(&two, &[Block::paragraph("other words, and more")]).unwrap();
+        let own = change().unwrap();
+        assert!(matches!(&own, Change::Pages(pages) if pages.len() == 1));
+        assert!(workspace.knows(&own));
+        assert!(!workspace.refresh().unwrap());
+
+        // Written elsewhere, also when that is a page that was just written from here.
+        write(&folder, "Two.md", "---\nstatus: open\n---\nfrom Obsidian\n");
+        assert!(!workspace.knows(&change().unwrap()));
+        assert!(workspace.refresh().unwrap());
+        workspace.save_blocks(&one, &[Block::paragraph("mine")]).unwrap();
+        write(&folder, "Two.md", "---\nstatus: open\n---\nfrom Obsidian again\n");
+        assert!(!workspace.knows(&change().unwrap()));
+        assert!(workspace.refresh().unwrap());
+        assert_eq!(workspace.blocks(&one)[0].text.as_str(), "mine");
+
+        // It was the only one with a status, so the column is of another kind now.
+        let status = workspace.node(&id(&workspace, "All")).unwrap().database.as_ref().unwrap();
+        let status = status.properties.iter().find(|property| property.name == "status").unwrap().id.clone();
+        workspace.set_value_in(&id(&workspace, "All"), &two, &status, Value::Empty).unwrap();
+        let known = workspace.knows(&change().unwrap());
+        assert_eq!(known, !workspace.refresh().unwrap());
+
+        // Files that come, go or are no pages.
+        workspace.add_page(None, "Three").unwrap();
+        assert_eq!(change(), Some(Change::More));
+        fs::remove_file(folder.0.join("One.md")).unwrap();
+        assert_eq!(change(), Some(Change::More));
+        write(&folder, "All.base", "views: []\n");
+        assert_eq!(change(), Some(Change::More));
+        assert!(!workspace.knows(&Change::More));
     }
 
     #[test]

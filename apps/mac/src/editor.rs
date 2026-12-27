@@ -36,7 +36,7 @@ use crate::follow::follow;
 use crate::ink::{Icon, icon_of};
 use crate::keys::*;
 use crate::library::Library;
-use crate::line::{Face, Laid, Look, Math, text_line};
+use crate::line::{Badge, Face, Laid, Look, Math, text_line};
 use crate::menu::{Menu, colors, menu_on, plain_menu_on};
 use crate::page::small_icon;
 use crate::pick_list::{Dress, List, ListEvent, Row, pick_list};
@@ -427,7 +427,7 @@ impl Editor {
         let blocks = self.library.read(cx).workspace.blocks(&self.page);
         // The file does not have the empty lines at the end.
         let (new, old) = (written(&blocks), written(self.document.blocks()));
-        let same = new.len() == old.len() && new.iter().zip(old).all(|(new, old)| new.same_as(old));
+        let same = new.len() == old.len() && new.iter().zip(&old).all(|(new, old)| new.same_as(old));
         if !same {
             let selection = self.document.selection;
             self.document = Document::new(blocks);
@@ -2067,6 +2067,23 @@ impl Editor {
         math.collect()
     }
 
+    /// The icons of the pages that a text links to.
+    fn badges(&self, text: &RichText, size: Pixels, cx: &App) -> Vec<Badge> {
+        let workspace = &self.library.read(cx).workspace;
+        let mut before = None;
+        let found = text.ranges().filter_map(|(range, style)| {
+            let link = style.link.as_ref();
+            // A link may be split into runs of different styles.
+            if std::mem::replace(&mut before, link) == link {
+                return None;
+            }
+            let node = workspace.node(quire_core::links::page_of(link?)?)?;
+            let icon = small_icon(node, workspace.root(), Badge::side(size));
+            Some(Badge::new(range.start, icon))
+        });
+        found.collect()
+    }
+
     fn draw_code(
         &self,
         index: usize,
@@ -2326,6 +2343,7 @@ impl Editor {
         let id = block.id;
         let look = self.look(block, cx);
         let math = self.math(&block.text, &look, self.math_at_caret(index, focused), cx);
+        let badges = self.badges(&block.text, look.size, cx);
         let marks = self.marks.as_ref().filter(|(within, _)| *within == id);
         let marks = marks.map(|(_, marks)| marks.clone()).unwrap_or_default();
         let head = selection.head;
@@ -2345,6 +2363,7 @@ impl Editor {
         text_line(text, look)
             .wrong(wrong)
             .math(math)
+            .badges(badges)
             .marks(marks, passed)
             .placeholder(self.placeholder(index, focused))
             .selected(selected)
@@ -2763,9 +2782,11 @@ impl Editor {
                                 let math = self.math(text, &look, None, cx);
                                 let place = (id, 1 + row * table.columns() + column);
                                 let wrong = self.spelling.wrong(place, text, None, cx.entity_id(), cx);
+                                let badges = self.badges(text, look.size, cx);
                                 let cells = self.cells.clone();
                                 text_line(text.clone(), look)
                                     .math(math)
+                                    .badges(badges)
                                     .wrong(wrong)
                                     .report(move |laid| {
                                         cells.borrow_mut().insert((id, row, column), laid);

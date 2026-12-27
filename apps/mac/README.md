@@ -139,6 +139,12 @@ A calendar view can be shown in Apple Calendar: choose Show in Apple Calendar in
 Quire makes a calendar for it and keeps it up to date while it is open. It goes one way, so what is
 changed there is put back when Quire next changes it. Which views are shown is remembered on this Mac.
 
+## Spotlight
+
+Spotlight finds pages by their titles and by what is in them, and opens them in Quire. For Quire's alone,
+type `Quire` there and press Tab. It has the pages of the folder that is open, but not the templates.
+System Settings > Spotlight turns this off.
+
 ## Queries
 
 Type `/query` in a page for a table of all notes, to be narrowed down with filters. It is a code block

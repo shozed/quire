@@ -16,6 +16,7 @@ use gpui_component::TitleBar;
 use quire_core::Color;
 use quire_core::date::Stamp;
 use quire_core::store::{Node, Overview, Typeface, Workspace, file_name};
+use quire_core::watch::{Change, Sight};
 
 use crate::agenda::{Agenda, AgendaEvent};
 use crate::ask::{self, Trouble};
@@ -313,37 +314,6 @@ pub fn page_menu(
         .item("Move to Bin", "trash", Act::Trash)
 }
 
-/// A number that changes when anything in the folder does.
-fn picture(root: &std::path::Path) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    fn walk(folder: &std::path::Path, hasher: &mut DefaultHasher) {
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            return;
-        };
-        let mut entries: Vec<_> = entries.flatten().collect();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            name.hash(hasher);
-            let Ok(about) = entry.metadata() else {
-                continue;
-            };
-            if about.is_dir() {
-                walk(&entry.path(), hasher);
-            } else {
-                about.len().hash(hasher);
-                about.modified().ok().hash(hasher);
-            }
-        }
-    }
-    let mut hasher = DefaultHasher::new();
-    walk(root, &mut hasher);
-    hasher.finish()
-}
-
 impl Shell {
     pub fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Where the window is to be the next time.
@@ -441,7 +411,7 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |shell, window, cx| {
                 if window.is_window_active() {
-                    shell.refresh(cx);
+                    shell.refresh(None, cx);
                     if let Some(library) = &shell.library {
                         library.update(cx, |library, cx| library.retry_reminders(cx));
                     }
@@ -487,27 +457,31 @@ impl Shell {
         }
         // Other apps, and sync services, write to the folder too.
         self.watch = Some(cx.spawn(async move |shell, cx| {
-            let mut before = None;
+            let mut before: Option<Sight> = None;
             loop {
-                let root = folder.clone();
-                let look = cx.background_executor().spawn(async move { picture(&root) });
-                let now = Some(look.await);
-                if before.is_some()
-                    && now != before
-                    && shell.update(cx, |shell, cx| shell.refresh(cx)).is_err()
+                let (root, old) = (folder.clone(), before.take());
+                let look = cx.background_executor().spawn(async move {
+                    let now = Sight::of(&root);
+                    let change = old.and_then(|old| now.since(&old, &root));
+                    (now, change)
+                });
+                let (now, change) = look.await;
+                if let Some(change) = change
+                    && shell.update(cx, |shell, cx| shell.refresh(Some(&change), cx)).is_err()
                 {
                     break;
                 }
-                before = now;
+                before = Some(now);
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         }));
         cx.notify();
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Follows what was done to the folder, which is `change` if that is known.
+    fn refresh(&mut self, change: Option<&Change>, cx: &mut Context<Self>) {
         if let Some(library) = &self.library {
-            library.update(cx, |library, cx| library.refresh(cx));
+            library.update(cx, |library, cx| library.refresh(change, cx));
         }
         let gone = match (&self.tabs.here().place, &self.library) {
             (Place::Page(id), Some(library)) => library.read(cx).workspace.node(id).is_none(),

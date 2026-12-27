@@ -105,7 +105,7 @@ const SETTINGS: [Setting; 23] = [
     setting(Page::About, "Laura", TESTER),
     setting(Page::About, "Luiggi", TESTER),
 ];
-const TESTER: &str = "beta testers thanks credits website";
+const TESTER: &str = "early beta testers thanks credits website";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Found {

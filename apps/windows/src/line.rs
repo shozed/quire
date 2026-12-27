@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox,
+    AnyElement, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla,
     InspectorElementId, LayoutId, Pixels, Point, SharedString, StrikethroughStyle,
     Style as LayoutStyle, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, fill, point, px,
@@ -87,20 +87,46 @@ pub struct Math {
     pub drawn: Option<Drawn>,
 }
 
-/// What is laid out in place of a part of the text: blanks as wide as an equation, or a mark in
-/// place of nothing at all.
+/// The icon of a page, before the link to it that starts at `at`.
+pub struct Badge {
+    at: usize,
+    icon: AnyElement,
+    /// How wide it turns out, which emoji are in their own ways.
+    width: Pixels,
+}
+
+impl Badge {
+    pub fn new(at: usize, icon: AnyElement) -> Self {
+        Self { at, icon, width: px(0.) }
+    }
+
+    /// How large an icon is beside text of a size.
+    pub fn side(size: Pixels) -> Pixels {
+        size * 1.15
+    }
+}
+
+/// What is laid out in place of a part of the text: blanks as wide as an equation, or a mark or the
+/// blanks for an icon in place of nothing at all.
 struct Swap {
     /// Where its source is in the text.
     own: Range<usize>,
     /// Where it is in what is laid out.
     blank: Range<usize>,
+    put: Put,
+}
+
+enum Put {
+    Mark,
     /// The equation to draw there, and how wide its blanks are.
-    drawn: Option<(Drawn, Pixels)>,
+    Equation(Drawn, Pixels),
+    /// Which of the icons.
+    Badge(usize),
 }
 
 impl Swap {
     fn is_mark(&self) -> bool {
-        self.drawn.is_none()
+        matches!(self.put, Put::Mark)
     }
 }
 
@@ -202,7 +228,7 @@ impl Laid {
     pub fn over_equation(&self, place: Point<Pixels>) -> bool {
         self.bounds.contains(&place) && {
             let at = self.blank_at(place);
-            self.lines.swaps.iter().filter(|swap| !swap.is_mark()).any(|swap| {
+            self.lines.swaps.iter().filter(|swap| matches!(swap.put, Put::Equation(..))).any(|swap| {
                 let (left, right) = (self.blank_point(swap.blank.start), self.blank_point(swap.blank.end));
                 (swap.blank.start..=swap.blank.end).contains(&at)
                     && (left.y != right.y || (left.x..right.x).contains(&place.x))
@@ -281,6 +307,7 @@ pub struct TextLine {
     caret: Option<usize>,
     marked: Option<Range<usize>>,
     math: Vec<Math>,
+    badges: Vec<Badge>,
     marks: Vec<Mark>,
     passed: Option<(usize, usize)>,
     /// Words that are spelt wrong.
@@ -302,6 +329,7 @@ pub fn text_line(text: RichText, look: Look) -> TextLine {
         caret: None,
         marked: None,
         math: Vec::new(),
+        badges: Vec::new(),
         marks: Vec::new(),
         passed: None,
         wrong: Vec::new(),
@@ -336,6 +364,12 @@ impl TextLine {
     /// The equations in it, in order. Any that is left out shows its source.
     pub fn math(mut self, math: Vec<Math>) -> Self {
         self.math = math;
+        self
+    }
+
+    /// The icons before links to pages, in order.
+    pub fn badges(mut self, badges: Vec<Badge>) -> Self {
+        self.badges = badges;
         self
     }
 
@@ -445,6 +479,11 @@ impl TextLine {
         let mut out = Vec::new();
         for (range, style) in self.text.ranges() {
             out.extend(self.marks_at(range.start));
+            let badge = self.badges.iter().position(|badge| badge.at == range.start);
+            out.extend(badge.map(|index| Part {
+                run: TextRun { underline: None, strikethrough: None, ..self.run(0, style, false) },
+                shown: Shown::Badge(index, self.badges[index].width),
+            }));
             let math = self.math.iter().find(|math| math.range == range);
             if let Some(math) = math {
                 let mut run = self.run(range.len(), style, false);
@@ -492,6 +531,8 @@ enum Shown {
     Own,
     Drawn(Drawn),
     Mark(&'static str),
+    /// Which of the icons, and its width.
+    Badge(usize, Pixels),
 }
 
 /// Blanks at least as wide as `width` but hardly wider, which no line is broken within.
@@ -527,7 +568,7 @@ fn shape(
         at = own.end;
         let mut run = part.run.clone();
         let start = laid.len();
-        let drawn = match &part.shown {
+        let put = match &part.shown {
             Shown::Own => {
                 laid.push_str(&text[own]);
                 runs.push(run);
@@ -541,18 +582,26 @@ fn shape(
                 run.font = gpui::font(theme::FONT);
                 run.color = gpui::transparent_black();
                 laid.push_str(&blank);
-                Some((drawn, width))
+                Put::Equation(drawn, width)
             }
             Shown::Mark(mark) => {
                 laid.push_str(mark);
-                None
+                Put::Mark
+            }
+            Shown::Badge(index, width) => {
+                // With some room between it and the title.
+                let (blank, _) = blanks(*width + look.size * 0.16, look, window);
+                run.font = gpui::font(theme::FONT);
+                run.color = gpui::transparent_black();
+                laid.push_str(&blank);
+                Put::Badge(*index)
             }
         };
         run.len = laid.len() - start;
         swaps.push(Swap {
             own,
             blank: start..laid.len(),
-            drawn,
+            put,
         });
         runs.push(run);
     }
@@ -609,8 +658,12 @@ impl Element for TextLine {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, Shaping) {
+        for badge in &mut self.badges {
+            let room = size(AvailableSpace::MinContent, AvailableSpace::MinContent);
+            badge.width = badge.icon.layout_as_root(room, window, cx).width;
+        }
         let is_placeholder = self.text.is_empty();
         let (text, runs) = if is_placeholder {
             let look = Look {
@@ -658,9 +711,9 @@ impl Element for TextLine {
         bounds: Bounds<Pixels>,
         shaping: &mut Shaping,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> Vec<Hitbox> {
-        if !self.leads || shaping.is_placeholder {
+        if shaping.is_placeholder {
             return Vec::new();
         }
         let laid = Laid {
@@ -669,6 +722,17 @@ impl Element for TextLine {
             lines: shaping.lines.borrow().clone(),
             length: self.text.len(),
         };
+        let side = Badge::side(self.look.size);
+        for swap in &laid.lines.swaps {
+            if let Put::Badge(index) = swap.put {
+                let corner = laid.start_point(swap.blank.start);
+                let origin = corner + point(px(0.), ((self.look.line_height - side) / 2.).round());
+                self.badges[index].icon.prepaint_at(origin, window, cx);
+            }
+        }
+        if !self.leads {
+            return Vec::new();
+        }
         let is_page = |link: &String| link.starts_with("page:") || link.starts_with("wiki:");
         let links = self.text.ranges().filter(|(_, style)| style.link.as_ref().is_some_and(is_page));
         let boxes = links.flat_map(|(range, _)| laid.boxes(range));
@@ -738,7 +802,7 @@ impl Element for TextLine {
             }
         }
         for swap in &lines.swaps {
-            let (Some(line), Some((drawn, width))) = (laid.line_of(swap.blank.start), &swap.drawn) else {
+            let (Some(line), Put::Equation(drawn, width)) = (laid.line_of(swap.blank.start), &swap.put) else {
                 continue;
             };
             // By its end, as its start may also be the end of the row above.
@@ -747,6 +811,11 @@ impl Element for TextLine {
             let baseline = end.y + (line_height - ascent - descent) / 2. + ascent;
             let spare = (*width - drawn.advance()) / 2.;
             drawn.paint_at(point(end.x - *width + spare, baseline), window);
+        }
+        if !shaping.is_placeholder {
+            for badge in &mut self.badges {
+                badge.icon.paint(window, cx);
+            }
         }
         if let Some(at) = self.caret {
             let inset = px((f32::from(line_height - self.look.size) / 2. - 2.).max(0.));

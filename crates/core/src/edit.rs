@@ -1086,7 +1086,18 @@ impl Document {
         let count = new.len();
         self.blocks.splice(at..at, new);
         let mut last = at + count - 1;
-        if !self.blocks[last].kind.has_text() {
+        if matches!(self.blocks[last].kind, BlockKind::Image { .. } | BlockKind::File { .. }) {
+            // Hardly anyone goes on with a caption or the name of a file. The line below is an empty one,
+            // so that the next picture goes there and not further down.
+            let next = self.blocks.get(last + 1);
+            let empty = |next: &Block| {
+                next.kind == BlockKind::Paragraph && next.text.is_empty() && next.indent == base
+            };
+            if !next.is_some_and(empty) {
+                self.blocks.insert(last + 1, Block::default().indented(base));
+            }
+            last += 1;
+        } else if !self.blocks[last].kind.has_text() {
             // Leaves somewhere to go on typing.
             let next = self.blocks.get(last + 1);
             if next.is_none_or(|next| next.indent < base || !next.kind.has_text()) {
@@ -1343,6 +1354,8 @@ impl Document {
             block.indent -= least;
         }
         normalize(&mut blocks);
+        // Other apps would show what stands for space at the end of a line.
+        let blocks: Vec<Block> = blocks.iter().map(Block::trimmed).collect();
         markdown::write(&blocks)
     }
 
@@ -1627,6 +1640,21 @@ mod tests {
         document.enter();
         assert_eq!(document.blocks().len(), 3);
         assert_eq!(document.blocks()[2].indent, 0);
+    }
+
+    #[test]
+    fn the_caret_goes_below_a_picture() {
+        let picture = |name: &str| {
+            let kind = BlockKind::Image { source: name.into(), width: None };
+            vec![Block::new(kind, "")]
+        };
+        check("one‸\n\ntwo", |page| page.insert_blocks(picture("a.png")), "one\n\n![](a.png)\n\n‸\n\ntwo");
+        check("‸\n\ntwo", |page| page.insert_blocks(picture("a.png")), "![](a.png)\n\n‸\n\ntwo");
+        let two = |page: &mut Document| {
+            page.insert_blocks(picture("a.png"));
+            page.insert_blocks(picture("b.png"));
+        };
+        check("one‸", two, "one\n\n![](a.png)\n\n![](b.png)\n\n‸");
     }
 
     #[test]

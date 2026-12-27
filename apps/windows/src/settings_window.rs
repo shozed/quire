@@ -597,7 +597,7 @@ impl SettingsView {
             .gap(px(24.))
             .child(about)
             .child(section("Made With", self.mark(0, parts.into())))
-            .child(section("Beta Testers", self.mark(PARTS.len(), testers.into())))
+            .child(section("Early Testers", self.mark(PARTS.len(), testers.into())))
             .into_any_element()
     }
 

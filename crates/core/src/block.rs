@@ -182,6 +182,26 @@ impl Block {
         self
     }
 
+    fn is_prose(&self) -> bool {
+        self.kind.has_text() && !self.kind.is_verbatim()
+    }
+
+    /// Whether its text ends in code or an equation, of which each space counts.
+    fn ends_as_typed(&self) -> bool {
+        self.text.runs().last().is_some_and(|run| run.style.code || run.style.math)
+    }
+
+    /// Without the space after its last word.
+    pub(crate) fn trimmed(&self) -> Self {
+        let text = self.text.as_str();
+        let end = text.trim_end_matches(|c: char| c.is_whitespace() && c != '\n').len();
+        let mut block = self.clone();
+        if end < text.len() && self.is_prose() && !self.ends_as_typed() {
+            block.text = self.text.slice(0..end);
+        }
+        block
+    }
+
     /// Equal but for the running id.
     pub fn same_as(&self, other: &Block) -> bool {
         self.kind == other.kind
@@ -235,18 +255,29 @@ pub fn visible(blocks: &[Block]) -> Vec<bool> {
         .collect()
 }
 
-/// The blocks up to the last that has something to say. The empty lines after it are only where
-/// someone was about to write.
-pub fn written(blocks: &[Block]) -> &[Block] {
-    let blank = |block: &Block| {
-        block.kind == BlockKind::Paragraph
-            && block.text.is_empty()
-            && block.indent == 0
-            && block.color.is_none()
-            && block.background.is_none()
-    };
-    let end = blocks.iter().rposition(|block| !blank(block)).map_or(0, |last| last + 1);
-    &blocks[..end]
+/// The blocks as a file is to have them. The empty lines at the end are only where someone was about
+/// to write, and nobody sees the space after the last word of a text, for which other apps would show
+/// `&#32;`.
+pub fn written(blocks: &[Block]) -> Vec<Block> {
+    let mut blocks: Vec<Block> = blocks.iter().map(Block::trimmed).collect();
+    while let Some(last) = blocks.last_mut() {
+        let text = last.text.as_str();
+        let end = text.trim_end().len();
+        if last.is_prose() && end < text.len() && !last.ends_as_typed() {
+            last.text = last.text.slice(0..end);
+        }
+        let blank = last.kind == BlockKind::Paragraph
+            && last.text.is_empty()
+            && last.color.is_none()
+            && last.background.is_none();
+        // A column has to hold something.
+        let alone = blocks.iter().rev().nth(1).is_some_and(|above| above.kind.is_layout());
+        if !blank || alone {
+            break;
+        }
+        blocks.pop();
+    }
+    blocks
 }
 
 /// Makes any list a valid one. No block is more than one level deeper than the one before it;

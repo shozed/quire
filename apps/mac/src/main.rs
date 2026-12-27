@@ -41,6 +41,7 @@ mod shell;
 #[cfg(feature = "snapshot")]
 mod snapshot;
 mod spelling;
+mod spotlight;
 mod style_bar;
 mod symbols;
 mod tab_bar;
@@ -143,8 +144,12 @@ fn main() {
         }
     });
     let (told, mut links) = futures::channel::mpsc::unbounded::<Vec<String>>();
+    let found = told.clone();
     app.on_open_urls(move |urls| {
         told.unbounded_send(urls).ok();
+    });
+    spotlight::listen(move |page| {
+        found.unbounded_send(vec![calendar::link_to(page)]).ok();
     });
     app.run(|cx: &mut App| {
         tokens::init(cx);
