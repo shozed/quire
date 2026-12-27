@@ -28,7 +28,8 @@ pub struct Prefs {
     pub fonts: [Option<SharedString>; 3],
     /// Code within a line. Without one it has that of the text around it.
     pub code: Option<Color>,
-    pub colors: Palette,
+    /// In light and in dark, by `side`.
+    pub colors: [Palette; 2],
     /// What new pages have for an icon.
     pub icon: Option<String>,
     /// Whether the sidebar has large buttons for the calendar and the tasks, and for favourites.
@@ -82,9 +83,17 @@ pub fn font(face: Face) -> SharedString {
     own.unwrap_or_else(|| face.usual().into())
 }
 
+/// Which of the two palettes is that of light, or of dark.
+pub fn side(appearance: Appearance) -> usize {
+    match appearance {
+        Appearance::Light => 0,
+        Appearance::Dark => 1,
+    }
+}
+
 /// What was chosen for a colour, if it is not to be the system's.
-pub fn color(color: Color) -> Option<Hsla> {
-    PREFS.with_borrow(|prefs| prefs.colors[color as usize])
+pub fn color(color: Color, appearance: Appearance) -> Option<Hsla> {
+    PREFS.with_borrow(|prefs| prefs.colors[side(appearance)][color as usize])
 }
 
 /// Reads what was chosen before. To be called once there is an app to look it.
@@ -164,6 +173,8 @@ pub fn bytes(color: Hsla) -> (u8, u8, u8) {
     (byte(color.r), byte(color.g), byte(color.b))
 }
 
+const COLORS: [&str; 2] = ["colors", "dark_colors"];
+
 const FONTS: [&str; 3] = ["font", "serif_font", "mono_font"];
 
 impl Prefs {
@@ -180,9 +191,13 @@ impl Prefs {
                 Some(PLAIN) => None,
                 name => name.and_then(Color::parse).or(Some(Color::Red)),
             },
-            colors: Color::ALL.map(|color| {
-                let hex = json["colors"][color.name()].as_str()?;
-                Rgba::try_from(hex).ok().map(Hsla::from)
+            colors: COLORS.map(|key| {
+                // Before there were two, the one was for both.
+                let own = json.get(key).unwrap_or(&json[COLORS[0]]);
+                Color::ALL.map(|color| {
+                    let hex = own[color.name()].as_str()?;
+                    Rgba::try_from(hex).ok().map(Hsla::from)
+                })
             }),
             // A picture belongs to one folder.
             icon: text("icon")
@@ -203,18 +218,12 @@ impl Prefs {
     }
 
     fn write(&self) -> Json {
-        let colors = Color::ALL.iter().zip(&self.colors).filter_map(|(color, own)| {
-            let (red, green, blue) = bytes((*own)?);
-            Some((color.name().to_owned(), json!(format!("#{red:02x}{green:02x}{blue:02x}"))))
-        });
-        let colors = Json::Object(colors.collect());
         let mut json = json!({
             "appearance": self.appearance.map(|appearance| match appearance {
                 Appearance::Light => "light",
                 Appearance::Dark => "dark",
             }),
             "inline_code_color": self.code.map_or(PLAIN, Color::name),
-            "colors": colors,
             "icon": self.icon,
             "large_overviews": self.tiles.overviews,
             "large_favorites": self.tiles.favorites,
@@ -224,6 +233,13 @@ impl Prefs {
             "pdf_landscape": self.sheet.landscape,
             "pdf_text": self.sheet.text,
         });
+        for (key, own) in COLORS.into_iter().zip(&self.colors) {
+            let colors = Color::ALL.iter().zip(own).filter_map(|(color, own)| {
+                let (red, green, blue) = bytes((*own)?);
+                Some((color.name().to_owned(), json!(format!("#{red:02x}{green:02x}{blue:02x}"))))
+            });
+            json[key] = Json::Object(colors.collect());
+        }
         for (key, font) in FONTS.into_iter().zip(&self.fonts) {
             json[key] = json!(font.as_ref().map(|font| font.to_string()));
         }
@@ -237,8 +253,10 @@ mod tests {
 
     #[test]
     fn what_is_written_is_read_again() {
-        let mut colors = Palette::default();
-        colors[Color::Blue as usize] = Rgba::try_from("#12ab9f").ok().map(Hsla::from);
+        let mut colors = [Palette::default(); 2];
+        let blue = Rgba::try_from("#12ab9f").ok().map(Hsla::from);
+        colors[0][Color::Blue as usize] = blue;
+        colors[1][Color::Red as usize] = Rgba::try_from("#aa1133").ok().map(Hsla::from);
         let all = Prefs {
             colors,
             appearance: Some(Appearance::Dark),
@@ -255,5 +273,8 @@ mod tests {
         }
         assert_eq!(Prefs::read(&json!({"icon": "Attachments/a.png"})), Prefs::default());
         assert_eq!(Prefs::read(&Json::Null), Prefs::default());
+        // From before light and dark had their own.
+        let old = Prefs::read(&json!({"colors": {"blue": "#12ab9f"}}));
+        assert_eq!(old.colors.map(|colors| colors[Color::Blue as usize]), [blue; 2]);
     }
 }

@@ -192,7 +192,7 @@ pub struct Shell {
     asked: bool,
     focus: FocusHandle,
     /// The colours that the sidebar and the tabs are drawn in, which GPUI does not draw again.
-    colors: prefs::Palette,
+    colors: [prefs::Palette; 2],
     /// What the sidebar has large buttons for, and the day it was filled on, which they show.
     tiles: prefs::Tiles,
     day: Cell<NaiveDate>,

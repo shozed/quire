@@ -179,6 +179,21 @@ fn wiki(source: &str) -> Option<(Wiki<'_>, &str)> {
     Some((wiki, tail))
 }
 
+/// Says which view of a database is shown where its name does not. Obsidian leaves it out of the page.
+fn mark_view(id: &str) -> String {
+    // Two dashes could end the comment.
+    let mark = serde_json::json!({ "view": id }).to_string().replace("--", "-\\u002d");
+    format!(" <!--{mark}-->")
+}
+
+/// The id in such a mark.
+fn view_mark(text: &str) -> Option<String> {
+    let mark = text.trim().strip_prefix("<!--")?.strip_suffix("-->")?;
+    let mark: serde_json::Map<String, serde_json::Value> = serde_json::from_str(mark).ok()?;
+    let view = mark.get("view").filter(|_| mark.len() == 1)?;
+    view.as_str().map(str::to_owned)
+}
+
 fn plain(text: &str) -> String {
     write_inline(&RichText::from(text))
 }
@@ -282,17 +297,24 @@ impl Context<'_> {
 
     /// A whole line that is a page or a database set into this one, or an embedded file.
     fn take_line(&self, line: &str) -> Option<String> {
-        let (link, "") = wiki(line)? else {
+        let (link, rest) = wiki(line)?;
+        let marked = view_mark(rest);
+        if !rest.is_empty() && marked.is_none() {
             return None;
-        };
+        }
         let entry = self.places.find(link.path, self.from)?;
+        if marked.is_some() && !(link.embed && entry.id.is_some()) {
+            return None;
+        }
         match (&entry.id, link.embed) {
             (Some(id), true) => {
                 let target = (self.target)(id)?;
                 let views = target.views?;
-                let view = link.heading.and_then(|name| {
-                    views.iter().find(|(_, view)| view == name).map(|(id, _)| id.clone())
-                });
+                let named = link.heading.and_then(|name| views.iter().find(|(_, view)| view == name));
+                let own = marked.and_then(|own| views.iter().find(|(id, _)| *id == own));
+                // Someone may have put another name there since, and left the mark as it was.
+                let own = own.filter(|(_, own)| named.is_none_or(|(_, name)| name == own));
+                let view = own.or(named).map(|(id, _)| id.clone());
                 let view = serde_json::Value::from(view);
                 let title = plain(&target.title);
                 Some(format!("[{title}](page:{id}) <!--{{\"database\":{view}}}-->"))
@@ -381,13 +403,17 @@ impl Context<'_> {
             let page = (self.target)(target.strip_prefix("page:")?)?;
             let name = self.places.name(&page.path, self.from)?;
             let views = page.views?;
-            let view = view
-                .as_str()
-                .and_then(|view| views.iter().find(|(id, _)| id == view))
-                .filter(|(_, name)| !name.contains(['#', '^', '[', ']', '|']))
-                .map(|(_, name)| format!("#{name}"))
-                .unwrap_or_default();
-            return Some(format!("![[{name}{view}]]"));
+            let Some((view, called)) =
+                view.as_str().and_then(|view| views.iter().find(|(id, _)| id == view))
+            else {
+                return Some(format!("![[{name}]]"));
+            };
+            let fits = !called.is_empty() && !called.contains(['#', '^', '[', ']', '|']);
+            let heading = if fits { format!("#{called}") } else { String::new() };
+            // By its name alone, the first of those that are called the same would be found.
+            let first = views.iter().find(|(_, name)| name == called).is_some_and(|(id, _)| id == view);
+            let mark = if fits && first { String::new() } else { mark_view(view) };
+            return Some(format!("![[{name}{heading}]]{mark}"));
         }
         let path = read_target(target);
         let named = words(label).is_some_and(|label| label == last(&path));
@@ -674,7 +700,8 @@ mod tests {
             "c" => ("C#", "C#.md", None),
             _ => return None,
         };
-        let views = vec![("w1".into(), "Table".into()), ("w2".into(), "By Status".into())];
+        let views = [("w1", "Table"), ("w2", "By Status"), ("w3", "Table"), ("w--4", "A#B")];
+        let views = views.map(|(id, name)| (id.to_owned(), name.to_owned())).to_vec();
         Some(Target {
             title: title.into(),
             path: path.into(),
@@ -759,6 +786,16 @@ mod tests {
                 "[Tasks](page:d) <!--{\"database\":\"w2\"}-->",
             ),
             ("![[Tasks.base]]", "[Tasks](page:d) <!--{\"database\":null}-->"),
+            // The second of two that are called the same, and one whose name cannot be in a link.
+            (
+                "![[Tasks.base#Table]] <!--{\"view\":\"w3\"}-->",
+                "[Tasks](page:d) <!--{\"database\":\"w3\"}-->",
+            ),
+            (
+                "![[Tasks.base]] <!--{\"view\":\"w-\\u002d4\"}-->",
+                "[Tasks](page:d) <!--{\"database\":\"w--4\"}-->",
+            ),
+            ("![[Tasks.base#Table]]", "[Tasks](page:d) <!--{\"database\":\"w1\"}-->"),
             ("in [[Tasks.base|Tasks]]", "in [Tasks](page:d)"),
         ] {
             let body = if source.starts_with("[[#") {
@@ -787,6 +824,20 @@ mod tests {
             inside,
             "One\n\n[Trip](page:t) <!--{\"page\":true}-->\n\n- [Trip](page:t)\n"
         );
+    }
+
+    #[test]
+    fn a_mark_gives_way_to_the_name_of_another_view() {
+        let places = places();
+        let context = Context { places: &places, own: "t", from: "", target: &target };
+        for (source, wanted) in [
+            ("![[Tasks.base#By Status]] <!--{\"view\":\"w3\"}-->", "w2"),
+            ("![[Tasks.base#Renamed]] <!--{\"view\":\"w3\"}-->", "w3"),
+            ("![[Tasks.base#Table]] <!--{\"view\":\"gone\"}-->", "w1"),
+        ] {
+            let (body, _) = read(source, &context);
+            assert_eq!(body, format!("[Tasks](page:d) <!--{{\"database\":\"{wanted}\"}}-->"), "{source}");
+        }
     }
 
     #[test]

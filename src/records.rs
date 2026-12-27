@@ -1530,7 +1530,8 @@ impl Records {
                 }
             }
             Act::AddView(layout) => {
-                let view = View::new(layout.label(), layout);
+                let name = self.data(cx).map(|data| data.free_view_name(layout.label()));
+                let view = View::new(&name.unwrap_or_default(), layout);
                 let id = view.id.clone();
                 self.change(cx, |database| database.views.push(view));
                 self.use_view(id, cx);
@@ -1545,10 +1546,10 @@ impl Records {
                 self.start(Spot::View(id), Task::RenameView, &name, "Name", window, cx);
             }
             Act::CopyView(id) => {
-                let copy = self.data(cx).and_then(|data| data.view(&id)).map(|view| View {
-                    id: quire_core::fresh_id(),
-                    name: format!("{} copy", view.name),
-                    ..view.clone()
+                let copy = self.data(cx).and_then(|data| {
+                    let view = data.view(&id)?;
+                    let name = data.free_view_name(&format!("{} copy", view.name));
+                    Some(View { id: quire_core::fresh_id(), name, ..view.clone() })
                 });
                 if let Some(copy) = copy {
                     let id = copy.id.clone();

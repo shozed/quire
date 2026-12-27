@@ -1,6 +1,6 @@
 [package]
 name = "quire"
-version = "2027.1.17"
+version = "2027.1.18"
 edition = "2024"
 description = "Notes and databases in a folder of your own, native to the Mac"
 publish = false

@@ -91,33 +91,47 @@ pub fn system(color: Color) -> SystemColor {
 }
 
 pub fn ink(color: Color) -> Hsla {
-    prefs::color(color).unwrap_or_else(|| system_color(system(color)))
+    prefs::color(color, tokens::current_appearance()).unwrap_or_else(|| system_color(system(color)))
+}
+
+/// The same as it is in light or in dark, whichever of them there is now.
+pub fn ink_in(color: Color, appearance: Appearance) -> Hsla {
+    let own = prefs::color(color, appearance).or_else(|| system(color).try_resolve(appearance));
+    own.unwrap_or_else(|| system_color(system(color)))
 }
 
 /// The same for AppKit.
 pub fn ns_color(color: Color) -> Retained<NSColor> {
-    prefs::color(color).map_or_else(|| system(color).ns_color(), fixed)
+    chosen_or(color, move |_| system(color).ns_color())
 }
 
-/// The same for the sidebar, where the system has brighter colours than it has on a page.
-pub fn page_color(color: Color) -> Retained<NSColor> {
-    if let Some(own) = prefs::color(color) {
-        return fixed(own);
-    }
-    let system = system(color);
+/// What was chosen for a colour, and else what is given, in light and in dark. AppKit asks for it again
+/// when it goes from one to the other.
+fn chosen_or(
+    color: Color,
+    usual: impl Fn(Appearance) -> Retained<NSColor> + 'static,
+) -> Retained<NSColor> {
     let resolve = RcBlock::new(move |appearance: NonNull<NSAppearance>| {
         // SAFETY: AppKit gives one that lasts as long as the call.
         let appearance = Appearance::of(unsafe { appearance.as_ref() });
-        let color = system.try_resolve(appearance).map_or_else(|| system.ns_color(), fixed);
+        let color = prefs::color(color, appearance).map_or_else(|| usual(appearance), fixed);
         NonNull::new(Retained::autorelease_ptr(color)).expect("a colour is never null")
     });
     // SAFETY: What the block returns lives as long as AppKit's pool.
     unsafe { NSColor::colorWithName_dynamicProvider(None, &resolve) }
 }
 
+/// The same for the sidebar, where the system has brighter colours than it has on a page.
+pub fn page_color(color: Color) -> Retained<NSColor> {
+    let system = system(color);
+    chosen_or(color, move |appearance| {
+        system.try_resolve(appearance).map_or_else(|| system.ns_color(), fixed)
+    })
+}
+
 /// The same for what has white text on it. In the dark, the system's own would be too bright for that.
 pub fn deep_color(color: Color) -> Retained<NSColor> {
-    prefs::color(color).map_or_else(|| own_color(color), fixed)
+    chosen_or(color, move |_| own_color(color))
 }
 
 /// The same, whatever was chosen for it in the settings.
@@ -153,7 +167,7 @@ fn inked(name: &str, points: Pixels, color: Color) -> Option<tokens::Symbol> {
     }
     let kind = SymbolColor::Hierarchical(system(color));
     let mut drawn = sf_symbol_colored(name, points, FontWeight::NORMAL, &kind)?;
-    let Some(own) = prefs::color(color).map(prefs::bytes) else {
+    let Some(own) = prefs::color(color, tokens::current_appearance()).map(prefs::bytes) else {
         return Some(drawn);
     };
     let key = (drawn.image.id, own);

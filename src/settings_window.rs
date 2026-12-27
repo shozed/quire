@@ -371,28 +371,33 @@ impl SettingsView {
     }
 
     fn draw_colors(&self) -> AnyElement {
-        let changed = prefs::get().colors.iter().any(Option::is_some);
-        let wells = Color::ALL.map(|color| {
-            let well = native_color_well(color.name(), theme::ink(color))
+        let changed = prefs::get().colors.iter().flatten().any(Option::is_some);
+        let well = |color: Color, appearance: Appearance, side: usize| {
+            let id = ("color", side * Color::ALL.len() + color as usize);
+            native_color_well(id, theme::ink_in(color, appearance))
                 .style(ColorWellStyle::Minimal)
                 .supports_alpha(false)
                 .on_change(move |own, _, cx| {
                     // AppKit has a field there for no colour, which leaves the system's.
                     let own = Some(*own).filter(|own| own.a > 0.);
-                    prefs::change(cx, |prefs| prefs.colors[color as usize] = own);
-                });
+                    prefs::change(cx, |prefs| prefs.colors[side][color as usize] = own);
+                })
+        };
+        let small = |text: &'static str| {
+            div().text_size(px(11.)).text_color(theme::secondary()).child(text)
+        };
+        // The wells are as wide as the row, so what they are for stands above them.
+        let sides = [("Light", Appearance::Light), ("Dark", Appearance::Dark)].map(|(name, appearance)| {
+            let wells = Color::ALL.map(|color| {
+                let well = well(color, appearance, prefs::side(appearance));
+                div().flex().flex_col().items_center().gap(px(4.)).child(well).child(small(color.label()))
+            });
             div()
                 .flex()
                 .flex_col()
-                .items_center()
-                .gap(px(4.))
-                .child(well)
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme::secondary())
-                        .child(color.label()),
-                )
+                .gap(px(6.))
+                .child(name)
+                .child(div().flex().justify_between().children(wells))
         });
         let reset = native_button("reset-colors", "Reset")
             .enabled(changed)
@@ -400,7 +405,7 @@ impl SettingsView {
         div()
             .pb(px(10.))
             .child(row("Text, backgrounds, tags and icons", reset))
-            .child(div().flex().justify_between().children(wells))
+            .child(div().flex().flex_col().gap(px(12.)).children(sides))
             .into_any_element()
     }
 

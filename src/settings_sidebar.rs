@@ -134,7 +134,7 @@ const SETTINGS: [Setting; 23] = [
     setting(
         Pane::Colors,
         "Text and Tag Colours",
-        "colors backgrounds icons reset grey gray brown orange yellow green blue purple pink red",
+        "colors backgrounds icons reset light dark mode grey gray brown orange yellow green blue purple pink red",
     ),
     setting(Pane::Colors, "Inline Code", "color text red"),
     setting(Pane::Permissions, "Notifications", "reminders alerts remind"),
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn other_words_and_american_spelling_find_it_too() {
-        assert_eq!(titles("dark"), ["Look"]);
+        assert_eq!(titles("dark"), ["Look", "Text and Tag Colours"]);
         assert_eq!(titles("favorites"), ["Favourites"]);
         assert_eq!(titles("color"), ["Colours", "Text and Tag Colours", "Inline Code"]);
         assert_eq!(titles("big num"), ["Numbers on Buttons"]);

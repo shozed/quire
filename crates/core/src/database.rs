@@ -1216,6 +1216,16 @@ pub struct Group {
     pub rows: Vec<usize>,
 }
 
+/// `wanted`, or that with the first number after it that is not among the names.
+fn free<'a>(wanted: &str, names: impl Iterator<Item = &'a str> + Clone) -> String {
+    let taken = |name: &str| names.clone().any(|own| own.eq_ignore_ascii_case(name));
+    if !taken(wanted) {
+        return wanted.to_owned();
+    }
+    let mut numbered = (2..).map(|number| format!("{wanted} {number}"));
+    numbered.find(|name| !taken(name)).unwrap_or_default()
+}
+
 impl Database {
     pub fn property(&self, id: &str) -> Option<&Property> {
         self.properties.iter().find(|property| property.id == id)
@@ -1288,18 +1298,12 @@ impl Database {
 
     /// `wanted`, or that with the first number after it that no property is called yet.
     pub fn free_name(&self, wanted: &str) -> String {
-        let taken = |name: &str| {
-            self.properties
-                .iter()
-                .any(|property| property.name.eq_ignore_ascii_case(name))
-        };
-        if !taken(wanted) {
-            return wanted.to_owned();
-        }
-        (2..)
-            .map(|number| format!("{wanted} {number}"))
-            .find(|name| !taken(name))
-            .unwrap_or_default()
+        free(wanted, self.properties.iter().map(|property| property.name.as_str()))
+    }
+
+    /// The same for a view. Links know views by their names.
+    pub fn free_view_name(&self, wanted: &str) -> String {
+        free(wanted, self.views.iter().map(|view| view.name.as_str()))
     }
 
     pub fn add_property(&mut self, name: &str, kind: PropertyKind) -> String {
