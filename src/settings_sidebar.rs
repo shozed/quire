@@ -17,8 +17,8 @@ use objc2_app_kit::{
     NSControl, NSControlSize, NSControlTextEditingDelegate, NSScrollView, NSSearchField,
     NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItemAccessoryViewController,
     NSStringDrawing, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
-    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
-    NSTextFieldDelegate, NSTextView, NSView, NSWindow,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewStyle, NSTextFieldDelegate, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSArray, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSString, ns_string,
@@ -56,8 +56,14 @@ pub enum Pane {
 
 impl Pane {
     /// In the order of the sidebar.
-    const ALL: [Self; 6] =
-        [Self::General, Self::Sidebar, Self::Fonts, Self::Colors, Self::Permissions, Self::About];
+    const ALL: [Self; 6] = [
+        Self::General,
+        Self::Sidebar,
+        Self::Fonts,
+        Self::Colors,
+        Self::Permissions,
+        Self::About,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -84,11 +90,11 @@ impl Pane {
     fn color(self) -> Color {
         match self {
             Self::General => Color::Gray,
-            Self::Sidebar => Color::Purple,
-            Self::Fonts => Color::Orange,
-            Self::Colors => Color::Pink,
-            Self::Permissions => Color::Green,
-            Self::About => Color::Blue,
+            Self::Sidebar => Color::Blue,
+            Self::Fonts => Color::Blue,
+            Self::Colors => Color::Green,
+            Self::Permissions => Color::Red,
+            Self::About => Color::Gray,
         }
     }
 
@@ -119,30 +125,74 @@ const fn setting(pane: Pane, title: &'static str, words: &'static str) -> Settin
 
 /// Those of a page are in the order of its rows, which is how the row is known that was looked for.
 const SETTINGS: [Setting; 24] = [
-    setting(Pane::General, "Look", "appearance light dark mode theme system"),
+    setting(
+        Pane::General,
+        "Look",
+        "appearance light dark mode theme system",
+    ),
     setting(Pane::General, "Icon of New Pages", "emoji symbol default"),
-    setting(Pane::General, "Check Spelling", "spellcheck writing typing errors mistakes misspelled dictionary"),
-    setting(Pane::General, "Check for Updates", "new release upgrade latest"),
+    setting(
+        Pane::General,
+        "Check Spelling",
+        "spellcheck writing typing errors mistakes misspelled dictionary",
+    ),
+    setting(
+        Pane::General,
+        "Check for Updates",
+        "new release upgrade latest",
+    ),
     setting(Pane::General, "Check Automatically", "updates upgrade"),
-    setting(Pane::General, "Check When Opened", "updates upgrade launch start opening"),
-    setting(Pane::General, "Install Automatically", "updates upgrade download"),
-    setting(Pane::Sidebar, "Calendar and Tasks", "large big buttons tiles"),
-    setting(Pane::Sidebar, "Favourites", "large big buttons tiles favorites"),
-    setting(Pane::Sidebar, "Numbers on Buttons", "large big tiles counts badges"),
+    setting(
+        Pane::General,
+        "Check When Opened",
+        "updates upgrade launch start opening",
+    ),
+    setting(
+        Pane::General,
+        "Install Automatically",
+        "updates upgrade download",
+    ),
+    setting(
+        Pane::Sidebar,
+        "Calendar and Tasks",
+        "large big buttons tiles",
+    ),
+    setting(
+        Pane::Sidebar,
+        "Favourites",
+        "large big buttons tiles favorites",
+    ),
+    setting(
+        Pane::Sidebar,
+        "Numbers on Buttons",
+        "large big tiles counts badges",
+    ),
     setting(Pane::Fonts, "System Font", "typeface sans san francisco"),
     setting(Pane::Fonts, "Serif Font", "typeface new york"),
-    setting(Pane::Fonts, "Mono Font", "typeface monospace monospaced code menlo"),
+    setting(
+        Pane::Fonts,
+        "Mono Font",
+        "typeface monospace monospaced code menlo",
+    ),
     setting(
         Pane::Colors,
         "Text and Tag Colours",
         "colors backgrounds icons reset light dark mode grey gray brown orange yellow green blue purple pink red",
     ),
     setting(Pane::Colors, "Inline Code", "color text red"),
-    setting(Pane::Permissions, "Notifications", "reminders alerts remind"),
+    setting(
+        Pane::Permissions,
+        "Notifications",
+        "reminders alerts remind",
+    ),
     setting(Pane::Permissions, "Calendars", "apple calendar events"),
     setting(Pane::About, "GPUI", "made with github zed open source"),
     setting(Pane::About, "NativeGPUI", "made with github open source"),
-    setting(Pane::About, "Sparkle", "made with github open source updates"),
+    setting(
+        Pane::About,
+        "Sparkle",
+        "made with github open source updates",
+    ),
     setting(Pane::About, "Alex", TESTER),
     setting(Pane::About, "Ben", TESTER),
     setting(Pane::About, "Laura", TESTER),
@@ -194,7 +244,10 @@ impl Row {
 fn find(typed: &str) -> Vec<Row> {
     fn words(text: &str) -> Vec<String> {
         let words = text.split(|letter: char| !letter.is_alphanumeric());
-        words.filter(|word| !word.is_empty()).map(str::to_lowercase).collect()
+        words
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
     }
     let sought = words(typed);
     if typed.trim().is_empty() {
@@ -202,16 +255,24 @@ fn find(typed: &str) -> Vec<Row> {
     }
     let has = |texts: &[&str]| {
         let there: Vec<String> = texts.iter().flat_map(|text| words(text)).collect();
-        !sought.is_empty() && sought.iter().all(|word| there.iter().any(|other| other.starts_with(word)))
+        !sought.is_empty()
+            && sought
+                .iter()
+                .all(|word| there.iter().any(|other| other.starts_with(word)))
     };
-    let pages = Pane::ALL.into_iter().filter(|pane| has(&[pane.title(), pane.words()])).map(Row::Page);
+    let pages = Pane::ALL
+        .into_iter()
+        .filter(|pane| has(&[pane.title(), pane.words()]))
+        .map(Row::Page);
     let (named, others): (Vec<usize>, Vec<usize>) =
         (0..SETTINGS.len()).partition(|index| has(&[SETTINGS[*index].title]));
     let others = others.into_iter().filter(|index| {
         let Setting { pane, title, words } = SETTINGS[*index];
         has(&[title, words, pane.title()])
     });
-    let mut rows: Vec<Row> = pages.chain(named.into_iter().chain(others).map(Row::Found)).collect();
+    let mut rows: Vec<Row> = pages
+        .chain(named.into_iter().chain(others).map(Row::Found))
+        .collect();
     if rows.is_empty() {
         rows.push(Row::Nothing);
     }
@@ -271,7 +332,11 @@ impl SettingsSidebar {
     /// Has it say which page is shown. What was looked for goes on to be there if it leads to it.
     pub fn show(&self, pane: Pane) {
         self.0.ivars().pane.set(pane);
-        let leads = self.0.chosen().and_then(Row::goal).is_some_and(|(to, _)| to == pane);
+        let leads = self
+            .0
+            .chosen()
+            .and_then(Row::goal)
+            .is_some_and(|(to, _)| to == pane);
         if !leads {
             self.0.clear();
         }
@@ -409,7 +474,10 @@ impl Finder {
         field.setPlaceholderString(Some(ns_string!("Search Settings")));
         field.setControlSize(NSControlSize::Large);
         let table = NSTableView::new(main);
-        let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(main), ns_string!("QuireSettings"));
+        let column = NSTableColumn::initWithIdentifier(
+            NSTableColumn::alloc(main),
+            ns_string!("QuireSettings"),
+        );
         table.addTableColumn(&column);
         table.setColumnAutoresizingStyle(
             NSTableViewColumnAutoresizingStyle::LastColumnOnlyAutoresizingStyle,
@@ -436,9 +504,16 @@ impl Finder {
     /// Goes where the rows of NativeGPUI are, with the field above, under which they scroll.
     fn settle(&self, window: &NSWindow) -> Option<()> {
         let Parts { field, table } = self.ivars().parts.get()?;
-        let split = window.contentViewController()?.downcast::<NSSplitViewController>().ok()?;
+        let split = window
+            .contentViewController()?
+            .downcast::<NSSplitViewController>()
+            .ok()?;
         let item = split.splitViewItems().firstObject()?;
-        let scroll = item.viewController(self.mtm()).view().downcast::<NSScrollView>().ok()?;
+        let scroll = item
+            .viewController(self.mtm())
+            .view()
+            .downcast::<NSScrollView>()
+            .ok()?;
         scroll.setDocumentView(Some(table));
         let top = NSSplitViewItemAccessoryViewController::new(self.mtm());
         top.setAutomaticallyAppliesContentInsets(false);
@@ -457,7 +532,11 @@ impl Finder {
     }
 
     fn row(&self, index: NSInteger) -> Option<Row> {
-        self.ivars().rows.borrow().get(usize::try_from(index).ok()?).copied()
+        self.ivars()
+            .rows
+            .borrow()
+            .get(usize::try_from(index).ok()?)
+            .copied()
     }
 
     fn chosen(&self) -> Option<Row> {
@@ -465,7 +544,11 @@ impl Finder {
     }
 
     fn typed(&self) -> String {
-        let field = self.ivars().parts.get().map(|parts| parts.field.stringValue().to_string());
+        let field = self
+            .ivars()
+            .parts
+            .get()
+            .map(|parts| parts.field.stringValue().to_string());
         field.unwrap_or_default()
     }
 
@@ -504,7 +587,12 @@ impl Finder {
     /// Marks the page that is shown.
     fn point(&self) {
         let shown = Row::Page(self.ivars().pane.get());
-        let at = self.ivars().rows.borrow().iter().position(|row| *row == shown);
+        let at = self
+            .ivars()
+            .rows
+            .borrow()
+            .iter()
+            .position(|row| *row == shown);
         self.quietly(|| self.choose(at));
     }
 
@@ -517,7 +605,9 @@ impl Finder {
     fn choose(&self, index: Option<usize>) {
         if let (Some(parts), Some(index)) = (self.ivars().parts.get(), index) {
             let rows = NSIndexSet::indexSetWithIndex(index);
-            parts.table.selectRowIndexes_byExtendingSelection(&rows, false);
+            parts
+                .table
+                .selectRowIndexes_byExtendingSelection(&rows, false);
             reveal(&parts.table, index);
         }
     }
@@ -560,7 +650,9 @@ impl Finder {
         for index in 0..parts.table.numberOfRows() {
             if let Some(line) = parts.table.rowViewAtRow_makeIfNecessary(index, false) {
                 line.setEmphasized(true);
-                line.subviews().iter().for_each(|cell| cell.setNeedsDisplay(true));
+                line.subviews()
+                    .iter()
+                    .for_each(|cell| cell.setNeedsDisplay(true));
             }
         }
     }
@@ -596,14 +688,21 @@ impl Finder {
         if !self.typed().trim().is_empty() {
             right -= ARROW;
             let arrow = rect(right, middle(ARROW), ARROW, ARROW);
-            self.ivars().icons.draw(&Icon::Symbol("chevron.right"), arrow, 11., &faint);
+            self.ivars()
+                .icons
+                .draw(&Icon::Symbol("chevron.right"), arrow, 11., &faint);
             right -= GAP;
         }
         if place.is_none() {
             return write(row.title(), rect(left, 0., right - left, height), 13., &ink);
         }
         write(row.title(), rect(left, 5., right - left, 18.), 13., &ink);
-        write(pane.title(), rect(left, 22., right - left, 16.), 11., &faint);
+        write(
+            pane.title(),
+            rect(left, 22., right - left, 16.),
+            11.,
+            &faint,
+        );
     }
 }
 
@@ -614,14 +713,21 @@ fn framed(field: &NSSearchField) -> Retained<NSView> {
     let around = NSView::initWithFrame(NSView::alloc(field.mtm()), frame);
     around.addSubview(field);
     field.setTranslatesAutoresizingMaskIntoConstraints(false);
-    around.heightAnchor().constraintEqualToConstant(frame.size.height).setActive(true);
+    around
+        .heightAnchor()
+        .constraintEqualToConstant(frame.size.height)
+        .setActive(true);
     for (own, edge, gap) in [
         (field.leadingAnchor(), around.leadingAnchor(), SIDE),
         (field.trailingAnchor(), around.trailingAnchor(), -SIDE),
     ] {
-        own.constraintEqualToAnchor_constant(&edge, gap).setActive(true);
+        own.constraintEqualToAnchor_constant(&edge, gap)
+            .setActive(true);
     }
-    field.topAnchor().constraintEqualToAnchor_constant(&around.topAnchor(), ABOVE).setActive(true);
+    field
+        .topAnchor()
+        .constraintEqualToAnchor_constant(&around.topAnchor(), ABOVE)
+        .setActive(true);
     around
 }
 
@@ -661,7 +767,12 @@ fn reveal(table: &NSTableView, index: usize) {
 fn badge(pane: Pane, within: NSRect, icons: &Icons) {
     let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(within, CORNER, CORNER);
     tiles::shine(&theme::own_color(pane.color()), &path, (0.22, 0.), 90.);
-    icons.draw_solid(&Icon::Symbol(pane.symbol()), within, 12., &NSColor::whiteColor());
+    icons.draw_solid(
+        &Icon::Symbol(pane.symbol()),
+        within,
+        12.,
+        &NSColor::whiteColor(),
+    );
 }
 
 /// A line of text, in the middle from top to bottom.
@@ -752,13 +863,20 @@ define_class!(
 
 impl Entry {
     fn new(finder: &Finder, row: Row) -> Retained<Self> {
-        let ivars = CellIvars { finder: Weak::new(finder), row };
+        let ivars = CellIvars {
+            finder: Weak::new(finder),
+            row,
+        };
         let this = Self::alloc(finder.mtm()).set_ivars(ivars);
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         this.setAccessibilityElement(true);
         this.setAccessibilityRole(Some(unsafe { NSAccessibilityStaticTextRole }));
-        let page = row.goal().and_then(|(pane, place)| place.map(|_| pane.title()));
-        let title = page.map_or(row.title().to_owned(), |page| format!("{}, {page}", row.title()));
+        let page = row
+            .goal()
+            .and_then(|(pane, place)| place.map(|_| pane.title()));
+        let title = page.map_or(row.title().to_owned(), |page| {
+            format!("{}, {page}", row.title())
+        });
         let title = NSString::from_str(&title);
         this.setAccessibilityLabel(Some(&title));
         // SAFETY: Text can be the value of anything.
@@ -783,16 +901,30 @@ mod tests {
 
     #[test]
     fn pages_come_first_and_then_what_has_it_in_its_name() {
-        assert_eq!(titles("font"), ["Fonts", "System Font", "Serif Font", "Mono Font"]);
+        assert_eq!(
+            titles("font"),
+            ["Fonts", "System Font", "Serif Font", "Mono Font"]
+        );
         assert_eq!(titles("calendar"), ["Calendar and Tasks", "Calendars"]);
-        assert_eq!(titles("Sidebar"), ["Sidebar", "Calendar and Tasks", "Favourites", "Numbers on Buttons"]);
+        assert_eq!(
+            titles("Sidebar"),
+            [
+                "Sidebar",
+                "Calendar and Tasks",
+                "Favourites",
+                "Numbers on Buttons"
+            ]
+        );
     }
 
     #[test]
     fn other_words_and_american_spelling_find_it_too() {
         assert_eq!(titles("dark"), ["Look", "Text and Tag Colours"]);
         assert_eq!(titles("favorites"), ["Favourites"]);
-        assert_eq!(titles("color"), ["Colours", "Text and Tag Colours", "Inline Code"]);
+        assert_eq!(
+            titles("color"),
+            ["Colours", "Text and Tag Colours", "Inline Code"]
+        );
         assert_eq!(titles("big num"), ["Numbers on Buttons"]);
         assert_eq!(titles("version"), ["About"]);
         assert_eq!(titles("xyz"), ["No Results"]);
