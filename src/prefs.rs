@@ -36,6 +36,8 @@ pub struct Prefs {
     pub tiles: Tiles,
     /// Whether words that are wrong are marked.
     pub spelling: bool,
+    /// Whether to look for updates each time Quire is opened, and not only once a day.
+    pub updates_on_open: bool,
     /// What was chosen for the last PDF.
     pub sheet: Sheet,
 }
@@ -64,6 +66,7 @@ impl Default for Prefs {
             icon: None,
             tiles: Tiles::default(),
             spelling: true,
+            updates_on_open: false,
             sheet: Sheet::default(),
         }
     }
@@ -209,6 +212,7 @@ impl Prefs {
                 counts: json["large_counts"].as_bool().unwrap_or(true),
             },
             spelling: json["spelling"].as_bool().unwrap_or(true),
+            updates_on_open: json["updates_on_open"].as_bool().unwrap_or_default(),
             sheet: Sheet {
                 paper: text("pdf_paper").and_then(Paper::parse),
                 landscape: json["pdf_landscape"].as_bool().unwrap_or_default(),
@@ -229,6 +233,7 @@ impl Prefs {
             "large_favorites": self.tiles.favorites,
             "large_counts": self.tiles.counts,
             "spelling": self.spelling,
+            "updates_on_open": self.updates_on_open,
             "pdf_paper": self.sheet.paper.map(Paper::name),
             "pdf_landscape": self.sheet.landscape,
             "pdf_text": self.sheet.text,
@@ -265,6 +270,7 @@ mod tests {
             icon: Some("symbol:book.fill:blue".into()),
             tiles: Tiles { overviews: true, favorites: false, counts: false },
             spelling: false,
+            updates_on_open: true,
             sheet: Sheet { paper: Some(Paper::A5), landscape: true, text: 14 },
         };
         let plain = Prefs { code: None, ..Prefs::default() };

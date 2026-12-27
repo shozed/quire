@@ -15,10 +15,17 @@ thread_local! {
     static CONTROLLER: OnceCell<Retained<AnyObject>> = const { OnceCell::new() };
 }
 
-/// Begins to look for updates now and then. To be called once, when the app is up.
-pub fn start() {
+/// Begins to look for updates now and then, and also at once if that is wanted. To be called once, when
+/// the app is up.
+pub fn start(at_once: bool) {
     if let Some(controller) = load() {
         CONTROLLER.with(|own| own.set(controller).ok());
+    }
+    // Sparkle wants this right after it has begun, or its own times would be upset.
+    if at_once && checks() {
+        with(|updater| unsafe {
+            let _: () = msg_send![updater, checkForUpdatesInBackground];
+        });
     }
 }
 

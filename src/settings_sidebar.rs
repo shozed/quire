@@ -118,12 +118,13 @@ const fn setting(pane: Pane, title: &'static str, words: &'static str) -> Settin
 }
 
 /// Those of a page are in the order of its rows, which is how the row is known that was looked for.
-const SETTINGS: [Setting; 23] = [
+const SETTINGS: [Setting; 24] = [
     setting(Pane::General, "Look", "appearance light dark mode theme system"),
     setting(Pane::General, "Icon of New Pages", "emoji symbol default"),
     setting(Pane::General, "Check Spelling", "spellcheck writing typing errors mistakes misspelled dictionary"),
     setting(Pane::General, "Check for Updates", "new release upgrade latest"),
     setting(Pane::General, "Check Automatically", "updates upgrade"),
+    setting(Pane::General, "Check When Opened", "updates upgrade launch start opening"),
     setting(Pane::General, "Install Automatically", "updates upgrade download"),
     setting(Pane::Sidebar, "Calendar and Tasks", "large big buttons tiles"),
     setting(Pane::Sidebar, "Favourites", "large big buttons tiles favorites"),

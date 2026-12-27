@@ -25,7 +25,8 @@ Needs macOS, Rust and the Xcode Command Line Tools. Start it as an app bundle: a
 
 Updates are brought by [Sparkle](https://sparkle-project.org). Quire looks for them once a day in
 [quire-releases](https://github.com/shozed/quire-releases), and installs them when it is next quit. Settings
-has switches for both, and Quire > Check for Updates… looks at once.
+has switches for both, and one to look for them each time Quire is opened too. Quire > Check for Updates…
+looks at once.
 
 1. Give `Cargo.toml` the next version, in `crates/core` too.
 2. Run `scripts/release.sh "- What is new, in Markdown"`. The text is shown with the update, and can be

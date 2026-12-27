@@ -480,6 +480,10 @@ impl SettingsView {
                 updates::set_checks(*on);
                 window.refresh();
             });
+        let open = native_switch("updates-open", checks && prefs::get().updates_on_open)
+            .control_size(ControlSize::Small)
+            .enabled(checks)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.updates_on_open = *on));
         let install = native_switch("updates-install", checks && updates::installs())
             .control_size(ControlSize::Small)
             .enabled(checks)
@@ -490,6 +494,7 @@ impl SettingsView {
         vec![
             row(concat!("Quire ", env!("CARGO_PKG_VERSION")), now).into_any_element(),
             row("Check for updates automatically", check).into_any_element(),
+            row("Also check each time Quire is opened", open).into_any_element(),
             row("Install updates automatically", install).into_any_element(),
         ]
     }

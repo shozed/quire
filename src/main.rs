@@ -151,7 +151,7 @@ fn main() {
         keys::bind(cx);
         menus::install();
         prefs::load();
-        updates::start();
+        updates::start(prefs::get().updates_on_open);
         cx.on_action(|_: &keys::OpenSettings, cx| settings_window::open(None, cx));
         cx.on_action(|_: &keys::ToggleSpelling, cx| {
             prefs::change(cx, |prefs| prefs.spelling = !prefs.spelling);
