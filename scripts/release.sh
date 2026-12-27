@@ -39,7 +39,10 @@ if [ "$("$sparkle/bin/generate_keys" -p)" != "$(cat "$key")" ]; then
 fi
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-if curl -fsIL -o /dev/null "$home/releases/download/$version/appcast.xml" 2>/dev/null; then
+is_out() {
+  curl -fsIL -o /dev/null "$home/releases/download/$version/appcast.xml" 2>/dev/null
+}
+if is_out; then
   echo "$version is out already. Give Cargo.toml the next version first." >&2
   exit 1
 fi
@@ -74,17 +77,19 @@ XML
 # In a folder of its own, so that whatever is open in the copy is left alone. Anyone can read it, so
 # fetching goes without the key for GitHub.
 git -C "$there" fetch -q "$home.git" main
-main=$(git -C "$there" rev-parse FETCH_HEAD)
 work=$(mktemp -d)
 trap 'git -C "$there" worktree remove --force "$work"' EXIT
-git -C "$there" worktree add -q --detach "$work" "$main"
+git -C "$there" worktree add -q --detach "$work" FETCH_HEAD
 
 mkdir -p "$work/.github/workflows"
 cp scripts/publish.yml "$work/.github/workflows/"
 git -C "$work" add .github
 if ! git -C "$work" diff --cached --quiet; then
   git -C "$work" commit -qm "update the workflow"
-  main=$(git -C "$work" rev-parse HEAD)
+  # Before the release, and not with it: GitHub runs nothing for a branch that comes along with the
+  # workflow it is for.
+  git -C "$work" push -q origin HEAD:refs/heads/main
+  sleep 10
 fi
 
 mkdir -p "$work/release/files"
@@ -92,9 +97,20 @@ cp "dist/$zip" dist/appcast.xml "$work/release/files/"
 printf '%s' "$notes" > "$work/release/notes.md"
 git -C "$work" add --force release
 git -C "$work" commit -qm "release $version"
-# Both at once, to be asked for the key only once. The branch may be left from a try that failed.
-git -C "$work" push -q origin "$main:refs/heads/main" "+HEAD:refs/heads/release/$version"
+# The branch may be left from a try that failed.
+git -C "$work" push -q origin "+HEAD:refs/heads/release/$version"
 
 echo
-echo "Quire $version is on its way. It is out once this is done:"
-echo "  $home/actions"
+echo "Quire $version is on its way. GitHub makes the release now, which takes a minute or so."
+for _ in {1..36}; do
+  if is_out; then
+    echo "Quire $version is out:"
+    echo "  $home/releases/tag/$version"
+    exit
+  fi
+  sleep 5
+done
+echo "It is not out yet. See what became of it, or start it by hand with Run workflow, for the branch" >&2
+echo "release/$version:" >&2
+echo "  $home/actions/workflows/publish.yml" >&2
+exit 1
