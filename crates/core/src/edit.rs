@@ -1449,8 +1449,7 @@ fn shortcut(mark: &str, kind: &BlockKind) -> Option<BlockKind> {
         (_, kind) if *kind != BlockKind::Paragraph => None,
         ("-" | "*" | "+", _) => Some(BlockKind::Bullet),
         ("1." | "1)", _) => Some(BlockKind::Numbered),
-        (">", _) => Some(BlockKind::Toggle { open: true }),
-        ("\"" | "“" | "|", _) => Some(BlockKind::Quote),
+        (">" | "\"" | "“" | "|", _) => Some(BlockKind::Quote),
         ("$$", _) => Some(BlockKind::Equation),
         _ => None,
     }
@@ -1716,7 +1715,7 @@ mod tests {
             ("[] a", "- [ ] a‸"),
             ("- [] a", "- [ ] a‸"),
             ("\" a", "> a‸"),
-            ("> a", "- a‸ <!--{\"toggle\":true}-->"),
+            ("> a", "> a‸"),
             ("---a", "---\n\na‸"),
         ] {
             check("‸", |page| typed(page, source), after);

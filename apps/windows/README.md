@@ -107,6 +107,8 @@ Settings has large buttons for Calendar and Tasks, and for favourites. The calen
 today, that of the tasks how many are left, and that of a database how many rows it has that are not done;
 Settings can leave the numbers out. Right-click one to give it another colour.
 
+Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
+
 ## Templates
 
 Page > Use as Template makes a page one to start others from, with File > New from Template… (Ctrl+Alt+N). In

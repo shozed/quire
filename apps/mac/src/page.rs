@@ -937,6 +937,11 @@ impl Render for PageView {
                             editor.update(cx, |editor, cx| editor.press_beside(event, window, cx));
                         }
                     }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|page, _, window, cx| {
+                        if let Some(editor) = &page.editor {
+                            editor.update(cx, |editor, cx| editor.released(window, cx));
+                        }
+                    }))
                     .when(!has_cover, |page| page.pt(self.top))
                     .on_scroll_wheel(cx.listener(|page, event, _, cx| {
                         if page.bounce.wheel(event, &page.scroll) {

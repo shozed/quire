@@ -91,7 +91,9 @@ mod here {
         if let Some(home) = crate::settings::home() {
             let icon = home.join("quire.png");
             fs::create_dir_all(&home).ok();
-            if icon.exists() || fs::write(&icon, ICON).is_ok() {
+            // An older version may have left another there.
+            let same = fs::read(&icon).is_ok_and(|there| there == ICON);
+            if same || fs::write(&icon, ICON).is_ok() {
                 set(&own, "IconUri", &icon.to_string_lossy()).ok();
             }
         }

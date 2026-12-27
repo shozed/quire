@@ -29,6 +29,9 @@ Needs macOS, Rust and the Xcode Command Line Tools. Start it as an app bundle: a
 `assets/Assets.car`, the file macOS draws the icon from. It doesn't need Xcode. It only knows what this icon
 uses, and says so if there is more to one, such as a layer that was moved.
 
+Windows and Linux have the same book without its background. `swift scripts/icon.swift` at the top of the
+repository draws it from this one.
+
 ## Release
 
 Updates are brought by [Sparkle](https://sparkle-project.org). Quire looks for them once a day in
@@ -101,6 +104,8 @@ Settings has both under Permissions.
 Settings has large buttons for Calendar and Tasks, and for favourites, as in Reminders. The calendar's says
 how much there is today, that of the tasks how many are left, and that of a database how many rows it has
 that are not done; Settings can leave the numbers out. Right-click one to give it another colour.
+
+Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
 
 ## Templates
 

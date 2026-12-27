@@ -18,8 +18,8 @@ this page, or throw it away.
 - [ ] Select some text to style it, or type `**bold**` and `*italic*`
 - [x] Tick this off
 
-Start a line with `#` for a heading, `-` for a list, `[]` for a to-do, `>` for a toggle, or `\"` \
-for a quote. Tab moves a line in, and Shift-Tab moves it back out.
+Start a line with `#` for a heading, `-` for a list, `[]` for a to-do, or `>` for a quote. Tab moves \
+a line in, and Shift-Tab moves it back out.
 
 ## Moving things around
 

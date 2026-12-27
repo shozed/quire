@@ -213,6 +213,8 @@ struct State {
     /// The databases to see together, once any were chosen.
     calendar: Option<Vec<String>>,
     tasks: Option<Vec<String>>,
+    /// The pages whose to-do lists are to be seen among the tasks.
+    lists: Vec<String>,
     /// What tells the rows of a database from those of others there, where one was chosen.
     colors: BTreeMap<String, Color>,
     /// The colours of large buttons in the sidebar, by what they open, where one was chosen.
@@ -236,6 +238,8 @@ pub struct Workspace {
     places: Places,
     /// What links to each page or file, once that was asked for.
     linked: OnceLock<HashMap<String, Vec<String>>>,
+    /// The pages with something to do on them, once that was asked for.
+    listed: OnceLock<Vec<String>>,
     /// The path to this folder in the vault that it is part of; empty when it is the vault.
     vault: String,
     inline: HashMap<String, Inline>,
@@ -256,6 +260,15 @@ struct Inline {
     source: String,
     /// The same as a database.
     node: Node,
+}
+
+/// A line of a page that can be ticked off.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Todo {
+    /// Which of those on the page it is, from the top.
+    pub index: usize,
+    pub text: String,
+    pub done: bool,
 }
 
 /// What shows several databases at once.
@@ -552,6 +565,7 @@ impl Workspace {
             files: HashMap::new(),
             places: Places::default(),
             linked: OnceLock::new(),
+            listed: OnceLock::new(),
             vault: String::new(),
             inline: HashMap::new(),
             types: BTreeMap::new(),
@@ -996,6 +1010,7 @@ impl Workspace {
     /// Forgets what was worked out from files that are now others.
     fn outdate(&mut self) {
         self.linked = OnceLock::new();
+        self.listed = OnceLock::new();
         let inline = self.inline.values_mut().map(|inline| &mut inline.node);
         for node in self.nodes.values_mut().filter(|node| node.is_database()).chain(inline) {
             node.gathered = OnceLock::new();
@@ -2489,6 +2504,63 @@ impl Workspace {
         self.save_state()
     }
 
+    /// What there is to do on a page, but for lines that say nothing yet.
+    pub fn todos(&self, page: &str) -> Vec<Todo> {
+        let page = self.nodes.get(page).filter(|node| !node.is_database());
+        // Most pages have none, which is soon seen.
+        let Some(node) = page.filter(|node| ["[ ]", "[x]", "[X]"].iter().any(|mark| node.body.contains(mark))) else {
+            return Vec::new();
+        };
+        let blocks = markdown::read(&node.body).into_iter().filter_map(|block| match block.kind {
+            BlockKind::Todo { checked } => Some((checked, block.text.as_str().trim().to_owned())),
+            _ => None,
+        });
+        let todos = blocks.enumerate().map(|(index, (done, text))| Todo { index, text, done });
+        todos.filter(|todo| !todo.text.is_empty()).collect()
+    }
+
+    /// The pages with a to-do list, by title.
+    pub fn lists(&self) -> Vec<&Node> {
+        let listed = self.listed.get_or_init(|| {
+            let pages = self.nodes.keys().filter(|id| !self.is_template(id) && !self.todos(id).is_empty());
+            pages.cloned().collect()
+        });
+        self.by_title(listed)
+    }
+
+    /// Those of them that are to be seen among the tasks. Unlike databases, none are until they are chosen.
+    pub fn chosen_lists(&self) -> Vec<&Node> {
+        let mut chosen = self.by_title(&self.state.lists);
+        chosen.retain(|node| !self.is_template(&node.row.id) && !self.todos(&node.row.id).is_empty());
+        chosen
+    }
+
+    fn by_title(&self, ids: &[String]) -> Vec<&Node> {
+        let mut all: Vec<&Node> = ids.iter().filter_map(|id| self.nodes.get(id)).collect();
+        all.sort_by_key(|node| (node.title().to_lowercase(), node.row.id.clone()));
+        all
+    }
+
+    pub fn choose_list(&mut self, page: &str, on: bool) -> io::Result<()> {
+        self.state.lists.retain(|other| other != page);
+        if on {
+            self.state.lists.push(page.to_owned());
+        }
+        self.save_state()
+    }
+
+    /// Ticks a line of a page off, or no longer. Nothing happens if another has come in its place.
+    pub fn tick(&mut self, page: &str, todo: &Todo, done: bool) -> io::Result<()> {
+        let mut blocks = self.blocks(page);
+        let mut lines = blocks.iter_mut().filter(|block| matches!(block.kind, BlockKind::Todo { .. }));
+        let line = lines.nth(todo.index).filter(|block| block.text.as_str().trim() == todo.text);
+        let Some(line) = line else {
+            return Ok(());
+        };
+        line.kind = BlockKind::Todo { checked: done };
+        self.save_blocks(page, &blocks)
+    }
+
     /// The colour that was chosen for a database among others, whichever way they are seen.
     pub fn color(&self, id: &str) -> Option<Color> {
         self.state.colors.get(id).copied()
@@ -2775,6 +2847,7 @@ impl Workspace {
         self.state.trash.retain(|entry| entry.id != id);
         self.state.favorites.retain(|favorite| favorite != id);
         self.state.templates.retain(|template| template != id);
+        self.state.lists.retain(|list| list != id);
         self.state.colors.remove(id);
         self.state.tiles.remove(id);
         self.save_state()
@@ -4082,6 +4155,42 @@ views:
         workspace.choose(Overview::Tasks, &work, false).unwrap();
         assert!(workspace.chosen(Overview::Tasks).is_empty());
         assert_eq!(workspace.fitting(Overview::Tasks).len(), 2);
+    }
+
+    #[test]
+    fn to_do_lists_are_seen_once_they_are_chosen() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let todo = |text: &str, checked| Block::new(BlockKind::Todo { checked }, text);
+        let mut make = |title: &str, blocks: &[Block]| {
+            let id = workspace.add_page(None, title).unwrap();
+            workspace.save_blocks(&id, blocks).unwrap();
+            id
+        };
+        let house = make("House", &[todo("Sweep", false), todo("", false), Block::paragraph("Then"), todo("Mop", true)]);
+        make("code", &[Block::new(BlockKind::Code { language: String::new() }, "- [ ] no")]);
+        make("Empty", &[todo("", false)]);
+        let away = make("away", &[todo("Pack", false)]);
+        let titles = |nodes: Vec<&Node>| nodes.iter().map(|node| node.title().to_owned()).collect::<Vec<_>>();
+        assert_eq!(titles(workspace.lists()), ["away", "House"]);
+        assert!(workspace.chosen_lists().is_empty());
+        workspace.choose_list(&house, true).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(titles(workspace.chosen_lists()), ["House"]);
+        // Databases stay as they are, which is all of them.
+        assert!(workspace.state.tasks.is_none());
+
+        let todos = workspace.todos(&house);
+        let told: Vec<_> = todos.iter().map(|todo| (todo.index, todo.text.as_str(), todo.done)).collect();
+        assert_eq!(told, [(0, "Sweep", false), (2, "Mop", true)]);
+        workspace.tick(&house, &todos[0], true).unwrap();
+        workspace.tick(&house, &todos[1], false).unwrap();
+        // Another is there by now.
+        workspace.tick(&house, &Todo { index: 0, ..todos[1].clone() }, false).unwrap();
+        let workspace = folder.open();
+        assert_eq!(workspace.todos(&house).iter().map(|todo| todo.done).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(workspace.blocks(&house).len(), 4);
+        assert!(workspace.todos(&away).iter().all(|todo| !todo.done));
     }
 
     #[test]

@@ -115,6 +115,30 @@ impl Render for Dragged {
     }
 }
 
+/// The area between where the pointer was pressed and where it is held.
+#[derive(Clone, Copy)]
+struct Band {
+    from: Point<Pixels>,
+    /// How far the page was scrolled then.
+    scrolled: Point<Pixels>,
+    /// Nowhere until the pointer has moved, as it is only a click so far.
+    to: Option<Point<Pixels>>,
+    /// Whether it started below all blocks, where a click starts a new line.
+    below: bool,
+}
+
+impl Band {
+    /// Where it started, which moves along with the page.
+    fn start(&self, scrolled: Point<Pixels>) -> Point<Pixels> {
+        self.from + (scrolled - self.scrolled)
+    }
+
+    fn bounds(&self, scrolled: Point<Pixels>) -> Option<Bounds<Pixels>> {
+        let (one, other) = (self.start(scrolled), self.to?);
+        Some(Bounds::from_corners(one.min(&other), one.max(&other)))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Above,
@@ -187,8 +211,8 @@ pub struct Editor {
     laid: Rc<RefCell<HashMap<BlockId, Laid>>>,
     rows: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     selecting: bool,
-    /// Where the pointer was pressed beside the text, and at which block. Whole blocks are selected from there.
-    beside: Option<(BlockId, Point<Pixels>)>,
+    /// What is being spanned from outside the text, which selects whole blocks.
+    band: Option<Band>,
     /// Where the first of a row of clicks went. The marks it brings up move the text under the next.
     pressed: Pos,
     /// The Markdown marks on show, and the block that they are in.
@@ -366,7 +390,7 @@ impl Editor {
             laid: Rc::default(),
             rows: Rc::default(),
             selecting: false,
-            beside: None,
+            band: None,
             pressed: Pos::default(),
             marks: None,
             goal: None,
@@ -563,8 +587,7 @@ impl Editor {
             bottom.is_some_and(|bottom| event.position.y > bottom + px(8.))
         };
         if past {
-            self.document.start_below();
-            return self.touched(cx);
+            return self.start_band(event.position, true, cx);
         }
         if let Some((range, link)) = self.document.link_at(pos)
             && event.click_count == 1
@@ -596,10 +619,7 @@ impl Editor {
     /// blocks.
     pub fn press_beside(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.rows.borrow().values().copied().reduce(|all, row| all.union(&row));
-        let (x, y) = (event.position.x, event.position.y);
-        let is_beside = text.is_some_and(|text| {
-            (text.top()..text.bottom()).contains(&y) && !(text.left()..text.right()).contains(&x)
-        });
+        let is_beside = text.is_some_and(|text| !(text.left()..text.right()).contains(&event.position.x));
         if !is_beside {
             return;
         }
@@ -608,40 +628,69 @@ impl Editor {
         self.link = None;
         self.cell = None;
         self.goal = None;
-        let block = self.pos_at(event.position).block;
-        self.beside = Some((self.document.blocks()[block].id, event.position));
+        self.start_band(event.position, false, cx);
+    }
+
+    fn start_band(&mut self, from: Point<Pixels>, below: bool, cx: &mut Context<Self>) {
+        self.band = Some(Band { from, scrolled: self.scroll.offset(), to: None, below });
         self.selecting = true;
         cx.notify();
     }
 
-    fn released(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    /// Selects the blocks that the band is over, as far as `to`.
+    fn span(&mut self, mut band: Band, to: Point<Pixels>) {
+        /// Less is only an unsteady click.
+        const LEAST: Pixels = px(4.);
+        let from = band.start(self.scroll.offset());
+        if band.to.is_none() && (to.y - from.y).abs().max((to.x - from.x).abs()) < LEAST {
+            return;
+        }
+        band.to = Some(to);
+        self.band = Some(band);
+        let (top, bottom) = (from.y.min(to.y), from.y.max(to.y));
+        let touches = self.rows.borrow().values().any(|row| row.top() < bottom && top < row.bottom());
+        if touches {
+            self.document.pick(self.pos_at(from).block, self.pos_at(to).block);
+        } else {
+            self.unpick();
+        }
+    }
+
+    fn unpick(&mut self) {
+        if self.document.picked().is_some() {
+            self.document.place(self.document.selection.head, false);
+        }
+    }
+
+    pub fn released(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
         self.selecting = false;
-        self.beside = None;
+        match self.band.take() {
+            Some(Band { to: None, below: true, .. }) => {
+                self.document.start_below();
+                self.touched(cx);
+            }
+            Some(Band { to: None, .. }) => self.unpick(),
+            _ => {}
+        }
         cx.notify();
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        /// Less is only an unsteady click.
-        const LEAST: Pixels = px(4.);
         if !self.selecting {
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
             return self.released(window, cx);
         }
-        let head = self.pos_at(event.position);
-        match self.beside {
-            Some((block, from)) => {
-                let moved = (event.position.y - from.y).abs().max((event.position.x - from.x).abs());
-                if moved < LEAST && self.document.picked().is_none() {
-                    return;
-                }
-                let Some(anchor) = self.document.index_of(block) else {
-                    return self.released(window, cx);
-                };
-                self.document.pick(anchor, head.block);
+        match self.band {
+            Some(band) => self.span(band, event.position),
+            None => {
+                let head = self.pos_at(event.position);
+                self.document.place(head, true);
             }
-            None => self.document.place(head, true),
         }
         let view = self.scroll.bounds();
         // Dragging past an edge brings more of the page into view.
@@ -652,10 +701,27 @@ impl Editor {
         } else {
             px(0.)
         };
-        if past != px(0.) {
+        if past != px(0.) && self.band.is_none_or(|band| band.to.is_some()) {
             self.scroll_by(past);
         }
         cx.notify();
+    }
+
+    /// The area that is spanned, over all else on the page.
+    fn draw_band(&self) -> Option<impl IntoElement + use<>> {
+        let band = self.band.filter(|band| band.to.is_some())?;
+        let scroll = self.scroll.clone();
+        let area = canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                if let Some(bounds) = band.bounds(scroll.offset()) {
+                    let ink = theme::accent();
+                    window.paint_quad(gpui::fill(bounds, ink.opacity(0.08)));
+                    window.paint_quad(gpui::outline(bounds, ink.opacity(0.4), gpui::BorderStyle::Solid));
+                }
+            },
+        );
+        Some(area.absolute().size_0())
     }
 
     fn scroll_by(&self, distance: Pixels) {
@@ -3926,6 +3992,8 @@ impl Render for Editor {
             .pb(px(160.))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            // A quick click can be over before there is anything to follow the pointer.
+            .on_mouse_up(MouseButton::Left, cx.listener(|editor, _, window, cx| editor.released(window, cx)))
             .on_drop(cx.listener(|editor, paths: &ExternalPaths, _, cx| {
                 editor.add_files(paths.paths().to_vec(), cx);
             }))
@@ -4044,6 +4112,7 @@ impl Render for Editor {
             .children(bar)
             .children(math)
             .children(find)
+            .children(self.draw_band())
             .when(self.selecting, |page| page.child(follow(cx, Self::mouse_move, Self::released)))
             .child(
                 canvas(
