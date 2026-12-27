@@ -28,8 +28,8 @@ cp assets/Assets.car "$app/Contents/Resources/"
 
 # Updates are only for a Quire that knows the key they are signed with; scripts/release.sh --key makes it.
 updates=
-if [ -f scripts/update-key.pub ]; then
-  sparkle=$(scripts/sparkle.sh)
+if [ -f ../../scripts/update-key.pub ]; then
+  sparkle=$(../../scripts/sparkle.sh)
   framework="$app/Contents/Frameworks/Sparkle.framework"
   mkdir -p "$app/Contents/Frameworks"
   ditto "$sparkle/Sparkle.framework" "$framework"
@@ -43,7 +43,7 @@ if [ -f scripts/update-key.pub ]; then
     codesign --force --sign - "$framework/Versions/B/$part"
   done
   codesign --force --sign - "$framework"
-  updates="<key>SUPublicEDKey</key><string>$(cat scripts/update-key.pub)</string>
+  updates="<key>SUPublicEDKey</key><string>$(cat ../../scripts/update-key.pub)</string>
 	<key>SUFeedURL</key><string>https://raw.githubusercontent.com/shozed/quire-releases/main/appcast.xml</string>
 	<key>SUEnableAutomaticChecks</key><true/>
 	<key>SUAutomaticallyUpdate</key><true/>"

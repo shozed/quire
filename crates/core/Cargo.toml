@@ -1,6 +1,5 @@
 [package]
 name = "quire-core"
-version = "2027.1.19"
 edition = "2024"
 description = "Quire's document model and on-disk format, free of any UI"
 publish = false

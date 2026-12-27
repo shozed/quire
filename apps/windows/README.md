@@ -1,0 +1,171 @@
+# Quire
+
+Pages and databases in the manner of Notion, as a native Windows app. Written in Rust with
+[GPUI](https://github.com/zed-industries/zed) and WinUI 3 controls from
+[gpui-winui](https://crates.io/crates/gpui-winui).
+
+Commands and paths below are from this folder, `apps/windows`.
+
+## Build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\bundle.ps1            # makes dist\Quire\quire.exe
+powershell -ExecutionPolicy Bypass -File scripts\bundle.ps1 -Install   # and installs it for you
+powershell -ExecutionPolicy Bypass -File scripts\bundle.ps1 -For x64   # makes dist\Quire-x64\quire.exe
+```
+
+`-Install` puts it into `%LOCALAPPDATA%\Programs\Quire`, with a shortcut in the Start menu.
+
+`-For x64` or `-For arm64` builds for PCs of that kind on either kind. That needs its target once, by
+`rustup target add x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`, and the C++ build tools for it.
+
+Needs Windows 10 or 11 (Mica needs Windows 11 22H2), [Rust](https://rustup.rs), and the Visual Studio
+Build Tools with “Desktop development with C++” and a Windows SDK.
+
+`cargo test` runs the tests of the app, and in `..\..\crates\core` those of what it shares with the others.
+
+## Release
+
+Quire looks once a day for a newer version in [quire-releases](https://github.com/shozed/quire-releases), where
+the Mac version is as well, and puts it in place when it is next quit. Settings has switches for both, and one
+to look each time Quire is opened too. File > Check for Updates… looks at once.
+
+1. Give `Cargo.toml` the next version.
+2. Run `scripts\bundle.ps1 -For arm64` and `scripts\bundle.ps1 -For x64` on Windows. They make
+   `dist\quire-windows-arm64.exe` and `dist\quire-windows-x64.exe`.
+3. On the Mac that has the key of the updates in its Keychain, run
+   `scripts/release.sh quire-windows-arm64.exe quire-windows-x64.exe "- What is new, in Markdown"`. The text
+   can be left out.
+
+The script signs both and pushes them to quire-releases, by way of a copy of that repository beside that of
+Quire. The workflow there makes the release, or adds the files to the one that this version has already, as
+for the Mac. How the key and the copy are set up is said in the README of the Mac version.
+
+A program without its `.sig` file beside it in the release is passed over by Quire, and one with a wrong
+signature is refused. Versions before 2027.1.17 do not look for updates.
+
+## Where things are
+
+You choose the folder on first launch, and can change it with File > Choose Folder… (Ctrl+O).
+
+| In the folder | What it is |
+| --- | --- |
+| `Page.md` | A page, as Markdown with its properties at the top |
+| `Page/` | What is inside that page |
+| `Name.base` | A database: its properties and views |
+| `Name/*.md` | The rows of that database, each a page |
+| `Attachments/` | Pictures and files |
+| `.quire/` | The order of pages, favourites and the colours of their buttons, which pages are templates, and the bin |
+
+Files can be changed by other apps while Quire is open. If a page was changed in both places at
+once, the other version is kept beside it as a page of its own.
+
+## Equations
+
+Equations are set with the LaTeX on your computer: [MiKTeX](https://miktex.org/download) or TeX Live.
+Type `$x^2$` for one within a line, and `$$` and a space, or `/equation`, for one on a line of its own.
+Its source shows while the caret is in it, with a preview below. Enter ends it and Shift+Enter breaks a line within it.
+
+Packages such as `mhchem`, `siunitx`, `physics`, `cancel` and `tikz-cd` are loaded for equations that
+use them. If one is not installed, Quire shows the command that installs it.
+
+## Dates
+
+A date can be typed as `2026-01-31`, `20260131`, `31012026` or `31/01/2026`, with the day before the
+month, or as `tomorrow`. A time may follow, as in `31/01/2026 09:30`, and `→` or `to` makes a range.
+The switches below the calendar do the same. With an end date, click the first day and then the last one.
+Files always have it as `2026-01-31`.
+
+The date a row is due by can also have a reminder and come round again; both are set where its date is, and
+in the row's menu. With Custom Date, the reminder comes on a day and at a time of its own. Windows gives it,
+also while Quire is closed. When a row that repeats is ticked off, the next one is made below it.
+
+Windows has to allow the reminders. Settings has that under Permissions.
+
+## Sidebar
+
+Settings has large buttons for Calendar and Tasks, and for favourites. The calendar's says how much there is
+today, that of the tasks how many are left, and that of a database how many rows it has that are not done;
+Settings can leave the numbers out. Right-click one to give it another colour.
+
+## Templates
+
+Page > Use as Template makes a page one to start others from, with File > New from Template… (Ctrl+Alt+N). In
+a database, the templates are in the menu beside New, and are left out of its views.
+
+## Tabs
+
+Ctrl+T opens a tab and Ctrl+W closes it; Ctrl+Shift+W closes the window. Ctrl+click a link or a page in the
+pane to open it in a tab behind this one. Ctrl+Tab and Ctrl+Shift+Tab go through the tabs, Ctrl+1 to Ctrl+8
+show one by its place, and Ctrl+9 the last. Drag tabs to put them in order. They are there again when Quire is
+next opened.
+
+View > Open Split View… (Ctrl+Shift+D) shows another page beside what the tab shows, and so does Open in Split
+View in the sidebar's menu. Drag the line between the two to share the room. A link opens on its own side, and
+menus are about the side that was clicked last. A page is only ever on one side: opened on the other, the
+two change places.
+
+## Spelling
+
+Words are checked by Windows, in the languages that are set up there and have a dictionary. Right-click one
+with a red wave under it for corrections, or to ignore or learn it. Edit > Spelling goes to the next one (F7)
+and turns the marks off, as does Settings. Code, equations, links and addresses are left out.
+
+## PDF
+
+File > Export > PDF… asks for the paper, its orientation and the size of the text, and remembers them.
+
+## Calendar files
+
+A calendar view can be kept in an `.ics` file: choose Keep in a Calendar File… in the view's options, and
+subscribe to or import that file in another calendar app. Quire keeps it up to date while it is open. It goes
+one way. Which views are kept is remembered on this computer.
+
+## Queries
+
+Type `/query` in a page for a table of all notes, to be narrowed down with filters. It is a code block
+with the language `base`. Click Query above the table to see its text. Two other languages are read as
+well, for those who know them from Obsidian's plugins:
+
+- `dataview`: `TABLE` and `LIST`, with `FROM`, `WHERE`, `SORT`, `GROUP BY` and `LIMIT`. There is no
+  `TASK`, `CALENDAR` or `FLATTEN`, and fields within the text (`key:: value`) are not found.
+- `sqlseal`: `SELECT … FROM files`, with `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`, over the
+  properties of all notes. There are no joins, and no sums. A block with the language `sql` stays code.
+
+## Obsidian
+
+The folder is also an Obsidian vault, and a vault can be opened in Quire. Both can be open at once.
+
+- Pages link by name (`[[Page]]`), and links follow when a page is renamed or moved in Quire. Notes
+  made in Obsidian are only rewritten where you change them.
+- Databases are [Bases](https://help.obsidian.md/bases): columns, filters, sorting, groups, totals,
+  formulas and rollups work in both, and changes made in either show in the other. Boards need an
+  Obsidian that has the Kanban view; checked against 1.16.2.
+- A base that gathers notes, by tag, folder, link or any other filter, finds the same ones in Quire.
+  Its rows stay where they are; what is changed in a column is written to the note. Bases within a
+  page work too, as ` ```base ` or `![[Name.base#View]]`.
+- What Obsidian has no place for is kept under `quire:` in the `.base` file: colours of options,
+  the calendar and timeline (tables in Obsidian), the order of rows set by hand, the default view
+  (Obsidian opens the first).
+
+Where the two differ:
+
+- A formula that Obsidian cannot express, such as one with `sqrt` or `upper`, is left out of the
+  base, and so are filters on it. An empty number counts as 0 in Quire and as nothing in Obsidian.
+- Sorting by status goes by the order of the options in Quire and by the alphabet in Obsidian.
+- The last day of a date range is a property of its own, `Due (end)`.
+- Filters Quire has no words for are shown as they are, and can be removed.
+- Plugins of Obsidian do not run in Quire; what they need stays in the text. Queries are the exception.
+
+The app used to be called Sheaf. A `.sheaf/` folder is renamed when it is first opened, and `sheaf:`
+in a `.base` file is read, and becomes `quire:` when the database is next changed.
+
+A folder from before this, with `Name.database.json` files, is converted when it is first opened.
+What was there before is kept in `.quire/before Obsidian …`.
+
+## Source
+
+- `../../crates/core`: documents, Markdown, links, databases, bases, formulas, files. Nothing about the UI.
+- `src`: the app. `win.rs` has what only Windows can do: reminders, `quire:` links and pictures of
+  equations. `spelling.rs` asks the dictionaries of Windows, `sheet.rs` has its dialog for a PDF, and
+  `updates.rs` brings new versions.

@@ -9,10 +9,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-key=scripts/update-key.pub
-there=../quire-releases
+key=../../scripts/update-key.pub
+there=$(cd ../../.. && pwd)/quire-releases
 home=https://github.com/shozed/quire-releases
-sparkle=$(scripts/sparkle.sh)
+sparkle=$(../../scripts/sparkle.sh)
 
 if [ "${1:-}" = --key ]; then
   "$sparkle/bin/generate_keys" >/dev/null
@@ -25,7 +25,7 @@ fi
 
 notes=${1:-}
 if [ ! -d "$there/.git" ]; then
-  echo "There is no copy of quire-releases beside this folder. Get one with" >&2
+  echo "There is no copy of quire-releases beside Quire's own. Get one with" >&2
   echo "  git clone git@github.com:shozed/quire-releases.git $there" >&2
   exit 1
 fi

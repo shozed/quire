@@ -1,0 +1,13 @@
+# What it takes to compile and test Quire and to make its packages, for scripts/container.sh. Debian has the
+# libraries for both kinds of processor side by side, so that each is compiled for at full speed, whichever
+# this one is. What is made with its older glibc runs on all newer ones.
+FROM docker.io/library/debian:trixie-slim
+RUN dpkg --add-architecture amd64 && dpkg --add-architecture arm64 && apt-get update \
+  && libraries="libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev" \
+  && apt-get install -y --no-install-recommends ca-certificates curl clang lld cmake make pkg-config \
+    crossbuild-essential-amd64 crossbuild-essential-arm64 rpm makepkg zstd libarchive-tools fakeroot file \
+    $(for library in $libraries; do echo $library:amd64 $library:arm64; done) \
+  && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/opt/rustup PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN curl -fsSL https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --profile minimal -c clippy \
+  -t x86_64-unknown-linux-gnu -t aarch64-unknown-linux-gnu

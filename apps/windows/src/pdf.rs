@@ -1,0 +1,102 @@
+//! A page as a PDF, set from its HTML by Edge, which is part of Windows.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+
+use gpui::AsyncApp;
+
+use crate::sheet::Sheet;
+use crate::win;
+
+/// Pictures from elsewhere may never come.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Writes HTML to a PDF file. This takes a moment.
+pub async fn write(html: &str, on: Sheet, to: &Path, cx: &AsyncApp) -> Result<(), String> {
+    let (html, to) = (on_paper(html, on), to.to_owned());
+    cx.background_executor().spawn(async move { print(&html, &to) }).await
+}
+
+fn print(html: &str, to: &Path) -> Result<(), String> {
+    let edge = win::edge().ok_or("Microsoft Edge, which makes the PDF, could not be found")?;
+    let folder = env::temp_dir().join(format!("quire-pdf-{}", quire_core::fresh_id()));
+    let say = |error: std::io::Error| error.to_string();
+    let printed = (|| {
+        fs::create_dir_all(&folder).map_err(say)?;
+        let page = folder.join("page.html");
+        fs::write(&page, html).map_err(say)?;
+        let made = folder.join("page.pdf");
+        let mut command = Command::new(edge);
+        command
+            .args(["--headless=new", "--disable-gpu", "--no-first-run", "--no-pdf-header-footer"])
+            .args(["--disable-extensions"])
+            // One of its own, or it would hand this to a window of Edge that is open and end at once.
+            .arg(format!("--user-data-dir={}", folder.join("profile").display()))
+            .arg(format!("--print-to-pdf={}", made.display()))
+            .arg(&page)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = win::quiet(&mut command).spawn().map_err(say)?;
+        let start = Instant::now();
+        while child.try_wait().map_err(say)?.is_none() {
+            if start.elapsed() > PATIENCE {
+                child.kill().ok();
+                child.wait().ok();
+                return Err("Microsoft Edge did not come to an end with it".into());
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        if !made.exists() {
+            return Err("Microsoft Edge made nothing of it".into());
+        }
+        // The place it goes to may be on another drive.
+        fs::copy(&made, to).map_err(say)?;
+        Ok(())
+    })();
+    fs::remove_dir_all(&folder).ok();
+    printed
+}
+
+/// Paper is white, also at night, and has its margins from the sheet and not from the page. Nothing in the
+/// page is run. Edge has a switch for that too, but with it does not print.
+fn on_paper(html: &str, on: Sheet) -> String {
+    const POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">";
+    let (width, height) = on.size();
+    let style = format!(
+        "<style>:root{{color-scheme:light}}@page{{size:{width}pt {height}pt;margin:19mm}}\
+         @media print{{body{{margin:0;max-width:none;padding:0}}}}</style>"
+    );
+    match html.split_once("<head>").and_then(|(before, rest)| Some((before, rest.split_once("</head>")?))) {
+        Some((before, (head, after))) => format!("{before}<head>{POLICY}{head}{style}</head>{after}"),
+        None => format!("{POLICY}{style}{html}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet::Paper;
+
+    #[test]
+    fn a_page_for_paper_runs_nothing() {
+        let on = Sheet { paper: Some(Paper::A5), landscape: true, text: 12 };
+        let page = on_paper("<html><head><title>One</title></head><body>two</body></html>", on);
+        assert!(page.starts_with("<html><head><meta http-equiv=\"Content-Security-Policy\""));
+        assert!(page.contains("</style></head><body>two"));
+        assert!(page.contains("@page{size:595pt 420pt;margin:19mm}"));
+        assert!(on_paper("two", on).starts_with("<meta"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn edge_makes_a_pdf() {
+        let to = env::temp_dir().join(format!("quire-test-{}.pdf", quire_core::fresh_id()));
+        print("<html><head></head><body><h1>One</h1></body></html>", &to).unwrap();
+        let made = fs::read(&to).unwrap();
+        fs::remove_file(&to).ok();
+        assert!(made.starts_with(b"%PDF"));
+    }
+}

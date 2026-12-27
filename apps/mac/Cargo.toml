@@ -5,15 +5,15 @@ edition = "2024"
 description = "Notes and databases in a folder of your own, native to the Mac"
 publish = false
 
+# Of its own, as each app has the GPUI that goes with its controls.
 [workspace]
-members = ["crates/*"]
 
 [features]
 # Lets the app save pictures of its own window, for checking how it looks.
 snapshot = []
 
 [dependencies]
-quire-core = { path = "crates/core" }
+quire-core = { path = "../../crates/core" }
 native-gpui = { git = "https://github.com/Cafekery/NativeGPUI", rev = "63a384c" }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "90d8514059561f0e44af0a32e84e1c329cef3232" }
 # Shaders are compiled at launch, so that building does not need all of Xcode.

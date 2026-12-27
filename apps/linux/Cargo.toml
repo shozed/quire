@@ -1,0 +1,45 @@
+[package]
+name = "quire"
+version = "2027.1.19"
+edition = "2024"
+description = "Notes and databases in a folder of your own, native to Linux"
+publish = false
+
+# Of its own, as each app has the GPUI that goes with its controls.
+[workspace]
+
+[dependencies]
+quire-core = { path = "../../crates/core" }
+# The look and the settings of the desktop, for the widgets of gpui-component. All of these come from the
+# same release, or their types would not be the same.
+native-theme-gpui = { version = "0.8", features = ["native", "watch"] }
+gpui-component = "0.13"
+gpui-base = "0.13"
+gpui-kit-assets = "0.13"
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit", "wayland", "x11"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde_json = "1"
+futures = "0.3"
+# Notifications, and being only one at a time.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Checks who an update is from.
+ed25519-dalek = { version = "2", default-features = false }
+# Checks spelling with the dictionaries of Hunspell, some of which are in encodings of long ago.
+spellbook = "0.4"
+encoding_rs = "0.8"
+unicode-segmentation = "1"
+emojis = "0.9"
+# The version GPUI has, for handing it pictures.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# So that text can be bold in variable fonts, such as that of GNOME.
+[patch.crates-io]
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }

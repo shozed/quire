@@ -1,0 +1,35 @@
+# Builds from the sources that this file is among: scripts/bundle.sh --arch
+pkgname=quire
+pkgver=$(sed -n 's/^version = "\(.*\)"/\1/p' "${startdir:-.}/../../Cargo.toml" | head -1)
+pkgrel=1
+pkgdesc='Pages and databases in a folder of your own'
+arch=(x86_64 aarch64)
+url='https://github.com/shozed/quire'
+license=(custom)
+depends=(curl fontconfig freetype2 gcc-libs glibc hicolor-icon-theme libglvnd libxcb libxkbcommon libxkbcommon-x11
+  vulkan-icd-loader wayland xdg-desktop-portal xdg-user-dirs xdg-utils)
+makedepends=(cargo clang cmake pkgconf)
+optdepends=('vulkan-driver: drawing with the graphics card'
+  'hunspell-en_us: checking spelling, as with those of other languages'
+  'polkit: updates from within Quire'
+  'noto-fonts-emoji: emoji in colour'
+  'texlive-latex: equations'
+  'texlive-latexrecommended: equations'
+  'poppler: equations'
+  'chromium: pages as PDFs'
+  'python-weasyprint: pages as PDFs, without a browser')
+# As the profile of the sources has it.
+options=(!lto !debug)
+
+# With QUIRE_PROGRAM, it is of a program that is there already, which can be for another kind of processor.
+if [ -n "${QUIRE_PROGRAM:-}" ]; then options+=(!strip); fi
+
+build() {
+  if [ -n "${QUIRE_PROGRAM:-}" ]; then return; fi
+  cd "$startdir/../.."
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked
+}
+
+package() {
+  "$startdir/../../scripts/stage.sh" "${QUIRE_PROGRAM:-$srcdir/target/release/quire}" "$pkgdir/usr"
+}

@@ -183,8 +183,11 @@ impl Node {
     }
 }
 
+/// A path as it is written in files, which are the same on all systems.
 fn slashed(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    let path = path.to_string_lossy();
+    // Elsewhere a name can have such a stroke in it.
+    if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -404,16 +407,19 @@ fn fingerprint(text: &str) -> u64 {
 
 /// Gives a new file the birthday of the one it takes the place of, which Obsidian shows.
 fn keep_birthday(old: &Path, new: &Path) {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
+        #[cfg(target_os = "macos")]
         use std::os::macos::fs::FileTimesExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileTimesExt;
         if let Ok(born) = fs::metadata(old).and_then(|about| about.created())
             && let Ok(file) = fs::File::options().write(true).open(new)
         {
             file.set_times(fs::FileTimes::new().set_created(born)).ok();
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (old, new);
 }
 
@@ -434,8 +440,18 @@ fn write_whole(path: &Path, text: &str) -> io::Result<()> {
     written
 }
 
-/// A title as a file name that Finder, iCloud, links in Obsidian and other systems all accept.
-fn file_name(title: &str) -> String {
+/// Names that Windows keeps for devices, whatever comes after a full stop.
+const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim().to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let numbered = port.is_some_and(|port| port.len() == 1 && port.bytes().all(|byte| byte.is_ascii_digit()));
+    DEVICES.contains(&stem.as_str()) || numbered
+}
+
+/// A title as a file name that Windows, Finder, iCloud, links in Obsidian and other systems all accept.
+pub fn file_name(title: &str) -> String {
     let mut name: String = title.chars().map(in_file_name).collect();
     // File names end at 255 bytes; this leaves room for a number and an extension.
     while name.len() > 180 {
@@ -444,6 +460,8 @@ fn file_name(title: &str) -> String {
     let name = name.trim().trim_start_matches('.').trim_end_matches('.').trim();
     if name.is_empty() {
         UNTITLED.into()
+    } else if is_device(name) {
+        format!("{name}_")
     } else {
         name.into()
     }
@@ -2996,7 +3014,7 @@ mod tests {
                         walk(root, &path, out);
                     } else {
                         let path = path.strip_prefix(root).unwrap();
-                        out.push(path.to_string_lossy().into_owned());
+                        out.push(slashed(path));
                     }
                 }
             }
@@ -3017,18 +3035,37 @@ mod tests {
         nodes.map(|node| node.title().to_owned()).collect()
     }
 
+    /// Keeps a page from being written until what this gives is dropped.
+    #[cfg(unix)]
+    fn lock(folder: &Folder, _: &str) -> impl Drop {
+        use std::os::unix::fs::PermissionsExt;
+        struct Lock(PathBuf);
+        impl Drop for Lock {
+            fn drop(&mut self) {
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o500)).unwrap();
+        Lock(folder.0.clone())
+    }
+
+    /// As another program does that has the file open for itself.
+    #[cfg(windows)]
+    fn lock(folder: &Folder, file: &str) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(folder.0.join(file)).unwrap()
+    }
+
     #[test]
     fn what_could_not_be_saved_is_saved_later() {
-        use std::os::unix::fs::PermissionsExt;
         let folder = Folder::new();
         let mut workspace = folder.open();
         let page = workspace.add_page(None, "Page").unwrap();
-        let lock = |mode| fs::set_permissions(&folder.0, fs::Permissions::from_mode(mode)).unwrap();
         let words = [Block::paragraph("words")];
-        lock(0o500);
+        let lock = lock(&folder, "Page.md");
         let first = workspace.save_blocks(&page, &words);
         let second = workspace.save_blocks(&page, &words);
-        lock(0o700);
+        drop(lock);
         assert!(first.is_err() && second.is_err());
         workspace.save_blocks(&page, &words).unwrap();
         assert!(folder.open().markdown(&page).unwrap().contains("words"));
@@ -3086,6 +3123,21 @@ mod tests {
         // Reading alone leaves the file as its maker wrote it.
         let text = fs::read_to_string(folder.0.join("Outside.md")).unwrap();
         assert_eq!(text, "changed");
+    }
+
+    #[test]
+    fn lines_may_end_as_they_do_on_windows() {
+        let source = "---\nicon: \"x\"\nWords: a\n---\n\n# Top\n\none\ntwo  \nthree\n\n- a\n  - b\n- [ ] c\n\n```rust\nx\n\ny\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n> [!note] n\n> m\n\n$$\nx\n$$\n\nEnd\n";
+        let read = |source: &str| {
+            let folder = Folder::new();
+            fs::write(folder.0.join("Page.md"), source).unwrap();
+            let workspace = folder.open();
+            let id = workspace.nodes().next().unwrap().row.id.clone();
+            workspace.blocks(&id).into_iter().map(|block| format!("{:?} {:?}", block.kind, block.text)).collect::<Vec<_>>()
+        };
+        let plain = read(source);
+        assert!(plain.len() > 8 && plain.iter().all(|block| !block.contains("\\r")));
+        assert_eq!(read(&source.replace('\n', "\r\n")), plain);
     }
 
     #[test]

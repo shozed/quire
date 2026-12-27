@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Quire
+GenericName=Notes
+Comment=Pages and databases in a folder of your own
+Exec=quire %u
+Icon=app.quire.Quire
+Terminal=false
+Categories=Office;
+Keywords=notes;markdown;database;calendar;tasks;wiki;
+MimeType=x-scheme-handler/quire;
+StartupNotify=true
+StartupWMClass=app.quire.Quire
