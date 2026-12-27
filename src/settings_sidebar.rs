@@ -78,7 +78,7 @@ impl Pane {
 
     fn symbol(self) -> &'static str {
         match self {
-            Self::General => "gearshape.fill",
+            Self::General => "gear",
             Self::Sidebar => "sidebar.left",
             Self::Fonts => "textformat",
             Self::Colors => "paintpalette.fill",
