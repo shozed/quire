@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Signs Quire for Windows and releases it on https://github.com/shozed/quire-releases, where Quire finds
-# the update. For the Mac that has the key in its Keychain, once scripts\bundle.ps1 has made the programs
-# on Windows. Pass one or both, and what is new, in Markdown, if anything is to be said:
-#   scripts/release.sh quire-windows-arm64.exe quire-windows-x64.exe "- Tabs can be pinned"
+# the update. For the Mac that has the key in its Keychain, once scripts/bundle.sh has made the programs, or
+# scripts\bundle.ps1 on Windows. Pass one or both, and what is new, in Markdown, if anything is to be said:
+#   scripts/release.sh dist/quire-windows-arm64.exe dist/quire-windows-x64.exe "- Tabs can be pinned"
 #
 # They go there by way of the copy of that repository beside this one, on a branch of its own. The workflow
 # there makes the release of it, or adds them to the one that this version has already.
@@ -30,7 +30,7 @@ for given in "$@"; do
   esac
 done
 if [ ${#files[@]} = 0 ]; then
-  echo "Pass quire-windows-arm64.exe, quire-windows-x64.exe or both. scripts\\bundle.ps1 makes them." >&2
+  echo "Pass quire-windows-arm64.exe, quire-windows-x64.exe or both. scripts/bundle.sh makes them." >&2
   exit 1
 fi
 if [ ! -d "$there/.git" ]; then

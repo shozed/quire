@@ -24,6 +24,23 @@ Build Tools with “Desktop development with C++” and a Windows SDK.
 
 `cargo test` runs the tests of the app, and in `..\..\crates\core` those of what it shares with the others.
 
+### On a Mac or Linux
+
+```sh
+brew install container      # on a Mac; Podman and Docker do as well
+scripts/bundle.sh           # makes both programs, or one with --x64 or --arm64
+```
+
+They come out in the same places in `dist`. This is done in a container, with
+[llvm-mingw](https://github.com/mstorsjo/llvm-mingw) in place of Microsoft's compiler. The tools are in the
+image `quire-build-windows`, and what was compiled is in the volume of that name; `container volume delete
+quire-build-windows` gives the room back. The tests only run on Windows, and so does Quire, so try what comes
+out there before it is released.
+
+`packaging/shaders` has the shaders of GPUI, as Microsoft's compiler for them only runs on Windows. When a new
+GPUI has other ones, `scripts/bundle.sh` stops and says so. Then run
+`powershell -ExecutionPolicy Bypass -File scripts\shaders.ps1` on Windows, and commit what it changed.
+
 ## Release
 
 Quire looks once a day for a newer version in [quire-releases](https://github.com/shozed/quire-releases), where
@@ -31,11 +48,11 @@ the Mac version is as well, and puts it in place when it is next quit. Settings 
 to look each time Quire is opened too. File > Check for Updates… looks at once.
 
 1. Give `Cargo.toml` the next version.
-2. Run `scripts\bundle.ps1 -For arm64` and `scripts\bundle.ps1 -For x64` on Windows. They make
-   `dist\quire-windows-arm64.exe` and `dist\quire-windows-x64.exe`.
+2. Run `scripts/bundle.sh`, or on Windows `scripts\bundle.ps1 -For arm64` and `scripts\bundle.ps1 -For x64`.
+   They make `dist/quire-windows-arm64.exe` and `dist/quire-windows-x64.exe`.
 3. On the Mac that has the key of the updates in its Keychain, run
-   `scripts/release.sh quire-windows-arm64.exe quire-windows-x64.exe "- What is new, in Markdown"`. The text
-   can be left out.
+   `scripts/release.sh dist/quire-windows-arm64.exe dist/quire-windows-x64.exe "- What is new, in Markdown"`.
+   The text can be left out.
 
 The script signs both and pushes them to quire-releases, by way of a copy of that repository beside that of
 Quire. The workflow there makes the release, or adds the files to the one that this version has already, as
