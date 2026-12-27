@@ -41,8 +41,8 @@ everywhere else.
 
 Until `27.1` they were like `2027.1.22`, and releases were in
 [quire-releases](https://github.com/shozed/quire-releases). For those who still have one of these, `27.1` is there
-too, as `2027.1.23`, which `scripts/move.sh` does once. So that it counts as newer, the Mac app has a build number
-such as `2700.1.0`, and the package for Fedora an epoch. Both have to stay.
+too, as `2027.1.23`. So that it counts as newer, the Mac app has a build number such as `2700.1.0`, and the package
+for Fedora an epoch. Both have to stay.
 
 ## Release
 
