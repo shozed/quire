@@ -4,6 +4,8 @@
 %{?quire_program:%global __os_install_post %{nil}}
 
 Name:           quire
+# Until 27.1 versions were like 2027.1.22, which is higher. This comes before the version, and has to stay.
+Epoch:          1
 Version:        %{?quire_version}%{!?quire_version:0}
 Release:        1%{?dist}
 Summary:        Pages and databases in a folder of your own

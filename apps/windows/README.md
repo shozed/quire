@@ -43,22 +43,21 @@ GPUI has other ones, `scripts/bundle.sh` stops and says so. Then run
 
 ## Release
 
-Quire looks once a day for a newer version in [quire-releases](https://github.com/shozed/quire-releases), where
-the Mac version is as well, and puts it in place when it is next quit. Settings has switches for both, and one
+Quire looks once a day for a newer version in [the releases](https://github.com/shozed/quire/releases) of this
+repository, where the Mac version is as well, and puts it in place when it is next quit. Settings has switches for both, and one
 to look each time Quire is opened too. File > Check for Updates… looks at once.
 
 All systems are released at once by [`../../scripts/release.sh`](../../README.md#release). For Windows alone:
 
-1. Give `Cargo.toml` the next version.
+1. Give `Cargo.toml` the next version, commit that and push `main`.
 2. Run `scripts/bundle.sh`, or on Windows `scripts\bundle.ps1 -For arm64` and `scripts\bundle.ps1 -For x64`.
    They make `dist/quire-windows-arm64.exe` and `dist/quire-windows-x64.exe`.
 3. On the Mac that has the key of the updates in its Keychain, run
    `scripts/release.sh dist/quire-windows-arm64.exe dist/quire-windows-x64.exe "- What is new, in Markdown"`.
    The text can be left out.
 
-The script signs both and pushes them to quire-releases, by way of a copy of that repository beside that of
-Quire. The workflow there makes the release, or adds the files to the one that this version has already, as
-for the Mac. How the key and the copy are set up is said in the README of the Mac version.
+The script signs both and pushes them to GitHub, where a workflow makes the release, or adds the files to the
+one that this version has already, as for the Mac. How the key is set up is said in the README of the Mac version.
 
 A program without its `.sig` file beside it in the release is passed over by Quire, and one with a wrong
 signature is refused. Versions before 2027.1.17 do not look for updates.

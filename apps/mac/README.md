@@ -35,26 +35,26 @@ repository draws it from this one.
 ## Release
 
 Updates are brought by [Sparkle](https://sparkle-project.org). Quire looks for them once a day in
-[quire-releases](https://github.com/shozed/quire-releases), and installs them when it is next quit. Settings
+[the releases](https://github.com/shozed/quire/releases) of this repository, and installs them when it is next quit. Settings
 has switches for both, and one to look for them each time Quire is opened too. Quire > Check for Updates…
 looks at once.
 
 All systems are released at once by [`../../scripts/release.sh`](../../README.md#release). For the Mac alone:
 
-1. Give `Cargo.toml` the next version.
+1. Give `Cargo.toml` the next version, commit that and push `main`.
 2. Run `scripts/release.sh "- What is new, in Markdown"`. The text is shown with the update, and can be
    left out, or changed on GitHub later.
 
-The script builds Quire, signs the update and pushes both to quire-releases, by way of a copy of that
-repository beside that of Quire. A workflow there, `../../scripts/publish.yml`, makes the release. If that version has
-a release already, as for Windows or Linux, the files are added to it.
+The script builds Quire, signs the update and pushes both to a branch `release/<version>`. The workflow
+[`publish.yml`](../../.github/workflows/publish.yml) makes the release of it and removes that branch. If that
+version has a release already, as for Windows or Linux, the files are added to it. It also keeps the branch
+`updates`, which has nothing but the `appcast.xml` that Sparkle reads.
 
 A release without an `appcast.xml` is passed over by Quire. Deleting a release brings back the one before
 it, but does not take the update from those who have it.
 
 This has to be set up once:
 
-- `git clone git@github.com:shozed/quire-releases.git ../../../quire-releases`
 - `scripts/release.sh --key` makes the key that updates are signed with. It stays in the Keychain, and its
   public half, `../../scripts/update-key.pub`, goes into Git. Keep a copy: without the key, no Quire that is out
   there can be updated. Without the public half, Quire is built without updates.

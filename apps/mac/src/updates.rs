@@ -10,6 +10,9 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{msg_send, sel};
 use objc2_foundation::{NSBundle, NSString, ns_string};
 
+/// Of this Quire, as people see it.
+pub const VERSION: &str = quire_core::version_shown(env!("CARGO_PKG_VERSION"));
+
 thread_local! {
     /// What Sparkle calls the controller. It has the updater, and its windows.
     static CONTROLLER: OnceCell<Retained<AnyObject>> = const { OnceCell::new() };

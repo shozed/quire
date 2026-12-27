@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Quire for all systems and releases all of it at once on https://github.com/shozed/quire-releases,
+# Builds Quire for all systems and releases all of it at once on https://github.com/shozed/quire,
 # where Quire finds the update. What is new can be passed as text, in Markdown:
 #   scripts/release.sh "- Tabs can be pinned"
 #
@@ -36,14 +36,14 @@ if is_out "$version"; then
   echo "$version is out already. Give the Cargo.toml of each app the next version first." >&2
   exit 1
 fi
-check_releasing
+check_releasing mac windows linux
 
 if [ -z "$built" ]; then scripts/bundle.sh; fi
 
 folder=$(mktemp -d)
 for app in mac windows linux; do "apps/$app/scripts/release.sh" --into "$folder"; done
 echo
-echo "Quire $version, to be released:"
+echo "Quire $(tag_of "$version"), to be released:"
 (cd "$folder" && du -h -- * | grep -v '\.sig$')
-publish "$folder" "$version" "release $version" "$notes"
+publish "$folder" "$version" "release $(tag_of "$version")" "$notes"
 rm -r "$folder"

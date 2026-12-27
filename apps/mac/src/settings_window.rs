@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyDownEvent, Render, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div,
-    img, prelude::*, px, size,
+    KeyDownEvent, Render, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, canvas, div, img, prelude::*, px, size,
 };
 use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_family};
 use native_gpui::{
@@ -286,13 +286,13 @@ fn section(title: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
         .child(group(rows))
 }
 
-fn row(title: &'static str, control: impl IntoElement) -> gpui::Div {
+fn row(title: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
     div()
         .flex()
         .items_center()
         .gap_3()
         .min_h(px(40.))
-        .child(div().flex_1().min_w_0().child(title))
+        .child(div().flex_1().min_w_0().child(title.into()))
         .child(control)
 }
 
@@ -524,7 +524,7 @@ impl SettingsView {
                 window.refresh();
             });
         vec![
-            row(concat!("Quire ", env!("CARGO_PKG_VERSION")), now).into_any_element(),
+            row(format!("Quire {}", updates::VERSION), now).into_any_element(),
             row("Check for updates automatically", check).into_any_element(),
             row("Also check each time Quire is opened", open).into_any_element(),
             row("Install updates automatically", install).into_any_element(),
@@ -608,7 +608,7 @@ impl SettingsView {
             .text_size(px(26.))
             .font_weight(FontWeight::BOLD)
             .child("Quire");
-        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let version = format!("Version {}", updates::VERSION);
         let about = div()
             .flex()
             .flex_col()

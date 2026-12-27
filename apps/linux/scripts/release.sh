@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Signs Quire for Linux and releases it on https://github.com/shozed/quire-releases, where Quire finds the
+# Signs Quire for Linux and releases it on https://github.com/shozed/quire, where Quire finds the
 # update. For the Mac that has the key in its Keychain, once all of it has been made:
 #   scripts/bundle.sh --fedora --arch --x64 --arm64
 # It takes what is in dist of the version in Cargo.toml. Pass what is new, in Markdown, if anything is to be
@@ -34,8 +34,8 @@ if [ "${1:-}" = --into ]; then
   for index in "${!files[@]}"; do sign "${files[$index]}" "$2" "${names[$index]}"; done
   exit
 fi
-check_releasing
+check_releasing linux
 folder=$(mktemp -d)
 for index in "${!files[@]}"; do sign "${files[$index]}" "$folder" "${names[$index]}"; done
-publish "$folder" "$version" "release $version for Linux" "${1:-}"
+publish "$folder" "$version" "release $(tag_of "$version") for Linux" "${1:-}"
 rm -r "$folder"

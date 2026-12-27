@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Quire and releases it on https://github.com/shozed/quire-releases, where Quire finds the update.
+# Builds Quire and releases it on https://github.com/shozed/quire, where Quire finds the update.
 # What is new can be passed as text, in Markdown: scripts/release.sh "- Tabs can be pinned"
 #
 # For all systems at once there is ../../scripts/release.sh. That passes --into and a folder, which gets what
@@ -30,20 +30,25 @@ else
     echo "$version is out already. Give Cargo.toml the next version first." >&2
     exit 1
   fi
-  check_releasing
+  check_releasing mac
   scripts/bundle.sh --no-install
 fi
 if [ ! -d dist/Quire.app ]; then
   echo "There is no dist/Quire.app. scripts/bundle.sh --no-install makes it." >&2
   exit 1
 fi
-check_version dist/Quire.app/Contents/Info.plist "$version"
+tag=$(tag_of "$version")
+if [ "$(plutil -extract CFBundleShortVersionString raw dist/Quire.app/Contents/Info.plist)" != "$tag" ]; then
+  echo "dist/Quire.app is not of $tag, which is the version in Cargo.toml." >&2
+  exit 1
+fi
 codesign --verify --deep --strict dist/Quire.app
 
 zip=quire-macOS-arm64.zip
 rm -f "dist/$zip"
 ditto -c -k --keepParent dist/Quire.app "dist/$zip"
 signature=$("$sparkle/bin/sign_update" "dist/$zip")
+build=$(plutil -extract CFBundleVersion raw dist/Quire.app/Contents/Info.plist)
 system=$(plutil -extract LSMinimumSystemVersion raw dist/Quire.app/Contents/Info.plist)
 
 cat > dist/appcast.xml <<XML
@@ -52,13 +57,13 @@ cat > dist/appcast.xml <<XML
   <channel>
     <title>Quire</title>
     <item>
-      <title>$version</title>
+      <title>$tag</title>
       <pubDate>$(LC_ALL=C date "+%a, %d %b %Y %H:%M:%S %z")</pubDate>
-      <sparkle:version>$version</sparkle:version>
-      <sparkle:shortVersionString>$version</sparkle:shortVersionString>
+      <sparkle:version>$build</sparkle:version>
+      <sparkle:shortVersionString>$tag</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$system</sparkle:minimumSystemVersion>
       <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-      <enclosure url="$home/releases/download/$version/$zip" type="application/octet-stream" $signature/>
+      <enclosure url="$home/releases/download/$tag/$zip" type="application/octet-stream" $signature/>
     </item>
   </channel>
 </rss>
@@ -70,5 +75,5 @@ if [ -n "$folder" ]; then
 fi
 folder=$(mktemp -d)
 cp "dist/$zip" dist/appcast.xml "$folder/"
-publish "$folder" "$version" "release $version" "${1:-}"
+publish "$folder" "$version" "release $tag" "${1:-}"
 rm -r "$folder"

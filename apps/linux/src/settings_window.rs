@@ -382,7 +382,7 @@ fn draw_updates(cx: &App) -> Vec<AnyElement> {
         .items_center()
         .gap_3()
         .min_h(px(60.))
-        .child(div().flex_1().min_w_0().child(concat!("Quire ", env!("CARGO_PKG_VERSION"))).children(status))
+        .child(div().flex_1().min_w_0().child(format!("Quire {}", updates::VERSION)).children(status))
         .child(now);
     // Of a package, only the system can make another.
     let asks = (there && !quiet).then(|| "Your system asks for your password for that".to_owned());
@@ -754,7 +754,7 @@ impl SettingsView {
 
     fn draw_about(&self) -> AnyElement {
         let name = div().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::BOLD).child("Quire");
-        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let version = format!("Version {}", updates::VERSION);
         let words = div()
             .flex_1()
             .min_w_0()

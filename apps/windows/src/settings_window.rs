@@ -309,7 +309,7 @@ fn draw_updates(cx: &App) -> Vec<AnyElement> {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(concat!("Quire ", env!("CARGO_PKG_VERSION")))
+                .child(format!("Quire {}", updates::VERSION))
                 .children(updates::status(cx).map(|doing| status.child(doing))),
         )
         .child(now);
@@ -583,7 +583,7 @@ impl SettingsView {
             line(index.next().map(portrait), name, page, "Visit Website", place)
         });
         let name = div().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("Quire");
-        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let version = format!("Version {}", updates::VERSION);
         let words = div()
             .flex_1()
             .min_w_0()

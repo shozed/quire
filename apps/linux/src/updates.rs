@@ -18,13 +18,15 @@ use serde_json::Value as Json;
 use crate::ask::{self, Trouble};
 use crate::{linux, prefs, settings};
 
-const RELEASES: &str = "https://api.github.com/repos/shozed/quire-releases/releases?per_page=50";
+const RELEASES: &str = "https://api.github.com/repos/shozed/quire/releases?per_page=50";
 /// The public half of the key, in Base64. The other is only where Quire is released.
 const KEY: &str = include_str!("../../../scripts/update-key.pub");
 /// What the files for this kind of computer are called in a release. The signature of each is beside it.
 const FILE: &str = if cfg!(target_arch = "aarch64") { "quire-linux-arm64" } else { "quire-linux-x64" };
 const SIGNATURE: &str = ".sig";
 const OWN: &str = env!("CARGO_PKG_VERSION");
+/// Of this Quire, as people see it.
+pub const VERSION: &str = quire_core::version_shown(env!("CARGO_PKG_VERSION"));
 
 /// Before the first look, while there is enough to do.
 const SOON: Duration = Duration::from_secs(15);
@@ -241,7 +243,7 @@ async fn look(asked: bool, cx: &mut AsyncApp) {
         Ok(Some(release)) => release,
         Ok(None) if asked => {
             remember_look();
-            let detail = format!("{OWN} is the newest version.");
+            let detail = format!("{VERSION} is the newest version.");
             return ask::says("Quire is up to date".into(), detail, cx).await;
         }
         Ok(None) => return remember_look(),
@@ -261,8 +263,8 @@ async fn look(asked: bool, cx: &mut AsyncApp) {
     if !quietly {
         let title = format!("Quire {version} is available");
         let detail = match brief(&release.notes) {
-            notes if notes.is_empty() => format!("You have {OWN}."),
-            notes => format!("You have {OWN}. What is new:\n\n{notes}"),
+            notes if notes.is_empty() => format!("You have {VERSION}."),
+            notes => format!("You have {VERSION}. What is new:\n\n{notes}"),
         };
         set(Doing::Asking, cx);
         let wanted = ask::offers(title, detail, "Install and Restart", "Later", cx).await;
@@ -382,7 +384,13 @@ fn wait_for(process: u32, most: Duration) {
 // ---------------------------------------------------------------- looking
 
 fn numbers(version: &str) -> Option<Vec<u32>> {
-    version.trim_start_matches('v').split('.').map(|part| part.parse().ok()).collect()
+    let parts = version.trim_start_matches('v').split('.');
+    let mut numbers: Vec<u32> = parts.map(|part| part.parse().ok()).collect::<Option<_>>()?;
+    // 27.1 is the same as 27.1.0.
+    while numbers.last() == Some(&0) {
+        numbers.pop();
+    }
+    Some(numbers)
 }
 
 /// The newest release that has this file, if it is newer than `own`.
@@ -596,6 +604,12 @@ mod tests {
         assert_eq!(choose(&all, "2027.1.17", &other), None);
         assert_eq!(choose(&all, "2027.2.10", &file), None);
         assert_eq!(choose(&json!({ "message": "not found" }), "2027.1.17", &file), None);
+        // Versions had the whole year once. 27.1 is there for them as 2027.1.23, in the repository they look in.
+        assert!(choose(&json!([release("2027.1.23", &both)]), "2027.1.22", &file).is_some());
+        let all = json!([release("27.1.10", &both), release("27.1.9", &both), release("27.1", &both)]);
+        assert_eq!(choose(&all, "27.1.0", &file).unwrap().version, "27.1.10");
+        assert_eq!(choose(&all, "27.1.10", &file), None);
+        assert_eq!(choose(&json!([release("27.1", &both)]), "27.1.0", &file), None);
     }
 
     #[test]

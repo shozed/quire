@@ -79,8 +79,8 @@ Some of it is done by other programs, which only have to be there for that:
 
 ## Release
 
-Quire looks once a day for a newer version in [quire-releases](https://github.com/shozed/quire-releases), where
-the versions for the Mac and for Windows are as well. If it was installed as a package, the new one goes to dnf
+Quire looks once a day for a newer version in [the releases](https://github.com/shozed/quire/releases) of this
+repository, where the versions for the Mac and for Windows are as well. If it was installed as a package, the new one goes to dnf
 or pacman, once you have said so and given your password. Otherwise it is put in place when Quire is next quit.
 Settings has switches for that, and one to look each time Quire is opened too. Check for Updates… in the main
 menu looks at once. A Quire in a folder that you may not write to, or on an image-based Fedora, is not updated by
@@ -88,14 +88,13 @@ itself.
 
 All systems are released at once by [`../../scripts/release.sh`](../../README.md#release). For Linux alone:
 
-1. Give `Cargo.toml` the next version.
+1. Give `Cargo.toml` the next version, commit that and push `main`.
 2. Run `scripts/bundle.sh --fedora --arch --x64 --arm64`. It makes the four packages, and the programs alone.
 3. On the Mac that has the key of the updates in its Keychain, run
    `scripts/release.sh "- What is new, in Markdown"`. The text can be left out.
 
-The script signs all six and pushes them to quire-releases, by way of a copy of that repository beside that of
-Quire. The workflow there makes the release, or adds the files to the one that this version has already, as
-for the Mac. How the key and the copy are set up is said in the README of the Mac version.
+The script signs all six and pushes them to GitHub, where a workflow makes the release, or adds the files to the
+one that this version has already, as for the Mac. How the key is set up is said in the README of the Mac version.
 
 A file without its `.sig` beside it in the release is passed over by Quire, and one with a wrong signature is
 refused. Versions for Linux before 2027.1.19 do not look for updates.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Signs Quire for Windows and releases it on https://github.com/shozed/quire-releases, where Quire finds
+# Signs Quire for Windows and releases it on https://github.com/shozed/quire, where Quire finds
 # the update. For the Mac that has the key in its Keychain, once scripts/bundle.sh has made the programs, or
 # scripts\bundle.ps1 on Windows. Pass one or both, and what is new, in Markdown, if anything is to be said:
 #   scripts/release.sh dist/quire-windows-arm64.exe dist/quire-windows-x64.exe "- Tabs can be pinned"
@@ -45,8 +45,8 @@ if [ -n "$folder" ]; then
   for file in "${files[@]}"; do sign "$file" "$folder" "$(basename "$file")"; done
   exit
 fi
-check_releasing
+check_releasing windows
 folder=$(mktemp -d)
 for file in "${files[@]}"; do sign "$file" "$folder" "$(basename "$file")"; done
-publish "$folder" "$version" "release $version for Windows" "$notes"
+publish "$folder" "$version" "release $(tag_of "$version") for Windows" "$notes"
 rm -r "$folder"

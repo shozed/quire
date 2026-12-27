@@ -11,8 +11,7 @@ use crate::menu::MenuEntry;
 use crate::menus::{self, Here};
 use crate::settings_window::{credits, group, sheet_page};
 use crate::theme;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+use crate::updates::VERSION;
 
 enum Subject {
     App,

@@ -19,6 +19,9 @@ cargo build ${args[@]+"${args[@]}"}
 
 app=dist/Quire.app
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Until 27.1 versions were like 2027.1.22, and Sparkle never goes back to a lower one. So it goes by a number that
+# nobody else sees, which is 2700.1.0 for 27.1.
+build=$((${version%%.*} * 100)).${version#*.}
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-target}/$profile/quire" "$app/Contents/MacOS/Quire"
@@ -44,7 +47,7 @@ if [ -f ../../scripts/update-key.pub ]; then
   done
   codesign --force --sign - "$framework"
   updates="<key>SUPublicEDKey</key><string>$(cat ../../scripts/update-key.pub)</string>
-	<key>SUFeedURL</key><string>https://raw.githubusercontent.com/shozed/quire-releases/main/appcast.xml</string>
+	<key>SUFeedURL</key><string>https://raw.githubusercontent.com/shozed/quire/updates/appcast.xml</string>
 	<key>SUEnableAutomaticChecks</key><true/>
 	<key>SUAutomaticallyUpdate</key><true/>"
 fi
@@ -63,8 +66,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>CFBundleName</key><string>Quire</string>
 	<key>CFBundleDisplayName</key><string>Quire</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>$version</string>
-	<key>CFBundleVersion</key><string>$version</string>
+	<key>CFBundleShortVersionString</key><string>${version%.0}</string>
+	<key>CFBundleVersion</key><string>$build</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key><string>26.0</string>
 	<key>NSHighResolutionCapable</key><true/>
