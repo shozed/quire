@@ -11,7 +11,7 @@ for given in "$@"; do
   case "$given" in
   mac | windows | linux) ;;
   *)
-    sed -n '2,/^set/{/^#/s/^# \{0,1\}//p;}' "$0" >&2
+    sed -n '2,/^set/{/^#/s/^# \{0,1\}//p;}' scripts/bundle.sh >&2
     exit 1
     ;;
   esac
@@ -31,6 +31,10 @@ for app in "$@"; do
   linux) options=(--fedora --arch --x64 --arm64) ;;
   esac
   echo "==> $app"
+  # Cargo.lock has the version of Quire itself as well. Where nothing in there may change, a new one in
+  # Cargo.toml would not build.
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' "apps/$app/Cargo.toml" | head -1)
+  sed -i '' "/^name = \"quire\"\$/{n;s/^version = .*/version = \"$version\"/;}" "apps/$app/Cargo.lock"
   started=$(mktemp)
   if "apps/$app/scripts/bundle.sh" ${options[@]+"${options[@]}"}; then
     # Older versions stay in there, so only what is from now is told.

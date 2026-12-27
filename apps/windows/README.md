@@ -47,6 +47,8 @@ Quire looks once a day for a newer version in [quire-releases](https://github.co
 the Mac version is as well, and puts it in place when it is next quit. Settings has switches for both, and one
 to look each time Quire is opened too. File > Check for Updates… looks at once.
 
+All systems are released at once by [`../../scripts/release.sh`](../../README.md#release). For Windows alone:
+
 1. Give `Cargo.toml` the next version.
 2. Run `scripts/bundle.sh`, or on Windows `scripts\bundle.ps1 -For arm64` and `scripts\bundle.ps1 -For x64`.
    They make `dist/quire-windows-arm64.exe` and `dist/quire-windows-x64.exe`.

@@ -2,11 +2,12 @@
 //! that is chosen there holds at once. They have a window of their own, but on GNOME are a dialog.
 
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
-    KeyDownEvent, Render, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window, WindowBounds,
-    WindowOptions, div, point, prelude::*, px, size,
+    Image, ImageFormat, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, size,
 };
 use gpui_component::TitleBar;
 use gpui_component::slider::{SliderEvent, SliderState};
@@ -55,13 +56,44 @@ const PARTS: [(&str, &str, &str); 3] = [
     ("native-theme", "Has them look like the desktop", "https://github.com/tiborgats/native-theme"),
 ];
 
-/// Who tried it out before others did, and their pages.
-const TESTERS: [(&str, &str, &str); 4] = [
-    ("Alex", "thealonealex.dev", "https://thealonealex.dev"),
-    ("Ben", "ben.mt", "https://ben.mt"),
-    ("Laura", "laurathiel.com", "https://laurathiel.com"),
-    ("Luiggi", "luiggi.nekoweb.org", "https://luiggi.nekoweb.org"),
+/// How large the pictures of the testers are.
+const PORTRAIT: f32 = 36.;
+
+/// Who tried it out before others did, with their pages and pictures.
+const TESTERS: [(&str, &str, &str, &[u8]); 4] = [
+    (
+        "Alex",
+        "thealonealex.dev",
+        "https://thealonealex.dev",
+        include_bytes!("../../../assets/testers/alex.png"),
+    ),
+    (
+        "Ben",
+        "ben.mt",
+        "https://ben.mt",
+        include_bytes!("../../../assets/testers/ben.png"),
+    ),
+    (
+        "Laura",
+        "laurathiel.com",
+        "https://laurathiel.com",
+        include_bytes!("../../../assets/testers/laura.png"),
+    ),
+    (
+        "Luiggi",
+        "luiggi.nekoweb.org",
+        "https://luiggi.nekoweb.org",
+        include_bytes!("../../../assets/testers/luiggi.png"),
+    ),
 ];
+
+/// The picture of a tester, round. What is behind it is for one that has no background of its own.
+fn portrait(index: usize) -> AnyElement {
+    static PICTURES: LazyLock<[Arc<Image>; TESTERS.len()]> =
+        LazyLock::new(|| TESTERS.map(|tester| Arc::new(Image::from_bytes(ImageFormat::Png, tester.3.to_vec()))));
+    let picture = img(PICTURES[index].clone()).size_full().rounded_full();
+    div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08)).child(picture).into_any_element()
+}
 
 pub struct SettingsView {
     page: Page,
@@ -370,7 +402,13 @@ fn draw_updates(cx: &App) -> Vec<AnyElement> {
 }
 
 /// Something by others, or someone, with a button that leads there.
-fn credit(name: &'static str, what: &'static str, does: &'static str, place: &'static str) -> AnyElement {
+fn credit(
+    face: Option<AnyElement>,
+    name: &'static str,
+    what: &'static str,
+    does: &'static str,
+    place: &'static str,
+) -> AnyElement {
     let button = button(name, does).on_click(move |_, _, cx| cx.open_url(place));
     let what = small().text_color(theme::secondary()).child(what);
     div()
@@ -378,6 +416,7 @@ fn credit(name: &'static str, what: &'static str, does: &'static str, place: &'s
         .items_center()
         .gap_3()
         .min_h(px(60.))
+        .children(face)
         .child(div().flex_1().min_w_0().child(name).child(what))
         .child(button)
         .into_any_element()
@@ -385,8 +424,11 @@ fn credit(name: &'static str, what: &'static str, does: &'static str, place: &'s
 
 /// What the app is made with, and who tried it out.
 pub fn credits(mark: impl Fn(usize, Vec<AnyElement>) -> Vec<AnyElement>) -> gpui::Div {
-    let parts = PARTS.map(|(name, what, place)| credit(name, what, "View on GitHub", place));
-    let testers = TESTERS.map(|(name, page, place)| credit(name, page, "Visit Website", place));
+    let parts = PARTS.map(|(name, what, place)| credit(None, name, what, "View on GitHub", place));
+    let mut index = 0..;
+    let testers = TESTERS.map(|(name, page, place, _)| {
+        credit(index.next().map(portrait), name, page, "Visit Website", place)
+    });
     div()
         .flex()
         .flex_col()

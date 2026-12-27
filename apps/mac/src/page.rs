@@ -932,6 +932,11 @@ impl Render for PageView {
                     // Otherwise a swipe across a table would move the page as well.
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|page, event, window, cx| {
+                        if let Some(editor) = &page.editor {
+                            editor.update(cx, |editor, cx| editor.press_beside(event, window, cx));
+                        }
+                    }))
                     .when(!has_cover, |page| page.pt(self.top))
                     .on_scroll_wheel(cx.listener(|page, event, _, cx| {
                         if page.bounce.wheel(event, &page.scroll) {

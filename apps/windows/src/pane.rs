@@ -167,6 +167,32 @@ fn glide(from: Mark, to: Mark, on: f32) -> Mark {
     Mark { left: between(from.left, to.left, behind), top, length: end - top }
 }
 
+/// The marker of a short list that neither scrolls nor folds, such as that of the pages in the settings.
+#[derive(Default)]
+pub struct Marker {
+    row: Option<usize>,
+    seen: Option<Mark>,
+    gliding: Option<(Mark, Motion)>,
+}
+
+impl Marker {
+    /// Lies over the rows, from the top of the first.
+    pub fn draw(&mut self, row: usize, window: &mut Window, cx: &gpui::App) -> AnyElement {
+        let now = Instant::now();
+        let to = Mark { left: 4., top: ROW * row as f32 + (ROW - MARK) / 2., length: MARK };
+        if self.row.replace(row).is_some_and(|before| before != row) {
+            self.gliding = self.seen.map(|seen| (seen, Motion::new(0., 1., GLIDE, LINEAR)));
+        }
+        self.gliding = self.gliding.filter(|(_, motion)| !cx.reduce_motion() && !motion.is_over(now));
+        let mark = self.gliding.map_or(to, |(from, motion)| glide(from, to, motion.at(now)));
+        self.seen = Some(mark);
+        if self.gliding.is_some() {
+            window.request_animation_frame();
+        }
+        div().absolute().left(px(mark.left)).top(px(mark.top)).child(pill(mark.length)).into_any_element()
+    }
+}
+
 /// Where on a row something is held, for where it is to go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
@@ -877,6 +903,30 @@ fn fills(chosen: bool) -> [gpui::Hsla; 3] {
         ],
     };
     keys.map(theme::key)
+}
+
+/// A row of such a list as `Marker` is for.
+pub fn plain_row(title: &'static str, icon: impl IntoElement, chosen: bool) -> gpui::Stateful<gpui::Div> {
+    let [fill, over, pressed] = fills(chosen);
+    div()
+        .id(title)
+        .flex()
+        .items_center()
+        .h(px(SHAPE))
+        .rounded(theme::CORNER)
+        .role(Role::ListItem)
+        .aria_label(title)
+        .aria_selected(chosen)
+        .bg(fill)
+        .hover(move |shape| shape.bg(over))
+        .active(move |shape| shape.bg(pressed))
+        .child(slot(icon))
+        .child(div().flex_1().min_w_0().ml(px(4.)).mr(px(8.)).truncate().child(title))
+}
+
+/// With what is around it.
+pub fn framed(row: impl IntoElement) -> gpui::Div {
+    div().flex_none().h(px(ROW)).px(px(4.)).py(px(2.)).child(row)
 }
 
 /// The marker of the row that is open.

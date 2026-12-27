@@ -3736,7 +3736,7 @@ note: mine
             rule("status", Test::IsNot, "Open"),
         ]));
         let shown: Vec<&str> = database.shown(big).map(|p| p.name.as_str()).collect();
-        assert_eq!(shown, ["Tags", "Project", "Due", "Shout", "Paid", "Owner"]);
+        assert_eq!(shown, ["Project", "Tags", "Due", "Shout", "Paid", "Owner"]);
         let today = Stamp::today().date;
         let order = |workspace: &Workspace| -> Vec<String> {
             let database = workspace.database(&projects).unwrap();

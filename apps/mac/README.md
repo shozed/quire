@@ -36,12 +36,14 @@ Updates are brought by [Sparkle](https://sparkle-project.org). Quire looks for t
 has switches for both, and one to look for them each time Quire is opened too. Quire > Check for Updates…
 looks at once.
 
+All systems are released at once by [`../../scripts/release.sh`](../../README.md#release). For the Mac alone:
+
 1. Give `Cargo.toml` the next version.
 2. Run `scripts/release.sh "- What is new, in Markdown"`. The text is shown with the update, and can be
    left out, or changed on GitHub later.
 
 The script builds Quire, signs the update and pushes both to quire-releases, by way of a copy of that
-repository beside that of Quire. A workflow there, `scripts/publish.yml`, makes the release. If that version has
+repository beside that of Quire. A workflow there, `../../scripts/publish.yml`, makes the release. If that version has
 a release already, as for Windows or Linux, the files are added to it.
 
 A release without an `appcast.xml` is passed over by Quire. Deleting a release brings back the one before

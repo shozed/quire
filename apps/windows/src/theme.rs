@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, FontWeight, Hsla, Image, ImageFormat, IntoElement, ParentElement, Pixels, Styled, div, img,
     px, rgb,
 };
-use gpui_winui::icons::glyphs;
+use gpui_winui::icons::{Glyph, glyphs};
 use gpui_winui::paint::hsla;
 use gpui_winui::text::TextSpec;
 use gpui_winui::theme::{ResourceKey, Theme, ThemeVariant, keys};
@@ -216,8 +216,13 @@ pub fn symbol(name: &str, size: Pixels, color: SystemColor) -> AnyElement {
 
 /// A symbol as tall as a line of text of `size`. One that there is not leaves its place empty.
 pub fn symbol_in(name: &str, size: Pixels, color: Hsla) -> AnyElement {
+    glyph_in(symbols::glyph(name), size, color)
+}
+
+/// The same for one of WinUI's own.
+pub fn glyph_in(glyph: Option<Glyph>, size: Pixels, color: Hsla) -> AnyElement {
     let spec = THEME.with_borrow(|theme| TextSpec::symbol(theme, size.into()));
-    let glyph = symbols::glyph(name).map(|glyph| glyph.char().to_string());
+    let glyph = glyph.map(|glyph| glyph.char().to_string());
     div()
         .flex()
         .flex_none()

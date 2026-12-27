@@ -2,6 +2,7 @@
 
 mod base;
 pub mod block;
+pub mod code;
 pub mod csv;
 pub mod database;
 pub mod date;

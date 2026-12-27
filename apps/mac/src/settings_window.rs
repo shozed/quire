@@ -2,11 +2,12 @@
 //! at once.
 
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render,
-    ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, prelude::*,
-    px, size,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
+    KeyDownEvent, Render, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div,
+    img, prelude::*, px, size,
 };
 use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_family};
 use native_gpui::{
@@ -61,13 +62,44 @@ const PARTS: [(&str, &str, &str); 3] = [
         "https://github.com/sparkle-project/Sparkle",
     ),
 ];
-/// Who tried it out before others did, and their pages.
-const TESTERS: [(&str, &str, &str); 4] = [
-    ("Alex", "thealonealex.dev", "https://thealonealex.dev"),
-    ("Ben", "ben.mt", "https://ben.mt"),
-    ("Laura", "laurathiel.com", "https://laurathiel.com"),
-    ("Luiggi", "luiggi.nekoweb.org", "https://luiggi.nekoweb.org"),
+/// How large the pictures of the testers are.
+const PORTRAIT: f32 = 32.;
+
+/// Who tried it out before others did, with their pages and pictures.
+const TESTERS: [(&str, &str, &str, &[u8]); 4] = [
+    (
+        "Alex",
+        "thealonealex.dev",
+        "https://thealonealex.dev",
+        include_bytes!("../../../assets/testers/alex.png"),
+    ),
+    (
+        "Ben",
+        "ben.mt",
+        "https://ben.mt",
+        include_bytes!("../../../assets/testers/ben.png"),
+    ),
+    (
+        "Laura",
+        "laurathiel.com",
+        "https://laurathiel.com",
+        include_bytes!("../../../assets/testers/laura.png"),
+    ),
+    (
+        "Luiggi",
+        "luiggi.nekoweb.org",
+        "https://luiggi.nekoweb.org",
+        include_bytes!("../../../assets/testers/luiggi.png"),
+    ),
 ];
+
+/// The picture of a tester, round. What is behind it is for one that has no background of its own.
+fn portrait(index: usize) -> AnyElement {
+    static PICTURES: LazyLock<[Arc<Image>; TESTERS.len()]> =
+        LazyLock::new(|| TESTERS.map(|tester| Arc::new(Image::from_bytes(ImageFormat::Png, tester.3.to_vec()))));
+    let picture = img(PICTURES[index].clone()).size_full().rounded_full();
+    div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08)).child(picture).into_any_element()
+}
 /// Tells the app's icon apart from the other native views of the window.
 const ICON: u64 = u64::from_be_bytes(*b"quireapp");
 
@@ -551,7 +583,7 @@ impl SettingsView {
 
     fn draw_about(&self) -> AnyElement {
         let line =
-            |name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
+            |face: Option<AnyElement>, name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
                 let button = native_button(name, does).on_click(move |_, _, cx| cx.open_url(place));
                 let what = div()
                     .text_size(px(12.))
@@ -562,12 +594,16 @@ impl SettingsView {
                     .items_center()
                     .gap_3()
                     .min_h(px(48.))
+                    .children(face)
                     .child(div().flex_1().min_w_0().child(name).child(what))
                     .child(button)
                     .into_any_element()
             };
-        let parts = PARTS.map(|(name, what, place)| line(name, what, "View on GitHub", place));
-        let testers = TESTERS.map(|(name, page, place)| line(name, page, "Visit Website", place));
+        let parts = PARTS.map(|(name, what, place)| line(None, name, what, "View on GitHub", place));
+        let mut index = 0..;
+        let testers = TESTERS.map(|(name, page, place, _)| {
+            line(index.next().map(portrait), name, page, "Visit Website", place)
+        });
         let name = div()
             .text_size(px(26.))
             .font_weight(FontWeight::BOLD)

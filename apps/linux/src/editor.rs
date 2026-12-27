@@ -20,11 +20,12 @@ use quire_core::edit::{Document, Pos, Unit};
 use quire_core::marks::Mark;
 use quire_core::query::Dialect;
 use quire_core::store::Typeface;
-use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, markdown};
+use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, code, markdown};
 
 use crate::controls::{field_look, text_box, tool};
 use crate::field::{Field, FieldEvent, from_utf16, to_utf16};
 use crate::float::{self, card};
+use crate::follow::follow;
 use crate::ink::{Icon, icon_of};
 use crate::keys::*;
 use crate::library::Library;
@@ -81,10 +82,11 @@ struct Misspelt {
     word: Range<usize>,
 }
 
-/// Blocks on their way somewhere else, by the first of them.
+/// Blocks on their way somewhere else, by the first and the last of them.
 #[derive(Clone)]
 struct Dragged {
     block: BlockId,
+    last: BlockId,
     text: SharedString,
 }
 
@@ -174,6 +176,8 @@ pub struct Editor {
     laid: Rc<RefCell<HashMap<BlockId, Laid>>>,
     rows: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     selecting: bool,
+    /// Where the pointer was pressed beside the text, and at which block. Whole blocks are selected from there.
+    beside: Option<(BlockId, Point<Pixels>)>,
     /// Where the first of a row of clicks went. The marks it brings up move the text under the next.
     pressed: Pos,
     /// The Markdown marks on show, and the block that they are in.
@@ -351,6 +355,7 @@ impl Editor {
             laid: Rc::default(),
             rows: Rc::default(),
             selecting: false,
+            beside: None,
             pressed: Pos::default(),
             marks: None,
             goal: None,
@@ -576,15 +581,57 @@ impl Editor {
         self.wake(cx);
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Pressed on the page, but not in the text: from the space on either side of it, one selects whole
+    /// blocks.
+    pub fn press_beside(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.rows.borrow().values().copied().reduce(|all, row| all.union(&row));
+        let (x, y) = (event.position.x, event.position.y);
+        let is_beside = text.is_some_and(|text| {
+            (text.top()..text.bottom()).contains(&y) && !(text.left()..text.right()).contains(&x)
+        });
+        if !is_beside {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        self.popup = None;
+        self.link = None;
+        self.cell = None;
+        self.goal = None;
+        let block = self.pos_at(event.position).block;
+        self.beside = Some((self.document.blocks()[block].id, event.position));
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn released(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.selecting = false;
+        self.beside = None;
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        /// Less is only an unsteady click.
+        const LEAST: Pixels = px(4.);
         if !self.selecting {
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
-            self.selecting = false;
-            return cx.notify();
+            return self.released(window, cx);
         }
-        self.document.place(self.pos_at(event.position), true);
+        let head = self.pos_at(event.position);
+        match self.beside {
+            Some((block, from)) => {
+                let moved = (event.position.y - from.y).abs().max((event.position.x - from.x).abs());
+                if moved < LEAST && self.document.picked().is_none() {
+                    return;
+                }
+                let Some(anchor) = self.document.index_of(block) else {
+                    return self.released(window, cx);
+                };
+                self.document.pick(anchor, head.block);
+            }
+            None => self.document.place(head, true),
+        }
         let view = self.scroll.bounds();
         // Dragging past an edge brings more of the page into view.
         let past = if event.position.y < view.top() + px(20.) {
@@ -671,6 +718,10 @@ impl Editor {
     fn vertical(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
         if self.popup.is_some() && !extend {
             return self.step_popup(down, cx);
+        }
+        if extend && self.document.picked().is_some() {
+            self.document.pick_on(down);
+            return self.touched(cx);
         }
         let head = self.document.selection.head;
         let target = {
@@ -764,9 +815,12 @@ impl Editor {
                 return self.touched(cx);
             }
         } else {
-            // Takes the whole block, as a first step to moving or deleting it.
-            let block = self.document.selection.head.block;
-            self.document.select_block(block);
+            // Takes the whole block, or all that something is selected in, as a first step to moving or
+            // deleting it.
+            let (from, to) = (self.document.pick_start(), self.document.selection.head.block);
+            if self.document.picked().is_none() {
+                self.document.pick(from, to);
+            }
         }
         cx.notify();
     }
@@ -1794,15 +1848,17 @@ impl Editor {
     }
 
     fn dropped(&mut self, dragged: &Dragged, cx: &mut Context<Self>) {
-        let (Some((over, side)), Some(from)) =
-            (self.drop.take(), self.document.index_of(dragged.block))
-        else {
+        let (Some((over, side)), Some(from), Some(last)) = (
+            self.drop.take(),
+            self.document.index_of(dragged.block),
+            self.document.index_of(dragged.last),
+        ) else {
             return cx.notify();
         };
         let Some(target) = self.document.index_of(over) else {
             return;
         };
-        let range = subtree(self.document.blocks(), from);
+        let range = from..last + 1;
         if range.contains(&target) {
             return cx.notify();
         }
@@ -1949,12 +2005,15 @@ impl Editor {
         div()
             .rounded(theme::corner())
             .bg(theme::inset())
-            .p_4()
-            .pt_2()
+            .px_4()
+            // What is left in a line of code below its text makes up for the rest.
+            .pt(px(14.))
+            .pb(px(11.))
             .child(
                 div()
                     .flex()
                     .justify_between()
+                    .line_height(px(16.))
                     .pb_1()
                     .text_size(px(11.))
                     .text_color(theme::secondary())
@@ -2171,8 +2230,11 @@ impl Editor {
     fn text(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let block = &self.document.blocks()[index];
         let selection = self.document.selection;
-        let selected = self.selected_in(index);
+        let picked = self.document.picked().is_some();
+        // All of a block is shown as such, not by its text.
+        let selected = self.selected_in(index).filter(|_| !picked);
         let has_caret = focused
+            && !picked
             && self.caret_on
             && selection.is_caret()
             && selection.head.block == index
@@ -2197,7 +2259,11 @@ impl Editor {
         } else {
             Vec::new()
         };
-        text_line(block.text.clone(), look)
+        let text = match &block.kind {
+            BlockKind::Code { language } => code::colored(block.text.as_str(), language),
+            _ => block.text.clone(),
+        };
+        text_line(text, look)
             .wrong(wrong)
             .math(math)
             .marks(marks, passed)
@@ -2205,6 +2271,7 @@ impl Editor {
             .selected(selected)
             .caret(has_caret.then_some(selection.head.at))
             .marked(marked)
+            .leading()
             .report(move |placed| {
                 laid.borrow_mut().insert(id, placed);
             })
@@ -2709,6 +2776,20 @@ impl Editor {
             None => None,
         };
         let beside = self.first_line(index, focused, cx);
+        let picked = self.document.picked().filter(|picked| picked.contains(&index)).map(|picked| {
+            // One goes on where the other ends.
+            let goes_on = |other: Option<usize>| other.is_some_and(|other| picked.contains(&other));
+            let (over, under) = (goes_on(index.checked_sub(1)), goes_on(self.next_shown(index)));
+            div()
+                .absolute()
+                .left(GRIP - px(6.))
+                .right(px(-6.))
+                .top(if over { px(0.) } else { px(above) })
+                .bottom_0()
+                .bg(theme::accent().opacity(0.16))
+                .when(!over, |fill| fill.rounded_t(px(6.)))
+                .when(!under, |fill| fill.rounded_b(px(6.)))
+        });
         div()
             .id(("block", id.0))
             .group(group.clone())
@@ -2731,6 +2812,7 @@ impl Editor {
                 .bottom_0()
                 .left(GRIP),
             )
+            .children(picked)
             .child(
                 div()
                     .relative()
@@ -2757,6 +2839,13 @@ impl Editor {
             .into_any_element()
     }
 
+    fn next_shown(&self, index: usize) -> Option<usize> {
+        let blocks = self.document.blocks();
+        let shut = blocks[index].kind.fold() == Some(false);
+        let next = if shut { subtree(blocks, index).end } else { index + 1 };
+        (next < blocks.len()).then_some(next)
+    }
+
     /// Where the first line of a block is, for the handle to be beside it: how far down it starts, and
     /// how high it is. Without one, the handle belongs in the middle of the block.
     fn first_line(&self, index: usize, focused: bool, cx: &App) -> Option<(f32, Pixels)> {
@@ -2766,7 +2855,11 @@ impl Editor {
             BlockKind::Divider | BlockKind::File { .. } | BlockKind::Page { .. } => return None,
             // The title over the records.
             BlockKind::Database { .. } if self.embeds.contains_key(&block.id) => (7., px(24.)),
-            BlockKind::Code { language } if is_query(language) => (8., px(18.)),
+            BlockKind::Code { language }
+                if is_query(language) && !self.laid.borrow().contains_key(&block.id) =>
+            {
+                (8., px(18.))
+            }
             BlockKind::Database { .. } => return None,
             BlockKind::Equation => {
                 let selection = self.document.selection;
@@ -2778,7 +2871,7 @@ impl Editor {
             }
             BlockKind::Callout { .. } => (16., height),
             // The line with the language.
-            BlockKind::Code { .. } => (8., px(18.)),
+            BlockKind::Code { .. } => (14., px(16.)),
             BlockKind::Bookmark { .. } => (13., height),
             BlockKind::Table(_) => (7., px(21.)),
             _ => (0., height),
@@ -2793,14 +2886,18 @@ impl Editor {
         beside: Option<(f32, Pixels)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let text = self
-            .document
-            .index_of(id)
-            .map(|index| self.document.blocks()[index].text.as_str().to_owned())
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| "Block".into());
+        let blocks = self.document.blocks();
+        let index = self.document.index_of(id).unwrap_or_default();
+        let moved = self.document.moved_with(index);
+        let several = moved.len() > subtree(blocks, moved.start).len();
+        let text = match blocks[index].text.as_str() {
+            _ if several => format!("{} Blocks", moved.len()),
+            "" => "Block".to_owned(),
+            text => text.to_owned(),
+        };
         let dragged = Dragged {
-            block: id,
+            block: blocks[moved.start].id,
+            last: blocks[moved.end - 1].id,
             text: text.into(),
         };
         let button = |name: &'static str| {
@@ -2851,10 +2948,13 @@ impl Editor {
                     .cursor(CursorStyle::OpenHand)
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |editor, _, window, cx| {
+                    .on_click(cx.listener(move |editor, event: &gpui::ClickEvent, window, cx| {
                         if let Some(index) = editor.document.index_of(id) {
                             window.focus(&editor.focus, cx);
-                            editor.document.select_block(index);
+                            // With Shift, all from where the selection started.
+                            let extend = event.modifiers().shift;
+                            let from = if extend { editor.document.pick_start() } else { index };
+                            editor.document.pick(from, index);
                             editor.wake(cx);
                         }
                     })),
@@ -3794,14 +3894,6 @@ impl Render for Editor {
             .pb(px(160.))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|editor, _, _, cx| {
-                    editor.selecting = false;
-                    cx.notify();
-                }),
-            )
             .on_drop(cx.listener(|editor, paths: &ExternalPaths, _, cx| {
                 editor.add_files(paths.paths().to_vec(), cx);
             }))
@@ -3823,8 +3915,11 @@ impl Render for Editor {
                     window.focus(&editor.focus, cx);
                     let pos = editor.pos_at(event.position);
                     let selection = editor.document.selection;
-                    let within = selection.start() <= pos && pos <= selection.end();
-                    if selection.is_caret() || !within {
+                    let within = match editor.document.picked() {
+                        Some(picked) => picked.contains(&pos.block),
+                        None => !selection.is_caret() && selection.start() <= pos && pos <= selection.end(),
+                    };
+                    if !within {
                         editor.document.place(pos, false);
                     }
                     editor.popup = None;
@@ -3917,6 +4012,7 @@ impl Render for Editor {
             .children(bar)
             .children(math)
             .children(find)
+            .when(self.selecting, |page| page.child(follow(cx, Self::mouse_move, Self::released)))
             .child(
                 canvas(
                     |_, _, _| (),

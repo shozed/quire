@@ -10,6 +10,7 @@ mod drop_down;
 mod editor;
 mod emblem;
 mod field;
+mod follow;
 mod glass;
 mod icon_picker;
 mod icons;

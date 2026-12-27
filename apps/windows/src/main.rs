@@ -12,6 +12,7 @@ mod dates;
 mod editor;
 mod field;
 mod float;
+mod follow;
 mod glyphs;
 mod icon_picker;
 mod icons;

@@ -1341,6 +1341,7 @@ impl Database {
         }
     }
 
+    /// The properties that a view shows, in its order. The names of the rows always come first.
     pub fn shown<'a>(&'a self, view: &'a View) -> impl Iterator<Item = &'a Property> {
         let mut shown: Vec<&Property> = self
             .properties
@@ -1349,14 +1350,19 @@ impl Database {
             .collect();
         let place = |property: &&Property| {
             let place = view.order.iter().position(|id| *id == property.id);
-            place.unwrap_or(view.order.len())
+            (property.kind != PropertyKind::Title, place.unwrap_or(view.order.len()))
         };
         shown.sort_by_key(place);
         shown.into_iter()
     }
 
-    /// Moves a property to where another one is in a view.
+    /// Moves a property to where another one is in a view. The names of the rows stay where they are, and
+    /// nothing goes before them.
     pub fn shift(&mut self, view: &str, id: &str, to: &str) {
+        let is_title = |id: &str| self.property(id).is_some_and(|property| property.kind == PropertyKind::Title);
+        if is_title(id) || is_title(to) {
+            return;
+        }
         fn shift<T>(list: &mut Vec<T>, id: &str, to: &str, name: impl Fn(&T) -> &str) {
             let find = |wanted: &str| list.iter().position(|item| name(item) == wanted);
             if let (Some(from), Some(to)) = (find(id), find(to)) {
@@ -1812,6 +1818,25 @@ mod tests {
         assert_eq!(shown("n", true), ["item 1", "Item 10", "Item 2"]);
         let title = database.title().unwrap().id.clone();
         assert_eq!(shown(&title, false), ["item 1", "Item 2", "Item 10"]);
+    }
+
+    #[test]
+    fn the_names_stay_the_first_column() {
+        let mut database = Database::default();
+        let title = database.title().unwrap().id.clone();
+        let [a, b] = ["A", "B"].map(|name| database.add_property(name, PropertyKind::Text));
+        let view = database.views[0].id.clone();
+        let order = |database: &Database| -> Vec<String> {
+            database.shown(&database.views[0]).map(|property| property.id.clone()).collect()
+        };
+        // As it may have been left by an older version, or by Obsidian.
+        database.views[0].order = vec![b.clone(), title.clone(), a.clone()];
+        assert_eq!(order(&database)[..3], [title.clone(), b.clone(), a.clone()]);
+        database.shift(&view, &a, &b);
+        assert_eq!(order(&database)[..3], [title.clone(), a.clone(), b.clone()]);
+        database.shift(&view, &a, &title);
+        database.shift(&view, &title, &b);
+        assert_eq!(order(&database)[..3], [title, a, b]);
     }
 
     #[test]

@@ -86,6 +86,8 @@ Settings has switches for that, and one to look each time Quire is opened too. C
 menu looks at once. A Quire in a folder that you may not write to, or on an image-based Fedora, is not updated by
 itself.
 
+All systems are released at once by [`../../scripts/release.sh`](../../README.md#release). For Linux alone:
+
 1. Give `Cargo.toml` the next version.
 2. Run `scripts/bundle.sh --fedora --arch --x64 --arm64`. It makes the four packages, and the programs alone.
 3. On the Mac that has the key of the updates in its Keychain, run

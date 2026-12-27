@@ -1,13 +1,14 @@
 //! A database on screen: its views, and the editing of properties, options and values. It also
 //! shows the properties of a single row, at the top of that row's page.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use chrono::{Datelike, Days, NaiveDate};
 use gpui::{
-    AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, MouseButton, MouseMoveEvent, ObjectFit, Pixels, Render, ScrollHandle, SharedString,
+    AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent, ObjectFit, Pixels, Render, ScrollHandle, SharedString,
     Stateful, Window, canvas, div, img, prelude::*, px,
 };
 use quire_core::Color;
@@ -27,8 +28,8 @@ use crate::cover;
 use crate::dates::{self, DateEvent, DatePicker, Due};
 use crate::editor::{matches, panel};
 use crate::field::{Field, FieldEvent};
-use crate::float::{SurfaceAnchor, anchor};
-use crate::keys::{Redo, Undo};
+use crate::float::{self, SurfaceAnchor, anchor};
+use crate::keys::{Escape, Redo, Undo};
 use crate::library::Library;
 use crate::line::Look;
 use crate::ink::icon_of;
@@ -169,6 +170,16 @@ enum Act {
     InsertBelow(String),
     LinkRow(String),
     TrashRow(String),
+    PickRow(String, usize),
+    /// Lets go of all rows that are picked. What follows here is done to each of those.
+    Unpick,
+    Fill(String, Value),
+    /// Adds one of several values, or takes it away.
+    Tick(String, String, bool),
+    /// Opens the cell of a row, for what is set there to go to all of them.
+    FillCell(String, String, usize),
+    CopyPicked,
+    TrashPicked,
     /// Shows the file of a row in the file manager.
     Reveal(String),
 }
@@ -208,6 +219,30 @@ impl Render for DraggedView {
     }
 }
 
+/// A column of a table on its way to another place in it.
+#[derive(Clone)]
+struct DraggedColumn {
+    database: String,
+    id: String,
+    name: SharedString,
+}
+
+impl Render for DraggedColumn {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        carried(self.name.clone())
+    }
+}
+
+/// Where a column would go that is dragged over a table.
+#[derive(Clone, PartialEq)]
+struct Landing {
+    /// Which of the tables that a view has, one for each group.
+    place: usize,
+    /// The column that it would stand in for, and how far from the left of the table it would then be seen.
+    to: String,
+    at: Pixels,
+}
+
 /// What hangs from the pointer while something is dragged.
 fn carried(name: SharedString) -> Div {
     div()
@@ -241,6 +276,15 @@ pub struct Records {
     month: NaiveDate,
     /// A column being resized: its property, where the pointer was, and its width then.
     resize: Option<(String, Pixels, f32)>,
+    landing: Option<Landing>,
+    /// Rows that are picked to be changed together.
+    picked: HashSet<String>,
+    /// The one that was picked last, from which on Shift picks more.
+    last: Option<(usize, String)>,
+    /// Whether what is open over a cell is for all rows that are picked.
+    together: bool,
+    /// The cell under the last press: its row, its property and which appearance of the row that is.
+    pressed: Option<(String, String, usize)>,
     /// A width not written yet.
     width: Option<(String, f32)>,
     folded: HashSet<String>,
@@ -304,6 +348,29 @@ fn as_typed(kind: &PropertyKind, value: &Value) -> String {
         (_, Value::Date(range)) => dates::as_typed(*range),
         (_, value) => value.plain(),
     }
+}
+
+/// The value of a property that can have several.
+fn several(kind: &PropertyKind, items: Vec<String>) -> Value {
+    match kind {
+        _ if items.is_empty() => Value::Empty,
+        PropertyKind::Relation { .. } => Value::Links(items),
+        _ => Value::Choices(items),
+    }
+}
+
+/// What all of the values have in common: those of several that are in each, or else the one that they
+/// all are. Without any, that is nothing.
+fn common(kind: &PropertyKind, mut values: impl Iterator<Item = Value>) -> Value {
+    let first = values.next().unwrap_or_default();
+    if matches!(kind, PropertyKind::MultiSelect { .. } | PropertyKind::Relation { .. }) {
+        let items = values.fold(first.items().to_vec(), |mut items, value| {
+            items.retain(|item| value.items().contains(item));
+            items
+        });
+        return several(kind, items);
+    }
+    if values.all(|value| value == first) { first } else { Value::Empty }
 }
 
 /// What a link that is written out says, or else the name of where it leads.
@@ -388,6 +455,11 @@ impl Records {
             limit: FIRST,
             month: month::first_of(Stamp::today().date),
             resize: None,
+            landing: None,
+            picked: HashSet::new(),
+            last: None,
+            together: false,
+            pressed: None,
             width: None,
             folded: HashSet::new(),
             across: ScrollHandle::new(),
@@ -475,6 +547,9 @@ impl Records {
     }
 
     fn set(&mut self, row: &str, property: &str, value: Value, cx: &mut Context<Self>) {
+        if self.together {
+            return self.fill(property, value, cx);
+        }
         let database = self.database.clone();
         self.library.update(cx, |library, cx| {
             library.change(&database, "save the value", cx, |workspace| {
@@ -483,7 +558,12 @@ impl Records {
         });
     }
 
+    /// What a cell that is open has in it. If it is for several rows, that is what all of them have.
     fn value(&self, row: &str, property: &str, cx: &App) -> Value {
+        if self.together { self.shared(property, cx) } else { self.own_value(row, property, cx) }
+    }
+
+    fn own_value(&self, row: &str, property: &str, cx: &App) -> Value {
         let value = || {
             let data = self.data(cx)?;
             let row = self.workspace(cx).row_in(&self.database, row)?;
@@ -598,6 +678,7 @@ impl Records {
                 self.keep_timing(&row, Timing::Remind(remind), cx);
             }
         }
+        self.together = false;
         // What ends the typing, such as a click on “New”, is a step of its own.
         self.library.update(cx, |library, _| library.settle());
     }
@@ -727,6 +808,7 @@ impl Records {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.over = None;
+        self.together = false;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -756,9 +838,10 @@ impl Records {
             FieldEvent::Blurred if task == Task::Text => self.commit(cx),
             FieldEvent::Blurred => {}
             FieldEvent::Submitted | FieldEvent::Tabbed(_) | FieldEvent::Left(_) => {
+                let together = self.together;
                 self.commit(cx);
                 window.focus(&self.focus, cx);
-                if let Spot::Cell(row, property, place) = spot {
+                if let (Spot::Cell(row, property, place), false) = (spot, together) {
                     self.go_on(&row, &property, place, event, window, cx);
                 }
             }
@@ -897,8 +980,8 @@ impl Records {
 
     /// What goes with a date, if it is the one that its row is due by.
     fn due(&self, row: &str, property: &str, cx: &App) -> Option<Due> {
-        // Notes from elsewhere go by the dates of their own database.
-        if self.gathers(cx) {
+        // Notes from elsewhere go by the dates of their own database, and several rows each by their own.
+        if self.gathers(cx) || self.together {
             return None;
         }
         let workspace = self.workspace(cx);
@@ -923,7 +1006,11 @@ impl Records {
             DateEvent::Cancelled => self.close(window, cx),
             DateEvent::Left => self.commit(cx),
             DateEvent::Entered | DateEvent::Tabbed(_) => {
+                let together = self.together;
                 self.commit(cx);
+                if together {
+                    return window.focus(&self.focus, cx);
+                }
                 let event = match event {
                     DateEvent::Tabbed(forward) => FieldEvent::Tabbed(forward),
                     _ => FieldEvent::Submitted,
@@ -965,7 +1052,11 @@ impl Records {
             OptionEvent::Closed => self.close(window, cx),
             OptionEvent::Left => self.commit(cx),
             OptionEvent::Tabbed(forward) => {
+                let together = self.together;
                 self.close(window, cx);
+                if together {
+                    return;
+                }
                 self.go_on(&row, &property, place, &FieldEvent::Tabbed(forward), window, cx);
             }
         }
@@ -1062,18 +1153,16 @@ impl Records {
         if let Some(Over { popover: Some(Popover::Options(list)), .. }) = &self.over {
             list.clear(cx);
         }
+        if self.together {
+            return self.tick(&property, &key, !pick.on, cx);
+        }
         let mut items = self.value(&row, &property, cx).items().to_vec();
         if pick.on {
             items.retain(|item| *item != key);
         } else {
             items.push(key);
         }
-        let value = match (&kind, items.is_empty()) {
-            (_, true) => Value::Empty,
-            (PropertyKind::Relation { .. }, _) => Value::Links(items),
-            _ => Value::Choices(items),
-        };
-        self.set(&row, &property, value, cx);
+        self.set(&row, &property, several(&kind, items), cx);
     }
 
     fn add_files(&mut self, row: &str, property: &str, new: Vec<String>, cx: &mut Context<Self>) {
@@ -1123,6 +1212,116 @@ impl Records {
             None => Scope::Database(&database),
         };
         self.library.update(cx, |library, cx| library.undo(scope, back, cx));
+    }
+
+    // ------------------------------------------------------------ several rows at once
+
+    /// The rows of a table in the order they are seen in, each with the group that it is in there.
+    fn drawn(&self, cx: &App) -> Vec<(usize, String)> {
+        let rows = self.arranged(cx);
+        let (Some(data), Some(view)) = (self.data(cx), self.current(cx)) else {
+            return Vec::new();
+        };
+        let Some(property) = data.group_property(view) else {
+            return rows.iter().take(self.limit).map(|row| (0, row.id.clone())).collect();
+        };
+        let groups = self.groups(data, view, property, &rows, cx);
+        let open = groups.iter().enumerate().filter(|(_, group)| !self.folded.contains(&group.title));
+        open.flat_map(|(place, group)| {
+            let own = group.rows.iter().take(self.limit);
+            own.map(|index| (place, rows[*index].id.clone())).collect::<Vec<_>>()
+        })
+        .collect()
+    }
+
+    /// Picks a row, or lets go of it. With `through`, picks all from the last one to this.
+    fn pick_row(&mut self, id: &str, place: usize, through: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+        let drawn = self.drawn(cx);
+        let find = |at: &(usize, String)| drawn.iter().position(|other| other == at);
+        let own = (place, id.to_owned());
+        let from = self.last.as_ref().filter(|_| through).and_then(find);
+        if let (Some(from), Some(to)) = (from, find(&own)) {
+            let passed = drawn[from.min(to)..=from.max(to)].iter().map(|(_, id)| id.clone());
+            // Only notes have something to be changed.
+            self.picked.extend(passed.filter(|id| file_of(id).is_none()));
+            return;
+        }
+        if file_of(id).is_none() && !self.picked.remove(id) {
+            self.picked.insert(id.to_owned());
+        }
+        self.last = Some(own);
+    }
+
+    fn unpick(&mut self, cx: &mut Context<Self>) {
+        self.picked.clear();
+        self.last = None;
+        cx.notify();
+    }
+
+    /// The rows that are picked and still in the view, so that nothing is done to one that is not.
+    fn chosen(&self, cx: &App) -> Vec<String> {
+        if self.picked.is_empty() {
+            return Vec::new();
+        }
+        let rows = self.arranged(cx).into_iter();
+        rows.filter(|row| self.picked.contains(&row.id)).map(|row| row.id.clone()).collect()
+    }
+
+    /// Those of them that have properties. A base may find other databases too, which have none.
+    fn notes(&self, cx: &App) -> Vec<String> {
+        let workspace = self.workspace(cx);
+        let is_note = |id: &String| workspace.node(id).is_some_and(|node| !node.is_database());
+        self.chosen(cx).into_iter().filter(is_note).collect()
+    }
+
+    /// What all rows that are picked have for a property.
+    fn shared(&self, property: &str, cx: &App) -> Value {
+        let Some(kind) = self.property(property, cx).map(|property| &property.kind) else {
+            return Value::Empty;
+        };
+        common(kind, self.notes(cx).iter().map(|row| self.own_value(row, property, cx)))
+    }
+
+    /// Gives all rows that are picked the same value.
+    fn fill(&mut self, property: &str, value: Value, cx: &mut Context<Self>) {
+        let values = self.notes(cx).into_iter().map(|row| (row, value.clone())).collect();
+        self.set_each(property, values, cx);
+    }
+
+    /// Adds one of several values to all rows that are picked, or takes it from them, and leaves the
+    /// others that each has.
+    fn tick(&mut self, property: &str, item: &str, on: bool, cx: &mut Context<Self>) {
+        let Some(kind) = self.property(property, cx).map(|property| property.kind.clone()) else {
+            return;
+        };
+        let values = self.notes(cx).into_iter().filter_map(|row| {
+            let mut items = self.own_value(&row, property, cx).items().to_vec();
+            if items.iter().any(|own| own == item) == on {
+                return None;
+            }
+            if on {
+                items.push(item.to_owned());
+            } else {
+                items.retain(|own| own != item);
+            }
+            Some((row, several(&kind, items)))
+        });
+        let values = values.collect();
+        self.set_each(property, values, cx);
+    }
+
+    fn set_each(&mut self, property: &str, values: Vec<(String, Value)>, cx: &mut Context<Self>) {
+        let database = self.database.clone();
+        self.library.update(cx, |library, cx| {
+            library.change(&database, "save the values", cx, |workspace| {
+                values.into_iter().try_for_each(|(row, value)| {
+                    workspace.set_value_in(&database, &row, property, value)
+                })
+            });
+        });
     }
 
     // ------------------------------------------------------------ rows
@@ -1647,6 +1846,31 @@ impl Records {
                     });
                 });
             }
+            Act::PickRow(id, place) => self.pick_row(&id, place, false, window, cx),
+            Act::Unpick => self.unpick(cx),
+            Act::Fill(property, value) => self.fill(&property, value, cx),
+            Act::Tick(property, item, on) => self.tick(&property, &item, on, cx),
+            Act::FillCell(row, property, place) => {
+                self.together = true;
+                self.edit_cell(&row, &property, place, window, cx);
+            }
+            Act::CopyPicked => {
+                let (database, rows) = (self.database.clone(), self.chosen(cx));
+                self.library.update(cx, |library, cx| {
+                    library.change(&database, "copy the pages", cx, |workspace| {
+                        rows.iter().try_for_each(|id| workspace.duplicate(id).map(|_| ()))
+                    });
+                });
+            }
+            Act::TrashPicked => {
+                let (database, rows) = (self.database.clone(), self.chosen(cx));
+                self.unpick(cx);
+                self.library.update(cx, |library, cx| {
+                    library.change(&database, "move the pages to the bin", cx, |workspace| {
+                        rows.iter().try_for_each(|id| workspace.move_to_trash(id))
+                    });
+                });
+            }
         }
     }
 
@@ -1687,6 +1911,7 @@ impl Records {
     fn use_view(&mut self, id: String, cx: &mut Context<Self>) {
         self.commit(cx);
         self.view = Some(id.clone());
+        self.unpick(cx);
         self.limit = FIRST;
         self.across.set_offset(Default::default());
         cx.emit(RecordsEvent::Viewed(id));
@@ -1720,6 +1945,103 @@ impl Records {
                 database.views.insert(to, view);
             }
         });
+    }
+
+    /// The menu of a column, once its name is let go of again: until then it could be dragged.
+    fn open_head(&self, id: &str, head: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Menu { entries, picks } = self.property_menu(id, cx);
+        if entries.is_empty() {
+            return;
+        }
+        let records = cx.entity();
+        float::open_menu_below(entries, head, window, cx, move |row, window, cx| {
+            if let Some(Some(act)) = picks.get(row) {
+                records.update(cx, |records, cx| records.act(act, window, cx));
+            }
+        });
+    }
+
+    /// Finds the column under the pointer while another is dragged. Anywhere on the table will do.
+    fn hold_column(
+        &mut self,
+        place: usize,
+        names: &Column,
+        event: &gpui::DragMoveEvent<DraggedColumn>,
+        cx: &mut Context<Self>,
+    ) {
+        /// This close to an edge, what is beyond it comes into view.
+        const NEAR: Pixels = px(28.);
+        const STEP: Pixels = px(12.);
+        let dragged = event.drag(cx);
+        let (own, id) = (dragged.database == self.database, dragged.id.clone());
+        let (table, at) = (event.bounds, event.event.position);
+        let landing = (own && table.contains(&at))
+            .then(|| self.landing_at(place, names, &id, at.x - table.left(), cx))
+            .flatten();
+        if table.contains(&at) && own {
+            let offset = names.scroll.offset();
+            let least = -names.scroll.max_offset().x;
+            let by = if at.x < table.left() + NEAR {
+                STEP
+            } else if at.x > table.right() - NEAR {
+                -STEP
+            } else {
+                px(0.)
+            };
+            let x = (offset.x + by).clamp(least.min(px(0.)), px(0.));
+            if x != offset.x {
+                names.scroll.set_offset(gpui::point(x, offset.y));
+                cx.notify();
+            }
+        }
+        // Each table hears of this, and only answers for itself.
+        let mine = self.landing.as_ref().is_some_and(|landing| landing.place == place);
+        if landing != self.landing && (landing.is_some() || mine) {
+            self.landing = landing;
+            cx.notify();
+        }
+    }
+
+    fn landing_at(&self, place: usize, names: &Column, dragged: &str, x: Pixels, cx: &App) -> Option<Landing> {
+        let (data, view) = (self.data(cx)?, self.current(cx)?);
+        let shown: Vec<&Property> = data.shown(view).collect();
+        let shift = names.shift();
+        let within = x - names.scroll.offset().x;
+        let mut left = px(0.);
+        let mut columns: Vec<(Pixels, Pixels)> = Vec::new();
+        for property in &shown {
+            let width = self.width(view, property);
+            let moved = if property.kind == PropertyKind::Title { shift } else { px(0.) };
+            columns.push((left + moved, left + moved + width));
+            left += width;
+        }
+        // The names lie over what has gone under them. Nothing goes before them, so what is held there is to
+        // come right after.
+        let title = shown.iter().position(|property| property.kind == PropertyKind::Title);
+        let is_over = |&index: &usize| (columns[index].0..columns[index].1).contains(&within);
+        let from = shown.iter().position(|property| property.id == dragged)?;
+        if let Some(title) = title.filter(is_over) {
+            let to = shown.get(title + 1).filter(|to| to.id != dragged)?;
+            return Some(Landing { place, to: to.id.clone(), at: columns[title].1 });
+        }
+        let over = (0..shown.len()).find(is_over)?;
+        let at = match over.cmp(&from) {
+            std::cmp::Ordering::Less => columns[over].0,
+            std::cmp::Ordering::Equal => return None,
+            std::cmp::Ordering::Greater => columns[over].1,
+        };
+        Some(Landing { place, to: shown[over].id.clone(), at })
+    }
+
+    fn drop_column(&mut self, dragged: &DraggedColumn, cx: &mut Context<Self>) {
+        let Some(landing) = self.landing.take() else {
+            return;
+        };
+        cx.notify();
+        let view = self.current(cx).map(|view| view.id.clone());
+        if let Some(view) = view.filter(|_| dragged.database == self.database) {
+            self.change(cx, |database| database.shift(&view, &dragged.id, &landing.to));
+        }
     }
 
     /// Takes a choice that is gone out of the rows that have it.
@@ -1973,13 +2295,18 @@ impl Records {
                     let entry = MenuEntry::item(way.label()).checked(now == Some(way));
                     menu.entry(entry, Act::Calculate(own(), Some(way)))
                 });
-            menu = menu
-                .submenu("Calculate", "sum", ways)
-                .separator()
-                .item("Move Left", "arrow.left", Act::Shift(own(), -1))
-                .item("Move Right", "arrow.right", Act::Shift(own(), 1));
+            menu = menu.submenu("Calculate", "sum", ways);
+            // The names are always the first column.
             if !title {
-                menu = menu.item("Hide", "eye.slash", Act::Show(own(), false));
+                let shown: Vec<&Property> = data.shown(view).collect();
+                let at = shown.iter().position(|other| other.id == id).unwrap_or_default();
+                menu = menu
+                    .separator()
+                    .when(at > 1, |menu| menu.item("Move Left", "arrow.left", Act::Shift(own(), -1)))
+                    .when(at + 1 < shown.len(), |menu| {
+                        menu.item("Move Right", "arrow.right", Act::Shift(own(), 1))
+                    })
+                    .item("Hide", "eye.slash", Act::Show(own(), false));
             }
         }
         if !title && data.properties.len() > 1 {
@@ -2099,6 +2426,66 @@ impl Records {
             )
     }
 
+    /// What can be done to all rows that are picked, first of all to the property under the pointer.
+    fn picked_menu(&self, cx: &App) -> Menu<Act> {
+        let (rows, notes) = (self.chosen(cx), self.notes(cx));
+        let count = |rows: &[String]| match rows.len() {
+            1 => "1 Entry".to_owned(),
+            count => format!("{count} Entries"),
+        };
+        let pressed = self.pressed.as_ref().filter(|_| !notes.is_empty());
+        let menu = pressed.and_then(|(row, id, place)| {
+            let property = self.property(id, cx)?;
+            let own = || id.clone();
+            let now = self.shared(id, cx);
+            let menu = Menu::new().note(format!("{} of {}", self.label(id, cx)?, count(&notes)));
+            let options = property.kind.options().into_iter().flatten();
+            let entry = |option: &Choice, on: bool| {
+                let entry = MenuEntry::item(option.name.clone()).checked(on);
+                match option.color {
+                    Some(color) => entry.dot(theme::ink(color)),
+                    None => entry,
+                }
+            };
+            let set = || Act::FillCell(row.clone(), own(), *place);
+            let menu = match &property.kind {
+                PropertyKind::Select { .. } | PropertyKind::Status { .. } => menu.each(options, |menu, option| {
+                    let value = Value::Choice(option.name.clone());
+                    menu.entry(entry(option, now == value), Act::Fill(own(), value))
+                }),
+                PropertyKind::MultiSelect { .. } => menu.each(options, |menu, option| {
+                    let on = now.items().contains(&option.name);
+                    menu.entry(entry(option, on), Act::Tick(own(), option.name.clone(), !on))
+                }),
+                PropertyKind::Checkbox => menu.each([("Ticked", true), ("Not Ticked", false)], |menu, (name, on)| {
+                    let value = Value::Checked(on);
+                    let entry = MenuEntry::item(name).checked(now == value);
+                    menu.entry(entry, Act::Fill(own(), value))
+                }),
+                PropertyKind::Text
+                | PropertyKind::Number { .. }
+                | PropertyKind::Url
+                | PropertyKind::Email
+                | PropertyKind::Phone => menu.item("Set Value…", "pencil", set()),
+                PropertyKind::Date => menu.item("Set Date…", "calendar", set()),
+                PropertyKind::Relation { .. } => menu.item("Choose Pages…", "pencil", set()),
+                PropertyKind::Files => menu,
+                // The names are each their own, and what is worked out is not for anyone to set.
+                _ => return None,
+            };
+            let clears = property.kind != PropertyKind::Checkbox;
+            let clear = |menu: Menu<Act>| {
+                menu.separator().item("Clear", "minus.circle", Act::Fill(own(), Value::Empty))
+            };
+            Some(menu.when(clears, clear).separator())
+        });
+        menu.unwrap_or_default()
+            .item(format!("Duplicate {}", count(&rows)), "plus.square.on.square", Act::CopyPicked)
+            .item("Deselect", "xmark", Act::Unpick)
+            .separator()
+            .item(format!("Move {} to Bin", count(&rows)), "trash", Act::TrashPicked)
+    }
+
     fn row_menu(&self, id: &str, cx: &App) -> Menu<Act> {
         let gathers = self.gathers(cx);
         if file_of(id).is_some() {
@@ -2116,6 +2503,15 @@ impl Records {
             })
             .item("Duplicate", "plus.square.on.square", Act::CopyRow(id.to_owned()))
             .item("Copy Link", "link", Act::LinkRow(id.to_owned()))
+            // Only a table shows which are picked.
+            .when(self.is_table(cx), |menu| {
+                let place = self.pressed.as_ref().filter(|(row, ..)| row == id).map_or(0, |pressed| pressed.2);
+                menu.item(
+                    if self.picked.contains(id) { "Deselect" } else { "Select" },
+                    "checkmark.circle",
+                    Act::PickRow(id.to_owned(), place),
+                )
+            })
             .when(!gathers, |menu| {
                 menu.item("Use as Template", "doc.on.doc", Act::Template(id.to_owned()))
             })
@@ -2456,16 +2852,56 @@ impl Records {
                 |cell, editing| cell.child(self.draw_popover(editing, &value, cx)),
             )
             .children(over.map(|over| self.anchor(over, cx)))
-            .on_click(cx.listener(move |records, _, window, cx| {
+            .on_click(cx.listener(move |records, event: &ClickEvent, window, cx| {
                 let open = records.editing.as_ref().is_some_and(|editing| editing.spot == spot);
                 // A click on the cell that a popover belongs to has closed that already.
                 let over = records.over.as_ref().is_some_and(|over| {
                     over.row == id && over.property == column && over.place == place
                 });
-                if !open && !over {
-                    records.edit_cell(&id, &column, place, window, cx);
+                if open || over {
+                    return;
                 }
+                let keys = event.modifiers();
+                if records.only.is_none() && (keys.shift || keys.control) {
+                    return records.pick_row(&id, place, keys.shift, window, cx);
+                }
+                records.unpick(cx);
+                records.edit_cell(&id, &column, place, window, cx);
             }))
+    }
+
+    /// The icon of a row in a table. A box to pick the row takes its place under the pointer, and in all
+    /// rows once one of them is picked.
+    #[allow(clippy::too_many_arguments)]
+    fn row_mark(
+        &self,
+        key: &str,
+        row: &Row,
+        place: usize,
+        picked: bool,
+        picking: bool,
+        icon: AnyElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let slot = div().relative().flex().flex_none().items_center().justify_center().w(px(15.)).h(px(20.));
+        if file_of(&row.id).is_some() {
+            return slot.child(icon).into_any_element();
+        }
+        let group = SharedString::from(format!("pick-{key}"));
+        let id = row.id.clone();
+        let tick = div().absolute().inset_0().flex().items_center().justify_center();
+        let tick = tick.child(theme::tick_box(picked));
+        let slot = slot.id(group.clone()).group(group.clone()).cursor(CursorStyle::PointingHand);
+        let slot = slot.on_click(cx.listener(move |records, event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            records.pick_row(&id, place, event.modifiers().shift, window, cx);
+        }));
+        if picking {
+            return slot.child(tick).into_any_element();
+        }
+        slot.child(div().group_hover(group.clone(), |style| style.invisible()).child(icon))
+            .child(tick.invisible().group_hover(group, |style| style.visible()))
+            .into_any_element()
     }
 
     /// Where a popover points to. It opens as soon as this is drawn.
@@ -3031,8 +3467,17 @@ impl Records {
             let id = property.id.clone();
             let grip = property.id.clone();
             let width = self.width(view, property);
+            let name = data.label(property).to_owned();
+            let dragged = DraggedColumn {
+                database: self.database.clone(),
+                id: property.id.clone(),
+                name: name.clone().into(),
+            };
+            let (head, clicked) = (Rc::new(Cell::new(Bounds::default())), property.id.clone());
+            let seen = head.clone();
             let label = div()
                 .id(SharedString::from(format!("name-{place}-{id}")))
+                .relative()
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -3046,7 +3491,18 @@ impl Records {
                     px(12.),
                     SystemColor::SecondaryLabel,
                 ))
-                .child(div().min_w_0().truncate().child(data.label(property).to_owned()));
+                .child(div().min_w_0().truncate().child(name))
+                .child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| ()).absolute().inset_0())
+                .on_click(cx.listener(move |records, _, window, cx| {
+                    records.open_head(&clicked, head.get(), window, cx);
+                }))
+                // The names stay where they are.
+                .when(!fixed && !is_title(property), |label| {
+                    label.on_drag(dragged, |dragged, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.new(|_| dragged.clone())
+                    })
+                });
             let cell = div()
                 .relative()
                 .flex_none()
@@ -3062,8 +3518,7 @@ impl Records {
                             move |records, cx| records.property_menu(&id, cx)
                         },
                         cx,
-                    )
-                    .opens_on_click(),
+                    ),
                 )
                 .when(!fixed, |cell| cell.child(
                     div()
@@ -3112,11 +3567,13 @@ impl Records {
         // Notes from elsewhere have no order of their own here.
         let sorted = !view.sorts.is_empty() || data.gathers;
         let from = group.map(|(_, value)| value.clone());
+        let picking = rows.iter().any(|row| self.picked.contains(&row.id));
         let lines = rows.iter().take(self.limit).map(|row| {
             let key = format!("row-{place}-{}", row.id);
             let own = workspace.node(&row.id).and_then(|node| node.look.icon.clone());
             let menu = row.id.clone();
             let before = row.id.clone();
+            let picked = self.picked.contains(&row.id);
             let body = workspace.node(&row.id).is_some_and(|node| !node.body.trim().is_empty());
             let cells = shown.iter().map(|property| {
                 let title = property.kind == PropertyKind::Title;
@@ -3142,9 +3599,13 @@ impl Records {
                         };
                         cell.pl_2()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(div().flex().flex_none().w(px(15.)).justify_center().child(shown))
+                            .child(self.row_mark(&key, row, place, picked, picking, shown, cx))
                     })
                     .child(cell.flex_1().min_w_0())
+                    .capture_any_mouse_down({
+                        let pressed = (row.id.clone(), property.id.clone(), place);
+                        cx.listener(move |records, _, _, _| records.pressed = Some(pressed.clone()))
+                    })
                     .when(title, |cell| {
                         cell.child(
                             div()
@@ -3166,6 +3627,12 @@ impl Records {
                 .border_b_1()
                 .border_color(line)
                 .hover(|style| style.bg(theme::label().opacity(0.025)))
+                .when(picked, |line| {
+                    let fill = theme::accent().opacity(0.14);
+                    line.bg(fill).hover(move |style| style.bg(fill))
+                })
+                // Beside its cells. Each of those hears of this after it.
+                .capture_any_mouse_down(cx.listener(|records, _, _, _| records.pressed = None))
                 .children(cells)
                 .on_drag(DraggedRow::new(row, from.clone()), |dragged, _, _, cx| {
                     cx.new(|_| dragged.clone())
@@ -3181,7 +3648,10 @@ impl Records {
             self.menu(
                 format!("menu-{key}"),
                 line,
-                move |records, cx| records.row_menu(&menu, cx),
+                move |records, cx| {
+                    let several = records.picked.contains(&menu) && records.chosen(cx).len() > 1;
+                    if several { records.picked_menu(cx) } else { records.row_menu(&menu, cx) }
+                },
                 cx,
             )
         });
@@ -3228,26 +3698,31 @@ impl Records {
                 .gap(px(5.))
                 .w_full()
                 .h(px(28.))
+                // A line of text is 20 high, and on a common baseline it would be at the top.
+                .pt(px(4.))
                 .px_2()
                 .cursor(CursorStyle::PointingHand)
                 .hover(|style| style.bg(theme::hover()))
                 .text_size(px(11.))
                 .text_color(theme::secondary());
+            let group = SharedString::from(format!("foot-{place}-{id}"));
             let label = match result {
-                Some((name, text)) => label.child(name).child(
+                // In a narrow column it is what it is called that gives way, and not the result.
+                Some((name, text)) => label.child(div().min_w_0().truncate().child(name)).child(
                     div()
+                        .flex_none()
                         .text_size(TEXT)
                         .text_color(theme::label())
                         .child(text),
                 ),
                 None => label
                     .invisible()
-                    .group_hover(SharedString::from(format!("foot-{place}")), |s| s.visible())
+                    .group_hover(group.clone(), |s| s.visible())
                     .child("Calculate"),
             };
-            let cell = div().flex_none().w(self.width(view, property)).child(
+            let cell = div().group(group.clone()).flex_none().w(self.width(view, property)).child(
                 self.menu(
-                    format!("foot-{place}-{id}"),
+                    group,
                     label,
                     move |records, cx| {
                         let Some(view) = records.current(cx) else {
@@ -3269,6 +3744,12 @@ impl Records {
             place_cell(property, cell)
         });
         let foot: Vec<_> = foot.collect();
+        let landing = self.landing.as_ref().filter(|landing| landing.place == place && cx.has_active_drag());
+        let landing = landing.map(|landing| {
+            let line = div().absolute().top_0().bottom_0().w(px(2.)).bg(theme::accent());
+            line.left((landing.at - px(1.)).max(px(0.)))
+        });
+        let over = names.clone();
         div()
             .id(SharedString::from(format!("table-{place}")))
             .w_full()
@@ -3277,8 +3758,13 @@ impl Records {
             .restrict_scroll_to_axis()
             // The groups of a view go together.
             .track_scroll(&self.across)
+            .on_drag_move::<DraggedColumn>(cx.listener(move |records, event, _, cx| {
+                records.hold_column(place, &over, event, cx);
+            }))
+            .on_drop(cx.listener(|records, dragged: &DraggedColumn, _, cx| records.drop_column(dragged, cx)))
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .min_w_full()
@@ -3286,19 +3772,27 @@ impl Records {
                         .iter()
                         .fold(px(40.), |sum, property| sum + self.width(view, property)))
                     .child(
+                        // What is held is let go between columns, not between what is under them.
                         div()
+                            .relative()
                             .flex()
-                            .border_t_1()
-                            .border_b_1()
-                            .border_color(line)
-                            .text_size(px(12.))
-                            .text_color(theme::secondary())
-                            .children(head)
-                            .when(!fixed, |head| {
-                                head.child(names.beside(div().w(px(38.)).h(px(31.)).child(add)))
-                            }),
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .border_t_1()
+                                    .border_b_1()
+                                    .border_color(line)
+                                    .text_size(px(12.))
+                                    .text_color(theme::secondary())
+                                    .children(head)
+                                    .when(!fixed, |head| {
+                                        head.child(names.beside(div().w(px(38.)).h(px(31.)).child(add)))
+                                    }),
+                            )
+                            .children(lines)
+                            .children(landing),
                     )
-                    .children(lines)
                     .when(more > 0, |table| {
                         table.child(
                             controls::button(SharedString::from(format!("more-{place}")), "Show More").on_click(
@@ -3335,10 +3829,7 @@ impl Records {
                     )
                     .when(!fixed, |table| {
                         table.child(
-                            div()
-                                .group(SharedString::from(format!("foot-{place}")))
-                                .flex()
-                                .children(foot),
+                            div().flex().children(foot),
                         )
                     }),
             )
@@ -3720,6 +4211,15 @@ impl Records {
     }
 
     /// A table, a list or a gallery, whole or once for each group.
+    fn groups(&self, data: &Database, view: &View, property: &Property, rows: &[&Row], cx: &App) -> Vec<Group> {
+        let mut groups = data.group(&self.seen(cx), view, property, rows);
+        if data.gathers {
+            // What no note has is of no interest here, where none can be dropped into it.
+            groups.retain(|group| !group.rows.is_empty());
+        }
+        groups
+    }
+
     fn draw_grouped(
         &self,
         data: &Database,
@@ -3737,11 +4237,7 @@ impl Records {
         let Some(property) = data.group_property(view) else {
             return draw(rows, None, 0);
         };
-        let mut groups = data.group(&self.seen(cx), view, property, rows);
-        if data.gathers {
-            // What no note has is of no interest here, where none can be dropped into it.
-            groups.retain(|group| !group.rows.is_empty());
-        }
+        let groups = self.groups(data, view, property, rows, cx);
         let sections = groups.iter().enumerate().map(|(place, group)| {
             let key = group.title.clone();
             let folded = self.folded.contains(&key);
@@ -4232,6 +4728,19 @@ impl Render for Records {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|records, _: &Undo, window, cx| records.undo(true, window, cx)))
             .on_action(cx.listener(|records, _: &Redo, window, cx| records.undo(false, window, cx)))
+            // Within a page Escape is a command of that, and elsewhere just a key.
+            .on_action(cx.listener(|records, _: &Escape, _, cx| {
+                if records.picked.is_empty() {
+                    return cx.propagate();
+                }
+                records.unpick(cx);
+            }))
+            .on_key_down(cx.listener(|records, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !records.picked.is_empty() {
+                    cx.stop_propagation();
+                    records.unpick(cx);
+                }
+            }))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(|records, _, _, cx| records.finish_resize(cx)))
             // The line that is dragged lies over the rest, and takes the click for itself.
@@ -4257,6 +4766,19 @@ mod tests {
         assert_eq!(read(PropertyKind::Date, "someday"), None);
         let day = read(PropertyKind::Date, "1/3/2026 18:00").unwrap();
         assert_eq!(as_typed(&PropertyKind::Date, &day), "01/03/2026 18:00");
+    }
+
+    #[test]
+    fn several_rows_share_what_each_of_them_has() {
+        let choices = |names: &[&str]| Value::Choices(names.iter().map(|name| name.to_string()).collect());
+        let tags = PropertyKind::MultiSelect { options: Vec::new() };
+        let both = common(&tags, [choices(&["a", "b"]), choices(&["b", "c"])].into_iter());
+        assert_eq!(both, choices(&["b"]));
+        assert_eq!(common(&tags, [choices(&["a"]), Value::Empty].into_iter()), Value::Empty);
+        let texts = |texts: [&str; 2]| texts.map(|text| Value::Text(text.into())).into_iter();
+        assert_eq!(common(&PropertyKind::Text, texts(["x", "x"])), Value::Text("x".into()));
+        assert_eq!(common(&PropertyKind::Text, texts(["x", "y"])), Value::Empty);
+        assert_eq!(common(&PropertyKind::Text, std::iter::empty()), Value::Empty);
     }
 
     #[test]

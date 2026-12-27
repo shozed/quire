@@ -1,4 +1,5 @@
-// Changed for Quire: variable fonts have all of their weights. See README.md beside this crate's Cargo.toml.
+// Changed for Quire: variable fonts have all of their weights, and emoji are drawn in more formats. See README.md
+// beside this crate's Cargo.toml.
 
 use anyhow::{Context as _, Ok, Result};
 use cosmic_text::{
@@ -62,6 +63,8 @@ struct CosmicTextSystemState {
     font_ids_by_family_cache: FxHashMap<FontKey, SmallVec<[FontId; 4]>>,
     system_font_fallback: String,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
+    /// Quire: the font for emoji within text, once it was looked for.
+    emoji_font: Option<Option<FontId>>,
 }
 
 struct LoadedFont {
@@ -192,6 +195,7 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: FxHashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            emoji_font: None,
         }))
     }
 
@@ -211,6 +215,7 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: FxHashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            emoji_font: None,
         }))
     }
 }
@@ -380,6 +385,7 @@ impl CosmicTextSystemState {
     #[profiling::function]
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.font_ids_by_family_cache.clear();
+        self.emoji_font = None;
         let db = self.font_system.db_mut();
         for bytes in fonts {
             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
@@ -467,7 +473,11 @@ impl CosmicTextSystemState {
             // and emoji fonts often have no Latin glyphs, and they are exactly
             // what cosmic-text falls back to when the primary font lacks a
             // glyph.
+            //
+            // Quire: a font of emoji can be asked for by its name. Without that, those that fonts for text have
+            // too, such as the heart, are drawn by them and have no color.
             if font.as_swash().charmap().map('m') == 0
+                && !has_color_glyphs(self.font_system.db(), database_id)
                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
             {
                 continue;
@@ -579,6 +589,22 @@ impl CosmicTextSystemState {
         let loaded_font = &self.loaded_fonts[params.font_id.0];
         let font_ref = loaded_font.font.as_swash();
         let pixel_size = f32::from(params.font_size);
+
+        // Quire: swash draws nothing for these.
+        if params.is_emoji {
+            let id = loaded_font.font.id();
+            let face = self.font_system.db().face(id).map_or(0, |face| face.index);
+            let image = crate::color_glyphs::render(
+                loaded_font.font.data(),
+                face,
+                &loaded_font.coords,
+                params.glyph_id.0.try_into()?,
+                pixel_size * params.scale_factor,
+            );
+            if image.is_some() {
+                return Ok(image);
+            }
+        }
 
         let subpixel_offset = Vector::new(
             params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
@@ -745,6 +771,32 @@ impl CosmicTextSystemState {
         layout.descent = layout.descent.max(segment.descent);
     }
 
+    /// Quire: the font for the emoji in a text, if it has any.
+    fn emoji_font_for(&mut self, text: &str) -> Option<FontId> {
+        if text.is_ascii() || !text.graphemes(true).any(is_emoji) {
+            return None;
+        }
+        if let Some(found) = self.emoji_font {
+            return found;
+        }
+        let db = self.font_system.db();
+        let named = |face: &&cosmic_text::fontdb::FaceInfo| {
+            face.families.iter().any(|(name, _)| {
+                let name = name.to_lowercase();
+                ["emoji", "joypixels"].iter().any(|part| name.contains(part))
+            })
+        };
+        let faces = db.faces().filter(named).filter(|face| has_color_glyphs(db, face.id));
+        // The one that nearly all systems come with, if there are several.
+        let families = faces.filter_map(|face| Some(face.families.first()?.0.clone()));
+        let family = families.min_by_key(|family| family != "Noto Color Emoji");
+        let found = family
+            .and_then(|family| self.load_family(&family, &FontFeatures::default(), None).ok())
+            .and_then(|fonts| fonts.first().copied());
+        self.emoji_font = Some(found);
+        found
+    }
+
     fn layout_line_no_separators(
         &mut self,
         text: &str,
@@ -796,6 +848,20 @@ impl CosmicTextSystemState {
                     Some(ix) => &fallback_attrs[ix],
                 };
                 attrs_list.add_span(span.start..span.end, attrs);
+            }
+
+            // Quire: other fonts have some emoji too, without color, and could come first.
+            if let Some(emoji_font) = self.emoji_font_for(&text[offs..run_end])
+                && let Some(properties) = self.font_match_properties(emoji_font)
+            {
+                let attrs = properties.attributes(emoji_font, &properties.primary_family_name);
+                for (start, emoji) in text[offs..run_end].grapheme_indices(true) {
+                    let first = emoji.chars().next().unwrap_or_default();
+                    if is_emoji(emoji) && charmap_covers(&self.loaded_fonts, emoji_font, first) {
+                        let start = offs + start;
+                        attrs_list.add_span(start..start + emoji.len(), &attrs);
+                    }
+                }
             }
             offs = run_end;
         }
@@ -1193,6 +1259,15 @@ fn pick_covering_slot(
     fallback_chain
         .iter()
         .position(|(fb_id, _)| covers(*fb_id, ch))
+}
+
+/// Quire: whether a character, with all that belongs to it, is meant to be an emoji. Some are signs in text
+/// unless told otherwise, such as the heart.
+fn is_emoji(grapheme: &str) -> bool {
+    const AS_EMOJI: char = '\u{fe0f}';
+    !grapheme.is_ascii()
+        && (grapheme.contains(AS_EMOJI)
+            || emojis::get(grapheme).is_some_and(|emoji| !emoji.as_str().contains(AS_EMOJI)))
 }
 
 fn charmap_covers(loaded_fonts: &[LoadedFont], id: FontId, ch: char) -> bool {

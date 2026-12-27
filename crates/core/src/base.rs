@@ -1193,9 +1193,8 @@ fn write_view(reader: &Reader, view: &View) -> Map<String, Json> {
         list.iter().filter(|id| !named(id)).map(|id| id.to_lowercase()).collect()
     };
     let known: Vec<&str> = known.into_iter().map(String::as_str).collect();
-    let same = bare(&known) == bare(&shown)
-        // Obsidian can hide the name, which cannot be done here.
-        && (!known.contains(&TITLE) || known.first() == shown.first());
+    // Obsidian can hide the name, or have it further on. Here it always comes first, which is no change.
+    let same = bare(&known) == bare(&shown);
     if !same || (raw.is_empty() && !database.gathers) {
         let mut order: Vec<&str> = shown.iter().map(|id| short(id)).collect();
         order.extend(raw.iter().filter(foreign).map(|id| short(id)));

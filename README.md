@@ -9,7 +9,7 @@ each system, made with the controls of that system:
 | [`apps/windows`](apps/windows) | For Windows |
 | [`apps/linux`](apps/linux) | For Linux, with packages for Arch and Fedora |
 | [`crates/core`](crates/core) | What all of them share: documents, Markdown, databases, formulas, files |
-| `scripts` | Builds all of them at once, and has what all releases need: the key that updates are signed with, and Sparkle, which signs them |
+| `scripts` | Builds and releases all of them at once, and has what all releases need: the key that updates are signed with, and Sparkle, which signs them |
 
 The README of each says how it is built, tested and released. Everything there is run from the folder of the
 app, such as
@@ -32,3 +32,18 @@ minutes, as the tools for Windows and Linux are fetched. Tests are not run by it
 Each app has a workspace, a `Cargo.lock` and a version of its own, as they are drawn by different versions of
 GPUI; `crates/core` has none. A change to it is one to all three apps, so test it there, with `cargo test`, and
 build each app before it is next released.
+
+## Release
+
+On the Mac that has the key of the updates in its Keychain:
+
+1. Give the `Cargo.toml` of all three apps the same next version.
+2. Run `scripts/release.sh "- What is new, in Markdown"`. The text is shown with the update, and can be left out,
+   or changed on GitHub later.
+
+That builds everything, signs it, and puts it into one release in
+[quire-releases](https://github.com/shozed/quire-releases) with a single push. If one app does not build, nothing
+is released. To try the builds first, run `scripts/bundle.sh`, and then `scripts/release.sh --built "…"`, which
+releases what that has made and builds nothing. How the key and the copy of quire-releases are set up is said in
+the [README of the Mac app](apps/mac/README.md#release). Each app has a `scripts/release.sh` of its own too, for a
+version that is only for that system.

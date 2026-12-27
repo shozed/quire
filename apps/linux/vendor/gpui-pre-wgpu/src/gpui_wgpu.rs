@@ -1,3 +1,5 @@
+// Added for Quire.
+mod color_glyphs;
 mod cosmic_text_system;
 mod wgpu_atlas;
 mod wgpu_context;

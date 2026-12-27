@@ -4,17 +4,18 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, FontWeight, Global, Hsla, KeyDownEvent,
-    Render, ScrollHandle, SharedString, WeakEntity, Window, WindowBounds, WindowOptions, div, point, prelude::*, px,
-    size,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, FontWeight, Global, Hsla, Image,
+    ImageFormat, KeyDownEvent, Render, Role, ScrollHandle, SharedString, WeakEntity, Window, WindowBounds,
+    WindowOptions, div, img, point, prelude::*, px, size,
 };
 use gpui_winui::common::accelerator::KeyboardAccelerator;
 use gpui_winui::icons::glyphs;
 use gpui_winui::theme::keys;
 use gpui_winui::{
-    AutoSuggestBox, ColorPicker, ComboBox, NavigationView, NavigationViewBackButtonVisible, NavigationViewItem,
+    AutoSuggestBox, ColorPicker, ComboBox, NavigationView, NavigationViewBackButtonVisible,
     NavigationViewPaneDisplayMode, SystemBackdrop, TextChangeReason, TitleBar, ToggleSwitch, WinUiRoot,
 };
 use quire_core::Color;
@@ -26,6 +27,7 @@ use crate::keys::{CloseTab, CloseWindow, Escape};
 use crate::line::Face;
 use crate::menu::MenuEntry;
 use crate::page::icon;
+use crate::pane::{self, Marker};
 use crate::permissions::{self, Permissions};
 use crate::prefs::{Appearance, Prefs};
 use crate::settings_pages::{Page, find};
@@ -54,16 +56,48 @@ const PARTS: [(&str, &str, &str); 2] = [
     ("gpui-winui", "Brings in the controls of Windows", "https://github.com/wangdiandao/gpui-winui"),
 ];
 
-/// Who tried it out before others did, and their pages.
-const TESTERS: [(&str, &str, &str); 4] = [
-    ("Alex", "thealonealex.dev", "https://thealonealex.dev"),
-    ("Ben", "ben.mt", "https://ben.mt"),
-    ("Laura", "laurathiel.com", "https://laurathiel.com"),
-    ("Luiggi", "luiggi.nekoweb.org", "https://luiggi.nekoweb.org"),
+/// How large the pictures of the testers are.
+const PORTRAIT: f32 = 36.;
+
+/// Who tried it out before others did, with their pages and pictures.
+const TESTERS: [(&str, &str, &str, &[u8]); 4] = [
+    (
+        "Alex",
+        "thealonealex.dev",
+        "https://thealonealex.dev",
+        include_bytes!("../../../assets/testers/alex.png"),
+    ),
+    (
+        "Ben",
+        "ben.mt",
+        "https://ben.mt",
+        include_bytes!("../../../assets/testers/ben.png"),
+    ),
+    (
+        "Laura",
+        "laurathiel.com",
+        "https://laurathiel.com",
+        include_bytes!("../../../assets/testers/laura.png"),
+    ),
+    (
+        "Luiggi",
+        "luiggi.nekoweb.org",
+        "https://luiggi.nekoweb.org",
+        include_bytes!("../../../assets/testers/luiggi.png"),
+    ),
 ];
+
+/// The picture of a tester, round. What is behind it is for one that has no background of its own.
+fn portrait(index: usize) -> AnyElement {
+    static PICTURES: LazyLock<[Arc<Image>; TESTERS.len()]> =
+        LazyLock::new(|| TESTERS.map(|tester| Arc::new(Image::from_bytes(ImageFormat::Png, tester.3.to_vec()))));
+    let picture = img(PICTURES[index].clone()).size_full().rounded_full();
+    div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08)).child(picture).into_any_element()
+}
 
 pub struct SettingsView {
     page: Page,
+    marker: Marker,
     /// Which row of the page was looked for.
     found: Option<usize>,
     /// What is in the field to find settings by.
@@ -119,12 +153,14 @@ fn open_window(page: Page, cx: &mut App) {
     let opening = WinUiRoot::open_window(options, SystemBackdrop::Mica, cx, move |window, cx| {
         let own = window.window_handle();
         let view = cx.new(|cx| {
-            let focus = cx.focus_handle();
+            // Tab leads back to it, for up and down to change the page.
+            let focus = cx.focus_handle().tab_stop(true);
             window.focus(&focus, cx);
             let permissions = cx.new(|cx| Permissions::new(window, cx));
             cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
             SettingsView {
                 page,
+                marker: Marker::default(),
                 found: None,
                 typed: SharedString::default(),
                 families: prefs::families(false, cx),
@@ -528,7 +564,7 @@ impl SettingsView {
     }
 
     fn draw_about(&self) -> AnyElement {
-        let line = |name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
+        let line = |face: Option<AnyElement>, name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
             let button = button(name, does).on_click(move |_, _, cx| cx.open_url(place));
             let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
             div()
@@ -536,12 +572,16 @@ impl SettingsView {
                 .items_center()
                 .gap_3()
                 .min_h(px(60.))
+                .children(face)
                 .child(div().flex_1().min_w_0().child(name).child(what))
                 .child(button)
                 .into_any_element()
         };
-        let parts = PARTS.map(|(name, what, place)| line(name, what, "View on GitHub", place));
-        let testers = TESTERS.map(|(name, page, place)| line(name, page, "Visit Website", place));
+        let parts = PARTS.map(|(name, what, place)| line(None, name, what, "View on GitHub", place));
+        let mut index = 0..;
+        let testers = TESTERS.map(|(name, page, place, _)| {
+            line(index.next().map(portrait), name, page, "Visit Website", place)
+        });
         let name = div().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("Quire");
         let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
         let words = div()
@@ -591,6 +631,27 @@ impl SettingsView {
     }
 
     /// The field that finds settings, which offers them below it.
+    /// The pages. The view that these are in has rows for them too, but its marker is only ever seen within
+    /// one of them, and so seems to jump.
+    fn draw_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let row = |page: Page| {
+            let icon = theme::glyph_in(Some(page.glyph()), px(16.), theme::label());
+            pane::plain_row(page.title(), icon, self.page == page)
+                .on_click(cx.listener(move |view, _, window, cx| view.show(page, None, window, cx)))
+        };
+        let rows = Page::ALL.map(|page| pane::framed(row(page)));
+        let at = Page::ALL.iter().position(|page| *page == self.page).unwrap_or_default();
+        div()
+            .id("settings-pages-list")
+            .relative()
+            .flex()
+            .flex_col()
+            .role(Role::List)
+            .children(rows)
+            .child(self.marker.draw(at, window, cx))
+            .into_any_element()
+    }
+
     fn draw_search(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let found = find(&self.typed);
         let titles: Vec<String> = found.iter().map(|found| found.title()).collect();
@@ -648,23 +709,15 @@ impl Render for SettingsView {
         let content = div().size_full().flex().flex_col().child(name).child(
             div().relative().flex_1().min_h_0().child(all).child(scroll_bar("settings-bar", &self.scroll)),
         );
-        let view = cx.entity();
+        let list = self.draw_pages(window, cx);
         let pages = NavigationView::new("settings-pages")
             .pane_display_mode(NavigationViewPaneDisplayMode::Left)
             .open_pane_length(SIDEBAR)
             .pane_toggle_button_visible(false)
             .back_button_visible(NavigationViewBackButtonVisible::Collapsed)
             .settings_visible(false)
-            .selection_follows_focus(true)
             .auto_suggest_box(self.draw_search(cx))
-            .menu_items(Page::ALL.map(|page| NavigationViewItem::new(page.title(), page.title()).icon(page.glyph())))
-            .selected(Some(self.page.title()))
-            .on_selection_changed(move |change, window, cx| {
-                let page = Page::ALL.into_iter().find(|page| change.selected_key.as_ref() == page.title());
-                if let Some(page) = page {
-                    view.update(cx, |view, cx| view.show(page, None, window, cx));
-                }
-            })
+            .pane_custom_content(list)
             .content(content);
         div()
             .relative()

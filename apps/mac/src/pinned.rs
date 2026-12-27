@@ -19,7 +19,7 @@ pub struct Column {
 impl Column {
     /// How far it has to move to stay in sight. The scrolling is settled before what is in it is
     /// placed, so this is always up to date by then.
-    fn shift(&self) -> Pixels {
+    pub fn shift(&self) -> Pixels {
         // One that takes up most of the view would leave too little of the rest to scroll.
         if self.width > self.scroll.bounds().size.width * 0.6 {
             return px(0.);

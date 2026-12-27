@@ -63,6 +63,15 @@ pub enum Unit {
     Block,
 }
 
+/// Whole blocks that are selected, from one to another. It counts for as long as the selection is the one
+/// that came with it.
+#[derive(Clone, Copy)]
+struct Picked {
+    anchor: BlockId,
+    head: BlockId,
+    selection: Selection,
+}
+
 #[derive(Clone)]
 struct Moment {
     blocks: Vec<Block>,
@@ -79,6 +88,7 @@ enum Change {
 pub struct Document {
     blocks: Vec<Block>,
     pub selection: Selection,
+    picked: Option<Picked>,
     /// A style chosen with nothing selected, for what is typed next.
     pending: Option<Style>,
     undo: Vec<Moment>,
@@ -97,6 +107,7 @@ impl Document {
         Self {
             blocks,
             selection: Selection::default(),
+            picked: None,
             pending: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -169,6 +180,7 @@ impl Document {
             selection: self.selection,
         });
         self.selection = moment.selection;
+        self.picked = None;
         self.pending = None;
         self.last = None;
         self.revision += 1;
@@ -238,6 +250,7 @@ impl Document {
         if !extend {
             self.selection.anchor = pos;
         }
+        self.picked = None;
         self.pending = None;
         self.last = None;
         self.settle();
@@ -438,6 +451,93 @@ impl Document {
     }
 
     /// The text of the block first; with that selected already, the whole page.
+    /// Selects whole blocks, from one to another, each with all that is in it.
+    pub fn pick(&mut self, anchor: usize, head: usize) {
+        let last = self.blocks.len() - 1;
+        let (anchor, head) = self.on_a_par(anchor.min(last), head.min(last));
+        let ends = [anchor, head].map(|index| self.blocks[index].id);
+        let edge = |index: usize, end: bool| match end {
+            false => Pos::new(index, 0),
+            // What only places others has no text to be at the end of.
+            true if self.blocks[index].kind.is_layout() => {
+                Pos::new(subtree(&self.blocks, index).end - 1, usize::MAX)
+            }
+            true => Pos::new(index, usize::MAX),
+        };
+        let down = anchor <= head;
+        let (from, to) = (edge(anchor, !down), edge(head, down));
+        self.place(from, false);
+        self.place(to, true);
+        self.hold(ends);
+    }
+
+    /// The blocks that are selected as a whole.
+    pub fn picked(&self) -> Option<Range<usize>> {
+        let (anchor, head) = self.picked_ends()?;
+        Some(self.span(anchor.min(head), anchor.max(head)))
+    }
+
+    fn picked_ends(&self) -> Option<(usize, usize)> {
+        let picked = self.picked.filter(|picked| picked.selection == self.selection)?;
+        self.index_of(picked.anchor).zip(self.index_of(picked.head))
+    }
+
+    fn hold(&mut self, [anchor, head]: [BlockId; 2]) {
+        self.picked = Some(Picked { anchor, head, selection: self.selection });
+    }
+
+    /// Where the selection of whole blocks started, or would if it went on from the caret.
+    pub fn pick_start(&self) -> usize {
+        self.picked_ends().map_or(self.selection.anchor.block, |(anchor, _)| anchor)
+    }
+
+    /// Selects one more block above or below, or one less.
+    pub fn pick_on(&mut self, down: bool) {
+        let Some((anchor, head)) = self.picked_ends() else {
+            return;
+        };
+        let from = if down && head >= anchor { subtree(&self.blocks, head).end - 1 } else { head };
+        if let Some(next) = self.neighbour(from, down) {
+            self.pick(anchor, next);
+        }
+    }
+
+    /// The same two blocks, or what they are in if they are in different columns: these can only be
+    /// taken together.
+    fn on_a_par(&self, mut one: usize, mut other: usize) -> (usize, usize) {
+        let column = |index: usize| {
+            std::iter::successors(Some(index), |&up| parent(&self.blocks, up))
+                .find(|&up| matches!(self.blocks[up].kind, BlockKind::Column { .. }))
+        };
+        let around = |column: usize| parent(&self.blocks, column).unwrap_or(column);
+        loop {
+            match (column(one), column(other)) {
+                (a, b) if a == b => return (one, other),
+                (Some(a), _) if !subtree(&self.blocks, a).contains(&other) => one = around(a),
+                (_, Some(b)) => other = around(b),
+                _ => return (one, other),
+            }
+        }
+    }
+
+    /// From one block to another below it, each with all that is in it.
+    fn span(&self, first: usize, last: usize) -> Range<usize> {
+        let mut end = first;
+        while end <= last {
+            end = subtree(&self.blocks, end).end;
+        }
+        first..end
+    }
+
+    /// All blocks that move along with one of them: those that are selected with it, or only what is in it.
+    pub fn moved_with(&self, block: usize) -> Range<usize> {
+        let selected = self.picked().unwrap_or_else(|| {
+            let (one, other) = self.on_a_par(self.selection.anchor.block, self.selection.head.block);
+            self.span(one.min(other), one.max(other))
+        });
+        if selected.contains(&block) { selected } else { subtree(&self.blocks, block) }
+    }
+
     pub fn select_all(&mut self) {
         let block = self.selection.head.block;
         let whole = Selection {
@@ -607,6 +707,10 @@ impl Document {
 
     /// Return: splits the block, or steps out of a list from an empty item.
     pub fn enter(&mut self) {
+        // Whole blocks are not replaced by a new line. It goes on in the last of them.
+        if self.picked().is_some() {
+            return self.place(self.selection.end(), false);
+        }
         self.link_address(0);
         self.remember(Change::Other);
         if !self.selection.is_caret() {
@@ -703,6 +807,9 @@ impl Document {
     }
 
     pub fn erase(&mut self, unit: Unit, forward: bool) {
+        if self.picked().is_some() {
+            return self.delete_blocks();
+        }
         if !self.selection.is_caret() {
             self.remember(Change::Other);
             self.remove_selected();
@@ -787,6 +894,13 @@ impl Document {
 
     /// Takes out what is selected and joins what is left of its two ends.
     fn remove_selected(&mut self) {
+        if let Some(range) = self.picked() {
+            let instead = Block::default().indented(self.blocks[range.start].indent);
+            self.selection = Selection::caret(Pos::new(range.start, 0));
+            self.pending = None;
+            self.blocks.splice(range, [instead]);
+            return;
+        }
         let (start, end) = (self.selection.start(), self.selection.end());
         self.selection = Selection::caret(start);
         self.pending = None;
@@ -824,9 +938,11 @@ impl Document {
     /// The part of each block that is selected.
     pub fn selected(&self) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
         let (start, end) = (self.selection.start(), self.selection.end());
-        (start.block..=end.block).map(move |block| {
-            let from = if block == start.block { start.at } else { 0 };
-            let to = if block == end.block {
+        let picked = self.picked();
+        let whole = picked.is_some();
+        picked.unwrap_or(start.block..end.block + 1).map(move |block| {
+            let from = if block == start.block && !whole { start.at } else { 0 };
+            let to = if block == end.block && !whole {
                 end.at
             } else {
                 self.blocks[block].text.len()
@@ -905,13 +1021,7 @@ impl Document {
     /// The outermost blocks the selection touches, each with all that is in it.
     pub fn selected_blocks(&self) -> Range<usize> {
         let (start, end) = (self.selection.start(), self.selection.end());
-        let mut index = start.block;
-        let mut last = index;
-        while index <= end.block {
-            last = subtree(&self.blocks, index).end;
-            index = last;
-        }
-        start.block..last
+        self.picked().unwrap_or_else(|| self.span(start.block, end.block))
     }
 
     fn roots(&self, range: Range<usize>) -> Vec<usize> {
@@ -1077,6 +1187,7 @@ impl Document {
             return;
         }
         self.remember(Change::Other);
+        let picked = self.picked.filter(|_| self.picked().is_some());
         let was = self.blocks[range.start].indent;
         let held = |pos: Pos| range.contains(&pos.block).then(|| pos.block - range.start);
         let (anchor, head) = (held(self.selection.anchor), held(self.selection.head));
@@ -1098,6 +1209,9 @@ impl Document {
             _ => self.selection = Selection::caret(Pos::new(to, 0)),
         }
         self.settle();
+        if let Some(Picked { anchor, head, .. }) = picked.filter(|_| anchor.is_some() && head.is_some()) {
+            self.hold([anchor, head]);
+        }
     }
 
     /// Puts blocks beside another, making columns of the two or joining those there are.
@@ -1111,7 +1225,8 @@ impl Document {
         let mut moved: Vec<Block> = self.blocks.drain(range).collect();
         let was = moved[0].indent;
         for block in &mut moved {
-            block.indent -= was;
+            // Of several, the first need not be the outermost.
+            block.indent = block.indent.saturating_sub(was);
         }
         normalize(&mut self.blocks);
         let Some(mut target) = self.index_of(id) else {
@@ -1170,9 +1285,13 @@ impl Document {
             .collect();
         let count = range.len();
         self.blocks.splice(range.end..range.end, copies);
+        let ends = self.picked_ends();
         self.selection.anchor.block += count;
         self.selection.head.block += count;
         self.settle();
+        if let Some((anchor, head)) = ends {
+            self.hold([anchor, head].map(|index| self.blocks[index + count].id));
+        }
     }
 
     pub fn delete_blocks(&mut self) {
@@ -1195,7 +1314,7 @@ impl Document {
     /// What is selected, as Markdown. Part of one block is only its text.
     pub fn copy(&self) -> String {
         let (start, end) = (self.selection.start(), self.selection.end());
-        if start.block == end.block {
+        if start.block == end.block && self.picked().is_none() {
             let block = &self.blocks[start.block];
             if block.kind.is_verbatim() {
                 return block.text.as_str()[start.at..end.at].to_owned();
@@ -1788,6 +1907,75 @@ mod tests {
         }
         assert_eq!(document.blocks().len(), 1);
         assert_eq!(document.blocks()[0].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn whole_blocks_are_picked() {
+        let texts = |page: &Document| -> Vec<String> {
+            page.blocks().iter().map(|block| block.text.as_str().to_owned()).collect()
+        };
+        let mut page = page("# a\n\n- b\n\t- c\n- d\n\n---\n\ne");
+        assert_eq!(texts(&page), ["a", "b", "c", "d", "", "e"]);
+        page.pick(1, 1);
+        assert_eq!((page.picked(), page.moved_with(2), page.moved_with(3)), (Some(1..3), 1..3, 3..4));
+        assert_eq!(page.copy().trim(), "- b\n    - c");
+        page.pick_on(true);
+        assert_eq!(page.picked(), Some(1..4));
+        page.pick_on(true);
+        assert_eq!(page.picked(), Some(1..5));
+        // Back again, and on above where it started.
+        page.pick_on(false);
+        page.pick_on(false);
+        page.pick_on(false);
+        assert_eq!(page.picked(), Some(1..3));
+        page.pick_on(false);
+        assert_eq!((page.picked(), page.pick_start()), (Some(0..3), 1));
+
+        page.pick(3, 4);
+        page.move_blocks(true);
+        assert_eq!(texts(&page), ["a", "b", "c", "e", "d", ""]);
+        assert_eq!(page.picked(), Some(4..6));
+        page.duplicate();
+        assert_eq!((page.blocks().len(), page.picked()), (8, Some(6..8)));
+        page.erase(Unit::Character, false);
+        assert_eq!((texts(&page).len(), page.picked()), (6, None));
+
+        // One that is only a line is there to be erased as well.
+        page.pick(5, 5);
+        page.erase(Unit::Character, false);
+        assert_eq!(texts(&page), ["a", "b", "c", "e", "d"]);
+        page.pick(0, 1);
+        page.enter();
+        assert_eq!((page.picked(), page.selection), (None, Selection::caret(Pos::new(1, 1))));
+        page.pick(0, 1);
+        page.insert("x");
+        assert_eq!(texts(&page), ["x", "e", "d"]);
+        page.undo();
+        assert_eq!(texts(&page), ["a", "b", "c", "e", "d"]);
+        // Anything else that is done with the caret ends it.
+        page.pick(1, 3);
+        page.go(Unit::Character, false, true);
+        assert_eq!(page.picked(), None);
+    }
+
+    #[test]
+    fn columns_are_picked_together() {
+        let mut page = page("a\n\nb\n\nc");
+        page.move_beside(1..2, 0, true);
+        let at = |page: &Document, text: &str| {
+            page.blocks().iter().position(|block| block.text.as_str() == text).unwrap()
+        };
+        let (a, b, c) = (at(&page, "a"), at(&page, "b"), at(&page, "c"));
+        page.pick(b, b);
+        assert_eq!(page.picked(), Some(b..b + 1));
+        page.pick(a, b);
+        assert_eq!(page.picked(), Some(0..c));
+        page.pick(b, c);
+        assert_eq!(page.picked(), Some(0..c + 1));
+        page.pick(c, a);
+        assert_eq!((page.picked(), page.pick_start()), (Some(0..c + 1), c));
+        page.delete_blocks();
+        assert_eq!(page.blocks().len(), 1);
     }
 
     #[test]

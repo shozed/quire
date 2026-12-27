@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, AvailableSpace, Bounds, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hsla,
+    App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox,
+    HitboxBehavior, Hsla,
     InspectorElementId, IntoElement, LayoutId, Pixels, Point, SharedString, StrikethroughStyle,
     Style as LayoutStyle, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, fill, point, px,
     size,
@@ -286,6 +287,8 @@ pub struct TextLine {
     passed: Option<(usize, usize)>,
     /// Words that are spelt wrong.
     wrong: Vec<Range<usize>>,
+    /// Whether a click on a link to a page goes there.
+    leads: bool,
     single: bool,
     /// How far a text that never wraps is scrolled, and what of it has to be in sight.
     scroll: Option<(Rc<Cell<Pixels>>, usize)>,
@@ -304,6 +307,7 @@ pub fn text_line(text: RichText, look: Look) -> TextLine {
         marks: Vec::new(),
         passed: None,
         wrong: Vec::new(),
+        leads: false,
         single: false,
         scroll: None,
         report: None,
@@ -348,6 +352,12 @@ impl TextLine {
     /// Has red dots under these words.
     pub fn wrong(mut self, words: Vec<Range<usize>>) -> Self {
         self.wrong = words;
+        self
+    }
+
+    /// Has the pointer be a hand over links to pages, for a text in which a click follows those.
+    pub fn leading(mut self) -> Self {
+        self.leads = true;
         self
     }
 
@@ -593,7 +603,8 @@ pub struct Shaping {
 
 impl Element for TextLine {
     type RequestLayoutState = Shaping;
-    type PrepaintState = ();
+    /// Where links to pages are.
+    type PrepaintState = Vec<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -654,11 +665,24 @@ impl Element for TextLine {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut Shaping,
-        _: &mut Window,
+        bounds: Bounds<Pixels>,
+        shaping: &mut Shaping,
+        window: &mut Window,
         _: &mut App,
-    ) {
+    ) -> Vec<Hitbox> {
+        if !self.leads || shaping.is_placeholder {
+            return Vec::new();
+        }
+        let laid = Laid {
+            bounds,
+            line_height: self.look.line_height,
+            lines: shaping.lines.borrow().clone(),
+            length: self.text.len(),
+        };
+        let is_page = |link: &String| link.starts_with("page:") || link.starts_with("wiki:");
+        let links = self.text.ranges().filter(|(_, style)| style.link.as_ref().is_some_and(is_page));
+        let boxes = links.flat_map(|(range, _)| laid.boxes(range));
+        boxes.map(|place| window.insert_hitbox(place, HitboxBehavior::Normal)).collect()
     }
 
     fn paint(
@@ -667,10 +691,13 @@ impl Element for TextLine {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         shaping: &mut Shaping,
-        _: &mut (),
+        links: &mut Vec<Hitbox>,
         window: &mut Window,
         cx: &mut App,
     ) {
+        for link in links.iter() {
+            window.set_cursor_style(CursorStyle::PointingHand, link);
+        }
         let lines = shaping.lines.borrow().clone();
         let line_height = self.look.line_height;
         let mut laid = Laid {

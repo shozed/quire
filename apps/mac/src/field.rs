@@ -14,6 +14,7 @@ use objc2_app_kit::NSApplication;
 use quire_core::{Block, RichText};
 use quire_core::edit::{Document, Pos, Unit};
 
+use crate::follow::follow;
 use crate::keys::*;
 use crate::line::{Laid, Look, text_line};
 use crate::menu::Menu;
@@ -253,7 +254,7 @@ impl Field {
         }
         if event.pressed_button != Some(MouseButton::Left) {
             self.selecting = false;
-            return;
+            return cx.notify();
         }
         let at = self
             .laid
@@ -413,16 +414,11 @@ impl Render for Field {
             .cursor(CursorStyle::IBeam)
             .when(self.single, |field| field.overflow_hidden())
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|field, event: &MouseDownEvent, _, _| {
                     field.pointed = field.wrong_under(event.position);
                 }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|field, _, _, _| field.selecting = false),
             )
             .on_action(cx.listener(|field, _: &Left, _, cx| {
                 field.go(Unit::Character, false, false, cx);
@@ -512,6 +508,12 @@ impl Render for Field {
             .on_action(cx.listener(|_, _: &Tab, _, cx| cx.emit(FieldEvent::Tabbed(true))))
             .on_action(cx.listener(|_, _: &BackTab, _, cx| cx.emit(FieldEvent::Tabbed(false))))
             .child(line)
+            .when(self.selecting, |field| {
+                field.child(follow(cx, Self::mouse_move, |field, _, cx| {
+                    field.selecting = false;
+                    cx.notify();
+                }))
+            })
             .child(
                 canvas(
                     |_, _, _| (),
