@@ -39,6 +39,7 @@ VIAddVersionKey "LegalCopyright" ""
 !define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
 !define MUI_ABORTWARNING
 
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FitWelcome
 !define MUI_WELCOMEPAGE_TITLE "Install Quire"
 !define MUI_WELCOMEPAGE_TEXT "Pages and databases in a folder of your own.$\r$\n$\r$\nQuire is installed just for you, so no administrator is needed. It keeps itself up to date.$\r$\n$\r$\nClick Next to go on."
 !insertmacro MUI_PAGE_WELCOME
@@ -52,6 +53,7 @@ VIAddVersionKey "LegalCopyright" ""
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Put a shortcut on the desktop"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION OnDesktop
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FitFinish
 !insertmacro MUI_PAGE_FINISH
 
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "Quire will be removed. Your pages stay where they are, and so do your settings."
@@ -59,6 +61,36 @@ VIAddVersionKey "LegalCopyright" ""
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+
+; MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH scales the picture to the height of the page. On screens with a high
+; resolution letters are not as wide for their height, and nor is the column for the picture, which would then reach
+; into the text. So what is too much is cut off, as much on the left as on the right.
+!macro FIT_PICTURE picture
+  System::Call '*(i 0, i 0, i 109, i 193) p .r0'
+  System::Call 'user32::MapDialogRect(p $HWNDPARENT, p r0)'
+  System::Call '*$0(i, i, i .r1, i)'
+  System::Call 'user32::GetClientRect(p ${picture}, p r0)'
+  System::Call '*$0(i, i, i .r2, i .r3)'
+  System::Free $0
+  ${If} $2 > $1
+    IntOp $4 $2 - $1
+    IntOp $4 $4 / 2
+    IntOp $1 $1 + $4
+    IntOp $5 0 - $4
+    ; Windows keeps the region, and lets go of it with the picture.
+    System::Call 'gdi32::CreateRectRgn(i r4, i 0, i r1, i r3) p .r0'
+    System::Call 'user32::SetWindowRgn(p ${picture}, p r0, i 1)'
+    System::Call 'user32::MoveWindow(p ${picture}, i r5, i 0, i r2, i r3, i 1)'
+  ${EndIf}
+!macroend
+
+Function FitWelcome
+  !insertmacro FIT_PICTURE $mui.WelcomePage.Image
+FunctionEnd
+
+Function FitFinish
+  !insertmacro FIT_PICTURE $mui.FinishPage.Image
+FunctionEnd
 
 ; A program that is running cannot be written over or removed.
 !macro WAIT_UNTIL_CLOSED

@@ -146,6 +146,20 @@ pub fn pressed() -> Hsla {
     key(keys::SUBTLE_FILL_COLOR_TERTIARY)
 }
 
+/// Where something is given another name right in its place, as in File Explorer. A text box of WinUI, but
+/// no higher than what is around it.
+pub fn name_box() -> gpui::Div {
+    let under = div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(accent());
+    let shape = div().relative().flex().items_center().h(px(24.)).px(px(2.)).rounded(CORNER);
+    shape
+        .overflow_hidden()
+        .bg(key(keys::TEXT_CONTROL_BACKGROUND_FOCUSED))
+        .border_1()
+        .border_color(key(keys::CONTROL_STROKE_COLOR_DEFAULT))
+        .text_color(label())
+        .child(under)
+}
+
 /// Behind code, callouts and other blocks set apart from the text.
 pub fn inset() -> Hsla {
     label().opacity(0.05)
@@ -243,6 +257,12 @@ pub fn glyph_in(glyph: Option<Glyph>, size: Pixels, color: Hsla) -> AnyElement {
         .text_color(color)
         .children(glyph)
         .into_any_element()
+}
+
+/// Text beside a symbol, or in a small box. Segoe UI leaves more room above its letters than below them, so in
+/// the middle of its line they look too low.
+pub fn level(text: impl IntoElement) -> gpui::Div {
+    div().relative().top(px(-1.)).child(text)
 }
 
 pub fn symbol_weighted(name: &str, size: Pixels, _: FontWeight, color: SystemColor) -> AnyElement {

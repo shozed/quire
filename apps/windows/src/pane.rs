@@ -52,6 +52,9 @@ const TOP: f32 = 2.;
 const MARK: f32 = 16.;
 /// How long the marker takes to another row, in milliseconds.
 const GLIDE: u64 = 250;
+/// How long it takes to go from one and come to another that is not moved in as far.
+const SWAP: u64 = 600;
+const SWAP_CURVE: &str = "0.1,0.9,0.2,1";
 const LINEAR: &str = "0,0,1,1";
 
 pub enum PaneEvent {
@@ -110,13 +113,16 @@ impl Line {
     fn depth(&self) -> usize {
         self.path.len().saturating_sub(2)
     }
+}
 
-    /// Whether the marker is seen on its way from here to there. That is only between the outermost rows
-    /// that are listed together: to and from pages within others, it would be on the move all the time.
-    fn glides_to(&self, other: &Self) -> bool {
-        let around = |line: &Self| line.path.split_last().map(|(_, around)| around.to_vec());
-        self.depth() == 0 && around(self) == around(other)
-    }
+/// The marker on its way between rows that are not moved in as far.
+struct Swap {
+    /// The row that it goes from.
+    from: String,
+    /// Whether the other is below that. Then it goes to the lower end of the one, and comes from the upper end
+    /// of the other.
+    down: bool,
+    motion: Motion,
 }
 
 /// Something on its way from one value to another.
@@ -172,6 +178,13 @@ fn glide(from: Mark, to: Mark, on: f32) -> Mark {
     let top = between(from.top, to.top, upper);
     let end = between(from.top + from.length, to.top + to.length, lower);
     Mark { left: between(from.left, to.left, behind), top, length: end - top }
+}
+
+/// Where in its row the marker begins and how long it is, once so much of the way is over. `goes` is for the row
+/// that it leaves.
+fn extent(goes: bool, down: bool, on: f32) -> (f32, f32) {
+    let length = MARK * if goes { 1. - on } else { on };
+    (if goes == down { MARK - length } else { 0. }, length)
 }
 
 /// The marker of a short list that neither scrolls nor folds, such as that of the pages in the settings.
@@ -265,6 +278,7 @@ pub struct Pane {
     marked: Option<String>,
     seen: Option<Mark>,
     gliding: Option<(Mark, Motion)>,
+    swapping: Option<Swap>,
     scroll: ScrollHandle,
     focus: FocusHandle,
 }
@@ -305,6 +319,7 @@ impl Pane {
             marked: None,
             seen: None,
             gliding: None,
+            swapping: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         }
@@ -320,6 +335,7 @@ impl Pane {
             let from = self.turning.map_or(f32::from(self.open), |motion| motion.at(Instant::now()));
             self.open = open;
             self.gliding = None;
+            self.swapping = None;
             self.turning = Some(Motion::new(from, f32::from(open), if open { 200 } else { 100 }, "0,0.35,0.15,1"));
             cx.notify();
         }
@@ -815,13 +831,28 @@ impl Pane {
         Some(Mark { left, top, length: MARK })
     }
 
-    /// The marker at rest in its row, with which it is scrolled.
-    fn draw_mark(&self, chosen: usize, heights: &[f32], step: f32) -> AnyElement {
+    /// How far the row is moved in, if it is seen. The Bin is as far out as any.
+    fn depth_of(&self, id: &str) -> Option<usize> {
+        let bin = (Some(id) == Place::Trash.id()).then_some(0);
+        self.lines.iter().find(|line| line.id == id).map(Line::depth).or(bin)
+    }
+
+    /// Where in its row the marker begins, and how long it is, which is less for as long as it comes or goes.
+    fn extent(&self, id: &str, now: Instant) -> (f32, f32) {
+        let Some(swap) = &self.swapping else {
+            return (0., MARK);
+        };
+        extent(id == swap.from, swap.down, swap.motion.at(now))
+    }
+
+    /// The marker in its row, with which it is scrolled.
+    fn draw_mark(&self, chosen: usize, heights: &[f32], step: f32, now: Instant) -> AnyElement {
         let bottom = TOP + heights[..=chosen].iter().sum::<f32>();
         // A row on its way out from under another is only seen in part, and so is this.
         let end = bottom - 2.;
         let start = (end - SHAPE).max(end + 2. - heights[chosen]);
-        let top = bottom - (ROW + MARK) / 2.;
+        let (into, length) = self.extent(&self.lines[chosen].id, now);
+        let top = bottom - (ROW + MARK) / 2. + into;
         div()
             .absolute()
             .left(px(4. + step * self.lines[chosen].depth() as f32))
@@ -829,17 +860,19 @@ impl Pane {
             .w(px(3.))
             .h(px((end - start).max(0.)))
             .overflow_hidden()
-            .child(div().absolute().left_0().top(px(top - start)).child(pill(MARK)))
+            .child(div().absolute().left_0().top(px(top - start)).child(pill(length)))
             .into_any_element()
     }
 
     /// Below all others, where it stays however long the list of pages is.
-    fn draw_bin(&self, titles: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn draw_bin(&self, titles: bool, now: Instant, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = Place::Trash.id()?;
         let (name, symbol) = Place::Trash.label()?;
         let chosen = self.is_bin();
         let [fill, over, pressed] = fills(chosen);
-        let mark = div().absolute().left_0().top(px((SHAPE - MARK) / 2.)).child(pill(MARK));
+        let marked = chosen || self.swapping.as_ref().is_some_and(|swap| swap.from == id);
+        let (into, length) = self.extent(id, now);
+        let mark = div().absolute().left_0().top(px((SHAPE - MARK) / 2. + into)).child(pill(length));
         let row = div()
             .id("pane-bin")
             .relative()
@@ -856,7 +889,7 @@ impl Pane {
             .on_click(cx.listener(move |pane, _, window, cx| pane.pick(id, window, cx)))
             .child(slot(Icon::Symbol(symbol).draw(px(16.), theme::label())))
             .when(titles, |row| row.child(div().ml(px(4.)).child(name)))
-            .when(chosen && self.gliding.is_none(), |row| row.child(mark));
+            .when(marked && self.gliding.is_none(), |row| row.child(mark));
         Some(match titles {
             true => row.into_any_element(),
             false => ToolTipService::new("pane-bin-hint", beside(name), row).into_any_element(),
@@ -973,18 +1006,30 @@ impl Render for Pane {
         let marked = chosen.map(|row| &self.lines[row].id).or(bin).cloned();
         if self.marked != marked {
             let before = std::mem::replace(&mut self.marked, marked);
-            let before = self.lines.iter().find(|line| Some(&line.id) == before.as_ref());
-            let glides = before.zip(chosen).is_some_and(|(before, row)| before.glides_to(&self.lines[row]));
-            let from = self.seen.filter(|_| glides && self.turning.is_none());
-            self.gliding = from.map(|from| (from, Motion::new(0., 1., GLIDE, LINEAR)));
+            let ends = self.seen.zip(rest).filter(|_| self.turning.is_none());
+            let depth = |id: &Option<String>| id.as_ref().and_then(|id| self.depth_of(id));
+            let depths = depth(&before).zip(depth(&self.marked));
+            // As in the navigation of WinUI: over the rows between them if both are moved in as far, and otherwise
+            // it goes from the one and comes to the other.
+            (self.gliding, self.swapping) = match (before, ends, depths) {
+                (Some(_), Some((from, _)), Some((old, new))) if old == new => {
+                    (Some((from, Motion::new(0., 1., GLIDE, LINEAR))), None)
+                }
+                (Some(id), Some((from, to)), Some(_)) => {
+                    let motion = Motion::new(0., 1., SWAP, SWAP_CURVE);
+                    (None, Some(Swap { from: id, down: to.top > from.top, motion }))
+                }
+                _ => (None, None),
+            };
             if let Some(row) = chosen {
                 self.scroll.scroll_to_item(row);
             }
         }
         self.gliding = self.gliding.filter(|(_, motion)| !over(motion));
+        self.swapping.take_if(|swap| over(&swap.motion));
         self.seen = rest.map(|to| self.gliding.map_or(to, |(from, motion)| glide(from, to, motion.at(now))));
         let on_its_way = self.seen.filter(|_| self.gliding.is_some());
-        if self.turning.is_some() || self.folding.is_some() || self.gliding.is_some() {
+        if self.turning.is_some() || self.folding.is_some() || self.gliding.is_some() || self.swapping.is_some() {
             window.request_animation_frame();
         }
 
@@ -993,7 +1038,9 @@ impl Render for Pane {
             lines.push(self.draw_line(row, *height, full, step, titles, chosen == Some(row), window, cx));
         }
         let at_rest = chosen.filter(|_| on_its_way.is_none());
-        let mark = at_rest.map(|chosen| self.draw_mark(chosen, &heights, step));
+        let mark = at_rest.map(|chosen| self.draw_mark(chosen, &heights, step, now));
+        let left = self.swapping.as_ref().and_then(|swap| self.lines.iter().position(|line| line.id == swap.from));
+        let going = left.map(|row| self.draw_mark(row, &heights, step, now));
         // Not in one of the rows, as it goes over all that are between two of them.
         let on_its_way = on_its_way.map(|mark| {
             div().absolute().left(px(mark.left)).top(px(mark.top)).child(pill(mark.length))
@@ -1006,7 +1053,7 @@ impl Render for Pane {
             .min_h(px(24.))
             .on_drag_move::<Dragged>(cx.listener(move |pane, event, _, cx| pane.hold(below, event, cx)))
             .on_drop(cx.listener(|pane, dragged: &Dragged, _, cx| pane.drop(dragged, cx)));
-        let bin = self.draw_bin(titles, cx);
+        let bin = self.draw_bin(titles, now, cx);
         let settings = self.draw_settings(titles, window, cx);
         let edge = div()
             .id("pane-edge")
@@ -1042,7 +1089,8 @@ impl Render for Pane {
                             .pt(px(TOP))
                             .children(lines)
                             .child(empty)
-                            .children(mark),
+                            .children(mark)
+                            .children(going),
                     )
                     .child(scroll_bar("pane-bar", &self.scroll)),
             )
@@ -1106,6 +1154,14 @@ mod tests {
         assert_eq!(rows(0.), [0., 0., 0.]);
         assert_eq!(rows(0.5), [0., 20., 40.]);
         assert_eq!(rows(1.), [40., 40., 40.]);
+    }
+
+    #[test]
+    fn the_marker_leaves_towards_the_row_that_it_comes_to() {
+        assert_eq!((extent(true, true, 0.), extent(false, true, 1.)), ((0., MARK), (0., MARK)));
+        // On the way down it goes to the lower end, and comes from the upper one.
+        assert_eq!((extent(true, true, 0.75), extent(false, true, 0.25)), ((12., 4.), (0., 4.)));
+        assert_eq!((extent(true, false, 0.75), extent(false, false, 0.25)), ((0., 4.), (12., 4.)));
     }
 
     #[test]

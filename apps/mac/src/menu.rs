@@ -95,43 +95,6 @@ impl<T> Menu<T> {
     }
 }
 
-/// A row of a menu by itself, to be shown in some other way.
-pub struct Part<T> {
-    pub title: String,
-    pub symbol: Option<String>,
-    /// Whether a line parts it from the row before.
-    pub apart: bool,
-    pub pick: Option<T>,
-    pub inner: Menu<T>,
-}
-
-impl<T> Menu<T> {
-    /// Its rows, each with the menu that it opens.
-    pub fn parts(self) -> Vec<Part<T>> {
-        fn count(entry: &MenuEntry) -> usize {
-            match entry {
-                MenuEntry::Item { submenu, .. } => 1 + submenu.iter().map(count).sum::<usize>(),
-                _ => 1,
-            }
-        }
-        let mut picks = self.picks.into_iter();
-        let mut parts: Vec<Part<T>> = Vec::new();
-        let mut apart = false;
-        for entry in self.entries {
-            let within = count(&entry) - 1;
-            let pick = picks.next().flatten();
-            let MenuEntry::Item { title, symbol, submenu, .. } = entry else {
-                apart = !parts.is_empty();
-                continue;
-            };
-            let inner = Menu { entries: submenu, picks: picks.by_ref().take(within).collect() };
-            parts.push(Part { title, symbol, apart, pick, inner });
-            apart = false;
-        }
-        parts
-    }
-}
-
 /// Every colour, and none.
 pub fn colors<T>(current: Option<Color>, pick: impl Fn(Option<Color>) -> T) -> Menu<T> {
     let none = MenuEntry::item("Default").checked(current.is_none());

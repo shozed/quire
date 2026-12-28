@@ -7,7 +7,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-use gpui::{App, AsyncWindowContext, Bounds, IntoElement, Pixels, Point, Styled, Window, canvas, point, px, size};
+use gpui::{App, AsyncWindowContext, Bounds, IntoElement, Point, Styled, Window, canvas, px};
 use native_gpui::{Layer, NativeHost};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
@@ -32,8 +32,6 @@ const APART: f64 = 5.;
 pub enum Dress {
     /// As the menus of the menu bar.
     Menu,
-    /// The same with room above it, which the caller fills.
-    Headed,
     /// As Spotlight. The caller puts the field over the top of it.
     Search {
         /// The symbol in front of the field.
@@ -74,8 +72,6 @@ const MENU: Sizes = Sizes {
     small: 13.,
 };
 
-const HEADED: Sizes = Sizes { head: 42., ..MENU };
-
 const SEARCH: Sizes = Sizes {
     corner: 26.,
     head: 56.,
@@ -93,14 +89,11 @@ const SEARCH: Sizes = Sizes {
 /// Where the field is in the head of a list to search in.
 pub const FIELD_LEFT: f32 = (SEARCH.inset + SEARCH.pad + SEARCH.icon + SEARCH.gap) as f32;
 pub const HEAD: f32 = SEARCH.head as f32;
-/// How high the room above a menu is.
-pub const ROOM: f32 = HEADED.head as f32;
 
 impl Dress {
     fn sizes(self) -> &'static Sizes {
         match self {
             Self::Menu => &MENU,
-            Self::Headed => &HEADED,
             Self::Search { .. } => &SEARCH,
         }
     }
@@ -109,7 +102,6 @@ impl Dress {
     fn key(self) -> u64 {
         u64::from_be_bytes(match self {
             Self::Menu => *b"quiremnu",
-            Self::Headed => *b"quirehed",
             Self::Search { .. } => *b"quiresrc",
         })
     }
@@ -157,14 +149,6 @@ impl List {
         let sizes = self.dress.sizes();
         let end = self.spans().last().map(|(top, height)| top + height);
         end.unwrap_or(sizes.inset + sizes.row) + sizes.inset
-    }
-
-    /// Where a row is in all of it, if nothing is scrolled.
-    pub fn row_in(&self, within: Bounds<Pixels>, index: usize) -> Bounds<Pixels> {
-        let head = self.dress.sizes().head;
-        let (top, height) = self.spans().get(index).copied().unwrap_or_default();
-        let origin = within.origin + point(px(0.), px((head + top) as f32));
-        Bounds::new(origin, size(within.size.width, px(height as f32)))
     }
 
     /// How high all of it is, if there is room for that.
@@ -644,7 +628,7 @@ impl PickList {
     fn draw_row(&self, row: &Row, slot: NSRect, dress: Dress, chosen: bool) {
         let sizes = dress.sizes();
         let NSRect { origin, size } = slot;
-        let menu = !matches!(dress, Dress::Search { .. });
+        let menu = dress == Dress::Menu;
         if chosen {
             // Menus have the accent colour there, and Spotlight a grey.
             if menu {

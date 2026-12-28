@@ -65,6 +65,19 @@ pub fn hover() -> Hsla {
     label().opacity(0.06)
 }
 
+/// Where something is given another name right in its place, as in the Finder.
+pub fn name_box() -> gpui::Div {
+    let ring = gpui::BoxShadow {
+        color: system_color(SystemColor::KeyboardFocusIndicator),
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(3.),
+        inset: false,
+    };
+    let shape = div().relative().flex().items_center().h(px(21.)).px(px(3.)).rounded(px(5.));
+    shape.bg(paper()).text_color(label()).shadow(vec![ring])
+}
+
 /// Behind code, callouts and other blocks set apart from the text.
 pub fn inset() -> Hsla {
     label().opacity(0.05)

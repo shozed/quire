@@ -82,7 +82,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 		<key>CFBundleURLName</key><string>app.quire.page</string>
 		<key>CFBundleURLSchemes</key><array><string>quire</string></array>
 	</dict></array>
-	<key>NSCalendarsFullAccessUsageDescription</key><string>Quire shows the databases you choose in calendars of their own, and keeps those up to date.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key><string>Quire shows the databases you choose in the calendars you choose, and keeps them up to date there.</string>
 	<key>NSDesktopFolderUsageDescription</key><string>Quire keeps your notes in the folder you choose.</string>
 	<key>NSDocumentsFolderUsageDescription</key><string>Quire keeps your notes in the folder you choose.</string>
 	<key>NSDownloadsFolderUsageDescription</key><string>Quire keeps your notes in the folder you choose.</string>

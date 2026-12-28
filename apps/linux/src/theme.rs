@@ -491,6 +491,18 @@ pub fn pressed() -> Hsla {
     label().opacity(0.12)
 }
 
+/// Where something is given another name right in its place: a text box as the others, but no higher than
+/// what is around it.
+pub fn name_box() -> gpui::Div {
+    let shape = div().relative().flex().items_center().h(px(24.)).rounded(corner());
+    let shape = match adwaita() {
+        true => shape.border_2().px(px(1.)).border_color(accent().opacity(0.5)),
+        false => shape.border_1().px(px(2.)).border_color(accent()),
+    };
+    // What is under a field on GNOME is only a tint, and there may be other names behind it.
+    shape.bg(paper().blend(field())).text_color(label())
+}
+
 /// Behind code, callouts and other blocks set apart from the text.
 pub fn inset() -> Hsla {
     label().opacity(0.05)

@@ -4,12 +4,13 @@
 use block2::RcBlock;
 use futures::channel::oneshot;
 use gpui::AsyncApp;
-use objc2::MainThreadMarker;
+use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponse, NSWindow,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSMenu, NSMenuItem, NSModalResponse,
+    NSPopUpButton, NSWindow,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::cell::Cell;
 
 use crate::permissions::Permission;
@@ -38,6 +39,50 @@ pub async fn destroys(message: String, detail: &str, verb: &str, _: &AsyncApp) -
     answered.await.unwrap_or(false)
 }
 
+/// Has one of several things picked from a pop-up menu, which has them under headings. The answer counts
+/// them from the first to the last, and is `None` if it is not to be done. As above, for a task of its own.
+pub async fn chooses(
+    message: String,
+    detail: &str,
+    verb: &str,
+    groups: Vec<(String, Vec<String>)>,
+    first: usize,
+    _: &AsyncApp,
+) -> Option<usize> {
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    let window = app.mainWindow().or_else(|| app.keyWindow())?;
+    let area = NSRect::new(NSPoint::ZERO, NSSize::new(228., 26.));
+    let button = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), area, false);
+    let answered = {
+        let menu = NSMenu::new(mtm);
+        let mut count = 0;
+        for (heading, titles) in groups {
+            let heading = NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(&heading), mtm);
+            // Or it would be taken for the first of them.
+            heading.setTag(-1);
+            menu.addItem(&heading);
+            for title in titles {
+                let item = NSMenuItem::new(mtm);
+                item.setTitle(&NSString::from_str(&title));
+                item.setTag(count);
+                menu.addItem(&item);
+                count += 1;
+            }
+        }
+        button.setMenu(Some(&menu));
+        button.selectItemWithTag(first as isize);
+        let alert = alert(&message, detail, mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setAccessoryView(Some(&button));
+        alert.addButtonWithTitle(&NSString::from_str(verb));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        show(&alert, &window)
+    };
+    let does = answered.await.unwrap_or(false);
+    does.then(|| button.selectedTag()).and_then(|tag| usize::try_from(tag).ok())
+}
+
 /// Something that went wrong, or that macOS does not let the app do.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trouble {
@@ -59,7 +104,7 @@ impl Trouble {
 }
 
 /// Errors come as anything from a few words to whole sentences.
-fn sentence(text: &str) -> String {
+pub fn sentence(text: &str) -> String {
     let text = text.trim();
     let mut letters = text.chars();
     let Some(first) = letters.next() else {

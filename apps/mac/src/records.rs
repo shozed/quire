@@ -11,7 +11,7 @@ use gpui::{
     FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, Render, ScrollHandle,
     SharedString, Stateful, Window, canvas, div, img, prelude::*, px,
 };
-use native_gpui::{ControlSize, MenuEntry, NativeButton, SurfaceAnchor, native_anchor, native_button, native_text_field};
+use native_gpui::{ControlSize, MenuEntry, NativeButton, SurfaceAnchor, native_anchor, native_button};
 use native_gpui::tokens::SystemColor;
 use quire_core::Color;
 use quire_core::database::{
@@ -36,12 +36,11 @@ use crate::keys::{Backspace, Delete, Escape, Redo, Undo};
 use crate::library::Library;
 use crate::line::Look;
 use crate::icon_picker::{self, IconEvent, IconPicker, Kinds};
-use crate::ink::{Icon, icon_of};
-use crate::menu::{Menu, Part, colors, menu_on};
+use crate::ink::icon_of;
+use crate::menu::{Menu, colors, menu_on};
 use crate::month;
 use crate::option_list::{self, Mark, Offer, OptionEvent, OptionList};
 use crate::page::{below, icon};
-use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
 use crate::pinned::Column;
 use crate::theme;
 use crate::timing::{self, Timing};
@@ -84,6 +83,7 @@ enum Task {
     /// Typed right in the cell.
     Text,
     Files,
+    RenameProperty,
     Formula,
     RenameChoice(String),
     NewChoice,
@@ -91,6 +91,13 @@ enum Task {
     Operand,
     /// One value more for a rule that has some.
     Another,
+}
+
+impl Task {
+    /// Whether it is typed right where it is seen, and not in a popover.
+    fn is_in_place(&self) -> bool {
+        matches!(self, Self::Text | Self::RenameProperty | Self::RenameView)
+    }
 }
 
 struct Editing {
@@ -111,17 +118,11 @@ struct Band {
     drawn: bool,
 }
 
-/// A column that is open to be changed: what it is called, its symbol, and all that its menu has.
+/// What the symbol of a column is picked from.
 struct Heading {
     id: String,
-    /// Which of the tables of a view it was opened in.
-    place: usize,
-    name: String,
-    /// Whether the field is still to get the keys.
-    asks: Cell<bool>,
-    chosen: Option<usize>,
-    /// Where its symbol is, and what that is picked from.
-    symbol: SurfaceAnchor,
+    anchor: SurfaceAnchor,
+    /// It opens once the head of the column was drawn, and with that is known to be somewhere.
     icons: Option<IconPicker>,
 }
 
@@ -150,11 +151,12 @@ enum Act {
     Template(String),
     DropTemplate(String),
     Timing(String, Timing),
-    Rename(String),
-    EditFormula(String),
-    Kind(String, PropertyKind),
+    Rename(String, usize),
+    ChangeIcon(String, usize),
+    EditFormula(String, usize),
+    Kind(String, PropertyKind, usize),
     Format(String, NumberFormat),
-    NewChoice(String),
+    NewChoice(String, usize),
     RenameChoice(String, String),
     ColorChoice(String, String, Option<Color>),
     /// Moves an option up, or else down.
@@ -300,8 +302,8 @@ pub struct Records {
     editing: Option<Editing>,
     over: Option<Over>,
     heading: Option<Heading>,
-    /// Where that was drawn.
-    heading_at: Rc<Cell<Bounds<Pixels>>>,
+    /// Which of the tables of a view has what is open below the head of a column.
+    head: usize,
     focus: FocusHandle,
     limit: usize,
     /// The first day of the month a calendar shows, or where a timeline starts.
@@ -492,7 +494,7 @@ impl Records {
             editing: None,
             over: None,
             heading: None,
-            heading_at: Rc::default(),
+            head: 0,
             focus: cx.focus_handle(),
             limit: FIRST,
             month: month::first_of(Stamp::today().date),
@@ -713,9 +715,6 @@ impl Records {
             return;
         }
         cx.notify();
-        if let Some(Heading { id, name, .. }) = heading {
-            self.rename_property(&id, name.trim(), cx);
-        }
         if let Some(editing) = editing {
             self.keep(editing, cx);
         }
@@ -757,6 +756,7 @@ impl Records {
                     property.kind = PropertyKind::Formula { expression: text };
                 }
             }),
+            (Spot::Property(id), Task::RenameProperty) => self.rename_property(&id, &trimmed, cx),
             (Spot::Property(id), Task::RenameChoice(from)) if !trimmed.is_empty() => {
                 let database = self.database.clone();
                 let options = self.property(&id, cx).and_then(|p| p.kind.options());
@@ -874,7 +874,7 @@ impl Records {
             }
             FieldEvent::Cancelled => self.close(window, cx),
             // A click in the field's own popover may take the focus for a moment.
-            FieldEvent::Blurred if task == Task::Text => self.commit(cx),
+            FieldEvent::Blurred if task.is_in_place() => self.commit(cx),
             FieldEvent::Blurred => {}
             FieldEvent::Submitted | FieldEvent::Tabbed(_) | FieldEvent::Left(_) => {
                 let together = self.together;
@@ -1692,11 +1692,25 @@ impl Records {
         if !within || self.over.is_none() {
             self.commit(cx);
         }
+        self.head = match act {
+            Act::Rename(_, place)
+            | Act::ChangeIcon(_, place)
+            | Act::EditFormula(_, place)
+            | Act::Kind(_, _, place)
+            | Act::NewChoice(_, place) => *place,
+            _ => 0,
+        };
         match act.clone() {
-            Act::Rename(id) => {
-                self.open_heading(&id, 0, window, cx);
+            Act::Rename(id, _) => {
+                let name = self.label(&id, cx).unwrap_or_default();
+                self.start(Spot::Property(id), Task::RenameProperty, &name, "Name", window, cx);
             }
-            Act::EditFormula(id) => {
+            Act::ChangeIcon(id, _) => {
+                window.focus(&self.focus, cx);
+                self.heading = Some(Heading { id, anchor: SurfaceAnchor::new(), icons: None });
+                cx.notify();
+            }
+            Act::EditFormula(id, _) => {
                 let text = match self.property(&id, cx).map(|property| &property.kind) {
                     Some(PropertyKind::Formula { expression }) => expression.clone(),
                     _ => String::new(),
@@ -1704,13 +1718,13 @@ impl Records {
                 let hint = "prop(\"Price\") * 1.2";
                 self.start(Spot::Property(id), Task::Formula, &text, hint, window, cx);
             }
-            Act::Kind(id, kind) => self.set_kind(&id, kind, window, cx),
+            Act::Kind(id, kind, _) => self.set_kind(&id, kind, window, cx),
             Act::Format(id, format) => self.change(cx, |database| {
                 if let Some(property) = database.property_mut(&id) {
                     property.kind = PropertyKind::Number { format };
                 }
             }),
-            Act::NewChoice(id) => {
+            Act::NewChoice(id, _) => {
                 self.start(Spot::Property(id), Task::NewChoice, "", "New option", window, cx);
             }
             Act::RenameChoice(id, name) => {
@@ -1868,9 +1882,9 @@ impl Records {
                     id.clone()
                 });
                 let act = if formula {
-                    Act::EditFormula(id)
+                    Act::EditFormula(id, 0)
                 } else {
-                    Act::Rename(id)
+                    Act::Rename(id, 0)
                 };
                 self.act(&act, window, cx);
             }
@@ -2114,70 +2128,25 @@ impl Records {
         });
     }
 
-    /// Opens a column to be changed. One that a query makes has no more than a menu.
-    fn open_heading(&mut self, id: &str, place: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit(cx);
-        let Some(name) = self.label(id, cx).filter(|_| !self.is_fixed(cx)) else {
-            return;
-        };
-        self.heading = Some(Heading {
-            id: id.to_owned(),
-            place,
-            name,
-            asks: Cell::new(true),
-            chosen: None,
-            symbol: SurfaceAnchor::new(),
-            icons: None,
-        });
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    fn step_heading(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(id) = self.heading.as_ref().map(|heading| heading.id.clone()) else {
-            return;
-        };
-        let count = self.property_menu(&id, cx).parts().len().max(1);
-        if let Some(heading) = &mut self.heading {
-            heading.chosen = Some(match heading.chosen {
-                Some(at) => (at + if down { 1 } else { count - 1 }) % count,
-                None if down => 0,
-                None => count - 1,
-            });
-            cx.notify();
-        }
-    }
-
-    /// With Return: goes on with the row that the arrows led to, or else keeps the name.
-    fn submit_heading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.heading.as_ref().and_then(|heading| heading.chosen) {
-            Some(row) => self.pick_in_heading(row, window, cx),
-            None => {
-                self.commit(cx);
-                window.focus(&self.focus, cx);
-            }
-        }
-    }
-
-    fn pick_in_heading(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.heading.as_ref().map(|heading| heading.id.clone()) else {
-            return;
-        };
-        let (list, mut parts) = self.heading_list(&id, None, cx);
-        if row >= parts.len() {
+    /// The menu of a column, once its name is let go of again: until then it could be dragged.
+    fn open_head(
+        &self,
+        id: &str,
+        place: usize,
+        head: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = self.property_menu(id, place, cx);
+        if menu.entries.is_empty() {
             return;
         }
-        let Part { pick, inner, .. } = parts.swap_remove(row);
-        if let Some(act) = pick {
-            return self.act(&act, window, cx);
-        }
-        let row = list.row_in(self.heading_at.get(), row);
         cx.spawn_in(window, async move |records, cx| {
-            let Some(row) = drop_down::ask_beside(&inner.entries, row) else {
+            let Some(row) = drop_down::ask(&menu.entries, head) else {
                 return;
             };
             let _ = records.update_in(cx, |records, window, cx| {
-                if let Some(Some(act)) = inner.picks.get(row) {
+                if let Some(Some(act)) = menu.picks.get(row) {
                     records.act(act, window, cx);
                 }
             });
@@ -2185,39 +2154,24 @@ impl Records {
         .detach();
     }
 
-    fn heading_list(&self, id: &str, chosen: Option<usize>, cx: &App) -> (List, Vec<Part<Act>>) {
-        let parts = self.property_menu(id, cx).parts();
-        let rows = parts.iter().map(|part| pick_list::Row {
-            icon: Icon::Chosen(part.symbol.clone().unwrap_or_default(), None),
-            title: part.title.clone(),
-            detail: if part.inner.entries.is_empty() { String::new() } else { "›".into() },
-            below: String::new(),
-            apart: part.apart,
-        });
-        let rows = rows.collect();
-        (List { dress: Dress::Headed, rows, chosen: chosen.unwrap_or(usize::MAX), none: "" }, parts)
-    }
-
-    fn toggle_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(heading) = &mut self.heading else {
+    fn present_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(heading) = self.heading.as_ref().filter(|heading| heading.icons.is_none()) else {
             return;
         };
-        if heading.icons.take().is_some() {
-            return cx.notify();
-        }
-        let (id, anchor) = (heading.id.clone(), heading.symbol.clone());
+        let (id, anchor) = (heading.id.clone(), heading.anchor.clone());
         let current = self.property(&id, cx).and_then(|property| property.icon.clone());
         let records = cx.weak_entity();
-        let icons = icon_picker::open(&anchor, current, Kinds::Symbols, window, cx, move |event, window, cx| {
+        let tell = move |event: &IconEvent, window: &mut Window, cx: &mut App| {
             records.update(cx, |records, cx| records.heading_icon(event, window, cx)).ok();
-        });
-        if let Some(heading) = &mut self.heading {
-            heading.icons = icons;
+        };
+        let icons = icon_picker::open(&anchor, current, Kinds::Symbols, window, cx, tell);
+        match &mut self.heading {
+            Some(heading) if icons.is_some() => heading.icons = icons,
+            _ => self.close(window, cx),
         }
-        cx.notify();
     }
 
-    fn heading_icon(&mut self, event: &IconEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn heading_icon(&mut self, event: &IconEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.heading.as_ref().map(|heading| heading.id.clone()) else {
             return;
         };
@@ -2233,11 +2187,7 @@ impl Records {
                 }
             });
         }
-        if let Some(heading) = &mut self.heading {
-            heading.icons = None;
-            heading.asks.set(true);
-        }
-        cx.notify();
+        self.close(window, cx);
     }
 
     fn rename_property(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
@@ -2252,79 +2202,23 @@ impl Records {
         });
     }
 
-    /// What is open below the head of a column, if it is that of this one.
-    fn draw_heading(&self, id: &str, place: usize, cx: &Context<Self>) -> Option<AnyElement> {
-        let heading = self.heading.as_ref().filter(|heading| heading.id == id && heading.place == place)?;
-        let property = self.property(id, cx)?;
-        let (list, _) = self.heading_list(id, heading.chosen, cx);
-        let height = px(list.height());
-        let mut field = native_text_field("column-name", &heading.name)
-            .placeholder("Name")
-            .stretch()
-            .on_change(cx.listener(|records, typed: &String, _, _| {
-                if let Some(heading) = &mut records.heading {
-                    heading.name.clone_from(typed);
+    /// Where the symbols to pick from point to, if they are for this column. They open as soon as this is drawn.
+    fn draw_heading(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        let heading = self.heading.as_ref().filter(|heading| heading.id == id)?;
+        let waiting = heading.icons.is_none();
+        let records = cx.weak_entity();
+        let place = canvas(
+            move |_, window, cx| {
+                if waiting {
+                    window.defer(cx, move |window, cx| {
+                        records.update(cx, |records, cx| records.present_icons(window, cx)).ok();
+                    });
                 }
-            }))
-            .on_submit(cx.listener(|records, _: &String, window, cx| records.submit_heading(window, cx)))
-            .on_cancel(cx.listener(|records, _: &String, window, cx| records.close(window, cx)))
-            // Tab has nowhere to go from here, and is taken for it to stay.
-            .on_command(&["moveUp:", "moveDown:", "insertTab:", "insertBacktab:"], {
-                let step = cx.listener(|records, down: &bool, _, cx| records.step_heading(*down, cx));
-                move |command, _, window, cx| match command {
-                    "moveUp:" => step(&false, window, cx),
-                    "moveDown:" => step(&true, window, cx),
-                    _ => {}
-                }
-            });
-        if heading.asks.take() {
-            field = field.editing(0..heading.name.chars().count());
-        }
-        let symbol = native_button("column-symbol", "Change Symbol")
-            .symbol(property.symbol())
-            .square(26.)
-            .on_click(cx.listener(|records, _, window, cx| records.toggle_symbols(window, cx)));
-        let symbol = native_anchor(&heading.symbol, symbol);
-        let told = cx.listener(|records, event: &ListEvent, window, cx| match *event {
-            ListEvent::Over(row) => {
-                if let Some(heading) = &mut records.heading {
-                    heading.chosen = Some(row);
-                    cx.notify();
-                }
-            }
-            ListEvent::Pick(row) => records.pick_in_heading(row, window, cx),
-        });
-        let at = self.heading_at.clone();
-        let content = div()
-            .occlude()
-            .relative()
-            .w(px(230.))
-            .h(height)
-            .cursor(CursorStyle::Arrow)
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|records, _, _, cx| {
-                // Not while its symbol is being picked beside it.
-                if records.heading.as_ref().is_some_and(|heading| heading.icons.is_none()) {
-                    records.commit(cx);
-                }
-            }))
-            .child(canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| ()).absolute().inset_0())
-            .child(pick_list(list, told))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(pick_list::ROOM))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(symbol)
-                    .child(div().flex_1().min_w_0().child(field)),
-            );
-        Some(below(content.into_any_element()))
+            },
+            |_, _, _, _| (),
+        );
+        let within = div().absolute().inset_0().max_w(px(180.));
+        Some(within.child(native_anchor(&heading.anchor, place.size_full())).into_any_element())
     }
 
     /// Finds the column under the pointer while another is dragged. Anywhere on the table will do.
@@ -2475,7 +2369,7 @@ impl Records {
             }
         });
         if formula {
-            self.act(&Act::EditFormula(id.to_owned()), window, cx);
+            self.act(&Act::EditFormula(id.to_owned(), self.head), window, cx);
         }
     }
 
@@ -2600,18 +2494,7 @@ impl Records {
             .when(ours, |menu| menu.separator().item("Delete", "trash", act(Act::DropChoice)))
     }
 
-    /// The menu of a right click on a column. What a click opens has its name and symbol as well.
-    fn heading_menu(&self, id: &str, cx: &App) -> Menu<Act> {
-        let menu = Menu::new();
-        let menu = if self.is_fixed(cx) || self.property(id, cx).is_none() {
-            menu
-        } else {
-            menu.item("Rename…", "pencil", Act::Rename(id.to_owned())).separator()
-        };
-        menu.then(self.property_menu(id, cx))
-    }
-
-    fn property_menu(&self, id: &str, cx: &App) -> Menu<Act> {
+    fn property_menu(&self, id: &str, place: usize, cx: &App) -> Menu<Act> {
         let (Some(property), Some(data), Some(view)) =
             (self.property(id, cx), self.data(cx), self.current(cx))
         else {
@@ -2631,13 +2514,15 @@ impl Records {
         if self.is_fixed(cx) {
             return Menu::new().note("The query says what is shown here");
         }
-        let mut menu = Menu::new();
+        let mut menu = Menu::new()
+            .item("Rename…", "pencil", Act::Rename(own(), place))
+            .item("Change Icon…", "face.smiling", Act::ChangeIcon(own(), place));
         if let PropertyKind::Formula { .. } = property.kind {
-            menu = menu.item("Edit Formula…", "function", Act::EditFormula(own()));
+            menu = menu.item("Edit Formula…", "function", Act::EditFormula(own(), place));
         }
         if !title && !matches!(property.kind, PropertyKind::File { .. }) {
             let at = own();
-            let kinds = self.kinds(cx, move |kind| Act::Kind(at.clone(), kind));
+            let kinds = self.kinds(cx, move |kind| Act::Kind(at.clone(), kind, place));
             menu = menu.submenu("Type", property.kind.symbol(), kinds);
         }
         if let PropertyKind::Number { format } = property.kind {
@@ -2653,7 +2538,7 @@ impl Records {
             });
             let list = list
                 .separator()
-                .item("New Option…", "plus", Act::NewChoice(own()));
+                .item("New Option…", "plus", Act::NewChoice(own(), place));
             menu = menu.submenu("Options", "list.bullet", list);
         }
         if !single {
@@ -2787,7 +2672,9 @@ impl Records {
             .when(dated, |menu| menu.submenu("Show By", "calendar", dates))
             // Also in another layout, so that it can always be turned off.
             .when((view.layout == Layout::Calendar || shared) && !inline, |menu| {
-                let entry = MenuEntry::item("Show in Apple Calendar")
+                // Not shown yet, it asks for the calendar.
+                let title = if shared { "Show in Apple Calendar" } else { "Show in Apple Calendar…" };
+                let entry = MenuEntry::item(title)
                     .symbol("calendar.badge.plus")
                     .checked(shared);
                 menu.entry(entry, Act::Calendar)
@@ -3441,8 +3328,33 @@ impl Records {
 
     /// The popover of a property, a rule or a view, if that is what is being edited.
     fn popover_at(&self, spot: &Spot, cx: &Context<Self>) -> Option<AnyElement> {
-        let editing = self.editing.as_ref()?;
+        let editing = self.editing.as_ref().filter(|editing| !editing.task.is_in_place())?;
         (editing.spot == *spot).then(|| self.draw_popover(editing, &Value::Empty, cx))
+    }
+
+    /// Where the name of a column or a view is typed, if that is what is being edited. It stands in for the
+    /// name, with what is typed three points in.
+    fn name_box(&self, spot: &Spot, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let editing = self.editing.as_ref().filter(|editing| editing.task.is_in_place())?;
+        let field = (editing.spot == *spot).then(|| editing.field.clone())?;
+        let shape = theme::name_box()
+            .id("name-box")
+            .occlude()
+            // What is around it can be clicked and dragged.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|records, _, _, cx| records.commit(cx)))
+            .child(div().flex_1().min_w_0().child(field));
+        Some(shape)
+    }
+
+    /// The same for a property, next to its symbol.
+    fn name_of_property(&self, id: &str, symbol: AnyElement, cx: &Context<Self>) -> Option<Div> {
+        /// For less than that, it goes over what is beside it.
+        const LEAST: Pixels = px(110.);
+        let shape = self.name_box(&Spot::Property(id.to_owned()), cx)?;
+        let shape = gpui::deferred(shape.flex_1().min_w(LEAST));
+        Some(div().flex().items_center().pr(px(5.)).child(symbol).child(shape))
     }
 
     fn draw_bar(&self, data: &Database, view: &View, cx: &Context<Self>) -> AnyElement {
@@ -3473,7 +3385,15 @@ impl Records {
                         .hover(|style| style.bg(theme::hover()))
                 })
                 .child(theme::symbol(other.layout.symbol(), px(12.), color))
-                .child(other.name.clone())
+                .map(|tab| match self.name_box(&Spot::View(other.id.clone()), cx) {
+                    // As wide as what is typed.
+                    Some(shape) => {
+                        let typed = self.editing.as_ref().map(|editing| editing.field.read(cx).text().to_owned());
+                        let room = div().invisible().h_0().px(px(6.)).child(typed.unwrap_or_default());
+                        tab.child(div().flex().flex_col().my(px(-2.)).ml(px(-3.)).min_w(px(48.)).child(shape).child(room))
+                    }
+                    None => tab.child(other.name.clone()),
+                })
                 .on_click(cx.listener(move |records, _, _, cx| {
                     records.use_view(id.clone(), cx);
                 }))
@@ -3847,7 +3767,8 @@ impl Records {
                 id: property.id.clone(),
                 name: name.clone().into(),
             };
-            let clicked = property.id.clone();
+            let (head, clicked) = (Rc::new(Cell::new(Bounds::default())), property.id.clone());
+            let seen = head.clone();
             let label = div()
                 .id(SharedString::from(format!("name-{place}-{id}")))
                 .relative()
@@ -3865,9 +3786,10 @@ impl Records {
                     SystemColor::SecondaryLabel,
                 ))
                 .child(div().min_w_0().truncate().child(name))
+                .child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| ()).absolute().inset_0())
                 .on_mouse_down(MouseButton::Left, Self::hold(cx))
                 .on_click(cx.listener(move |records, _, window, cx| {
-                    records.open_heading(&clicked, place, window, cx);
+                    records.open_head(&clicked, place, head.get(), window, cx);
                 }))
                 // The names stay where they are.
                 .when(!fixed && !is_title(property), |label| {
@@ -3876,23 +3798,31 @@ impl Records {
                         cx.new(|_| dragged.clone())
                     })
                 });
+            let typing = (place == self.head).then(|| {
+                let symbol = theme::symbol(property.symbol(), px(12.), SystemColor::SecondaryLabel);
+                self.name_of_property(&id, symbol.into_any_element(), cx)
+            });
+            let typing = typing.flatten();
             let cell = div()
                 .relative()
                 .flex_none()
                 .w(width)
                 .border_r_1()
                 .border_color(line)
-                .child(
-                    self.menu(
-                        format!("head-{place}-{id}"),
-                        label,
-                        {
-                            let id = id.clone();
-                            move |records, cx| records.heading_menu(&id, cx)
-                        },
-                        cx,
-                    ),
-                )
+                .child(match typing {
+                    Some(typing) => typing.h(px(31.)).pl_2().gap(px(3.)).into_any_element(),
+                    None => self
+                        .menu(
+                            format!("head-{place}-{id}"),
+                            label,
+                            {
+                                let id = id.clone();
+                                move |records, cx| records.property_menu(&id, place, cx)
+                            },
+                            cx,
+                        )
+                        .into_any_element(),
+                })
                 .when(!fixed, |cell| cell.child(
                     div()
                         .id(SharedString::from(format!("grip-{place}-{grip}")))
@@ -3913,11 +3843,11 @@ impl Records {
                         ),
                 ))
                 .children(
-                    (place == 0)
+                    (place == self.head)
                         .then(|| self.popover_at(&Spot::Property(id.clone()), cx))
                         .flatten(),
                 )
-                .children(self.draw_heading(&id, place, cx));
+                .children((place == self.head).then(|| self.draw_heading(&id, cx)).flatten());
             place_cell(property, cell)
         });
         let add = self
@@ -5004,11 +4934,9 @@ impl Records {
                         px(13.),
                         SystemColor::SecondaryLabel,
                     ))
-                    .child(div().min_w_0().truncate().child(data.label(property).to_owned()))
-                    .on_click(cx.listener({
-                        let id = id.clone();
-                        move |records, _, window, cx| records.open_heading(&id, 0, window, cx)
-                    }));
+                    .child(div().min_w_0().truncate().child(data.label(property).to_owned()));
+                let symbol = theme::symbol(property.symbol(), px(13.), SystemColor::SecondaryLabel);
+                let typing = self.name_of_property(&id, symbol.into_any_element(), cx);
                 let value = value_of(&self.seen(cx), data, &node.row, property);
                 let bare = value.is_empty()
                     && property.kind != PropertyKind::Checkbox
@@ -5016,19 +4944,25 @@ impl Records {
                 div()
                     .relative()
                     .flex()
-                    .child(
-                        self.menu(
-                            format!("name-{id}"),
-                            label,
-                            {
-                                let id = id.clone();
-                                move |records, cx| records.heading_menu(&id, cx)
-                            },
-                            cx,
-                        ),
-                    )
+                    .child(match typing {
+                        Some(typing) => {
+                            typing.w(px(168.)).h(px(32.)).pl(px(6.)).gap(px(4.)).into_any_element()
+                        }
+                        None => self
+                            .menu(
+                                format!("name-{id}"),
+                                label,
+                                {
+                                    let id = id.clone();
+                                    move |records, cx| records.property_menu(&id, 0, cx)
+                                },
+                                cx,
+                            )
+                            .opens_on_click()
+                            .into_any_element(),
+                    })
                     .children(self.popover_at(&Spot::Property(id.clone()), cx))
-                    .children(self.draw_heading(&id, 0, cx))
+                    .children(self.draw_heading(&id, cx))
                     .child(
                         self.cell(&node.row, property, 0, true, cx)
                             .flex_1()
