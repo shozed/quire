@@ -18,7 +18,7 @@ for at once is compiled only once:
   --arm64   ARM
 
 Without one, it is for that of this computer. What this computer cannot build by itself is built in a
-container, such as all packages on a Mac. That takes Apple's container, Podman or Docker.
+container, such as all packages on a Mac. That takes OrbStack there, and Podman or Docker elsewhere.
 HELP
 }
 

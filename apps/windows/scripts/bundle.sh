@@ -5,7 +5,7 @@
 #   scripts/bundle.sh --arm64
 # With both it also makes the installer, dist/quire-windows-setup.exe.
 # They come out where scripts\bundle.ps1 has them on Windows, under the names that they have in a release.
-# It takes Apple's container, Podman or Docker.
+# It takes OrbStack on a Mac, and Podman or Docker elsewhere.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -19,7 +19,8 @@ cd apps/mac
 scripts/bundle.sh
 ```
 
-A Mac can build all of them at once, with [Rust](https://rustup.rs) and `brew install container`:
+A Mac can build all of them at once, with [Rust](https://rustup.rs) and [OrbStack](https://orbstack.dev), which
+`brew install orbstack` installs, and which has to be opened once:
 
 ```sh
 scripts/bundle.sh                # the Mac app, both programs and the installer for Windows, all six packages for Linux

@@ -28,14 +28,15 @@ Build Tools with “Desktop development with C++” and a Windows SDK.
 ### On a Mac or Linux
 
 ```sh
-brew install container      # on a Mac; Podman and Docker do as well
+brew install orbstack       # on a Mac, and open it once; elsewhere, Podman or Docker
 scripts/bundle.sh           # makes both programs and the installer, or one program with --x64 or --arm64
 ```
 
 They come out in the same places in `dist`. This is done in a container, with
 [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) in place of Microsoft's compiler. The tools are in the
-image `quire-build-windows`, and what was compiled is in the volume of that name; `container volume delete
-quire-build-windows` gives the room back. The tests only run on Windows, and so does Quire, so try what comes
+image `quire-build-windows`, and what was compiled is in the volume of that name; `docker volume rm
+quire-build-windows` gives the room back. When the container stops, and how much memory it gets, is told in
+[the README for Linux](../linux/README.md). The tests only run on Windows, and so does Quire, so try what comes
 out there before it is released.
 
 `dist/quire-windows-setup.exe` is the installer, for both kinds of processor. It needs no administrator, adds Quire to

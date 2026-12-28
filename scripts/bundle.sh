@@ -22,7 +22,10 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 if [ $# = 0 ]; then set -- mac windows linux; fi
 
-# One after the other, as each takes all processors, and the containers half of the memory.
+# Ctrl-C ends all of it, and not only the one that is being built.
+trap 'exit 130' INT
+
+# One after the other, as each takes all processors.
 made=() failed=()
 for app in "$@"; do
   case "$app" in

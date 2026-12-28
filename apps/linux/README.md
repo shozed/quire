@@ -35,7 +35,7 @@ sudo apt install ./dist/quire_*_$(dpkg --print-architecture).deb
 On a Mac, or for another system or processor than the one you are on, the same script builds in a container:
 
 ```sh
-brew install container                  # on a Mac; Podman and Docker do as well
+brew install orbstack                   # on a Mac, and open it once; elsewhere, Podman or Docker
 scripts/bundle.sh --fedora --arch --debian                 # all three packages, for the processor of this computer
 scripts/bundle.sh --fedora --arch --debian --x64           # for Intel and AMD
 scripts/bundle.sh --fedora --arch --debian --x64 --arm64   # all six
@@ -44,8 +44,11 @@ scripts/bundle.sh --fedora --arch --debian --x64 --arm64   # all six
 The packages are in `dist`. The first time takes some minutes, as it fetches the tools and compiles everything;
 after that, all six take one or two. What is asked for at once is only compiled once for each processor, and
 always at the full speed of this one. The tools are in the image `quire-build`, and what was compiled is in the
-volume of that name; `container volume delete quire-build` gives the room back. Half of the memory of the Mac
-goes to a build.
+volume of that name; `docker volume rm quire-build` gives the room back. The container stops when the build is
+done, fails or is ended with Ctrl-C, and so does OrbStack, unless it was running before.
+
+How much is compiled at once depends on the memory that OrbStack may use, 2 GB for each. It is set in its settings,
+or with `orb config set memory_mib 24576` for 24 GB.
 
 `scripts/container.sh` runs anything else in the same container, so that a Mac is enough to work on it:
 
