@@ -35,6 +35,16 @@ const DOWN: f32 = 7.5;
 const MARGIN: Pixels = px(12.);
 const WIDTH: Pixels = px(ACROSS as f32 * CELL + 24.);
 
+/// What there is to pick from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kinds {
+    All,
+    /// All but pictures.
+    Signs,
+    /// Only symbols, in the colour of whatever they are for.
+    Symbols,
+}
+
 type Tell = Rc<dyn Fn(&IconEvent, &mut Window, &mut App)>;
 
 /// Closes with it.
@@ -44,13 +54,13 @@ pub struct IconPicker(#[allow(dead_code)] Floating);
 pub fn open(
     anchor: &SurfaceAnchor,
     current: Option<String>,
-    pictures: bool,
+    of: Kinds,
     window: &mut Window,
     cx: &mut App,
     tell: impl Fn(&IconEvent, &mut Window, &mut App) + 'static,
 ) -> IconPicker {
     let tell: Tell = Rc::new(tell);
-    let view = cx.new(|cx| Picker::new(current, pictures, tell.clone(), window, cx));
+    let view = cx.new(|cx| Picker::new(current, of, tell.clone(), window, cx));
     let left = move |window: &mut Window, cx: &mut App| tell(&IconEvent::Left, window, cx);
     let floating = float::open(anchor, Side::Below, view.clone(), window, cx, left);
     let field = view.read(cx).field.focus_handle(cx);
@@ -92,7 +102,7 @@ struct Picker {
     field: Entity<Field>,
     /// The icon there is.
     current: Option<String>,
-    pictures: bool,
+    of: Kinds,
     /// Whether it shows symbols, and not emoji.
     symbols: bool,
     /// The colour that symbols are picked in.
@@ -109,19 +119,19 @@ struct Picker {
 impl Picker {
     fn new(
         current: Option<String>,
-        pictures: bool,
+        of: Kinds,
         tell: Tell,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let own = current.as_deref().and_then(Symbol::parse);
-        let (symbols, color) = (own.is_some(), own.and_then(|own| own.color));
+        let (symbols, color) = (own.is_some() || of == Kinds::Symbols, own.and_then(|own| own.color));
         let field = cx.new(|cx| Field::new("", field_look(), window, cx).placeholder("Search").single());
         let events = cx.subscribe_in(&field, window, Self::field_event);
         let mut picker = Self {
             field,
             current,
-            pictures,
+            of,
             symbols,
             color,
             found: Vec::new(),
@@ -150,7 +160,7 @@ impl Picker {
     fn search(&mut self, cx: &mut Context<Self>) {
         let typed = self.typed(cx);
         // An emoji that is pasted is meant to be one.
-        if self.symbols && emojis::get(&typed).is_some() {
+        if self.of != Kinds::Symbols && self.symbols && emojis::get(&typed).is_some() {
             self.symbols = false;
         }
         self.found = if self.symbols { symbols::find(&typed) } else { icons::find(&typed) };
@@ -312,7 +322,7 @@ impl Render for Picker {
             }),
         );
         let field = text_box(&self.field, true, window, cx);
-        let picture = self.pictures.then(|| {
+        let picture = (self.of == Kinds::All).then(|| {
             button("icon-picture", "Choose Picture…")
                 .on_click(cx.listener(|picker, _, window, cx| picker.tell(IconEvent::Picture, window, cx)))
         });
@@ -339,9 +349,9 @@ impl Render for Picker {
                     picker.walk(Step::Right, cx);
                 }
             }))
-            .child(div().px(MARGIN).pt(MARGIN).child(kinds))
+            .when(self.of != Kinds::Symbols, |all| all.child(div().px(MARGIN).pt(MARGIN).child(kinds)))
             .child(div().p(MARGIN).pt(px(8.)).pb(px(8.)).child(field))
-            .when(self.symbols, |all| all.child(self.draw_colors(cx)))
+            .when(self.symbols && self.of != Kinds::Symbols, |all| all.child(self.draw_colors(cx)))
             .child(
                 div()
                     .relative()

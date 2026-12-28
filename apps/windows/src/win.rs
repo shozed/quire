@@ -101,6 +101,10 @@ mod here {
         let Some(program) = std::env::current_exe().ok().filter(|_| !cfg!(debug_assertions)) else {
             return;
         };
+        // Updates leave the installer out, so Windows would go on showing the version that it had.
+        if program.with_file_name("uninstall.exe").exists() {
+            set(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Quire", "DisplayVersion", crate::updates::VERSION).ok();
+        }
         let program = program.to_string_lossy();
         set(r"Software\Classes\quire", "", "URL:Quire").ok();
         set(r"Software\Classes\quire", "URL Protocol", "").ok();

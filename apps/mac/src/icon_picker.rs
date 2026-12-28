@@ -66,20 +66,30 @@ impl Drop for IconPicker {
     }
 }
 
+/// What there is to pick from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kinds {
+    All,
+    /// All but pictures.
+    Signs,
+    /// Only symbols, in the colour of whatever they are for.
+    Symbols,
+}
+
 type Tell = Rc<dyn Fn(&IconEvent, &mut Window, &mut App)>;
 
 /// Opens it beside `anchor`. Whoever asked keeps it for as long as it is to be there.
 pub fn open(
     anchor: &SurfaceAnchor,
     current: Option<String>,
-    pictures: bool,
+    of: Kinds,
     window: &mut Window,
     cx: &mut App,
     tell: impl Fn(&IconEvent, &mut Window, &mut App) + 'static,
 ) -> Option<IconPicker> {
     let tell: Tell = Rc::new(tell);
     let main = MainThreadMarker::new()?;
-    let view = Picker::new(main, current, pictures, (window.to_async(cx), tell.clone()));
+    let view = Picker::new(main, current, of, (window.to_async(cx), tell.clone()));
     let height = view.arrange();
     let options = PopoverOptions {
         size: size(px(WIDTH as f32), px(height as f32)),
@@ -142,6 +152,7 @@ struct Ivars {
     parts: OnceCell<Parts>,
     /// The icon there is now.
     current: RefCell<Option<String>>,
+    of: Kinds,
     /// Whether it shows symbols, rather than emoji.
     symbols: Cell<bool>,
     /// The colour to pick symbols in.
@@ -487,15 +498,16 @@ impl Picker {
     fn new(
         main: MainThreadMarker,
         current: Option<String>,
-        pictures: bool,
+        of: Kinds,
         tell: (AsyncWindowContext, Tell),
     ) -> Retained<Self> {
         let own = current.as_deref().and_then(Symbol::parse);
-        let (symbols, color) = (own.is_some(), own.and_then(|own| own.color));
+        let (symbols, color) = (own.is_some() || of == Kinds::Symbols, own.and_then(|own| own.color));
         let removable = current.is_some();
         let this = Self::alloc(main).set_ivars(Ivars {
             parts: OnceCell::new(),
             current: RefCell::new(current),
+            of,
             symbols: Cell::new(symbols),
             color: Cell::new(color),
             found: RefCell::default(),
@@ -552,7 +564,7 @@ impl Picker {
             dot
         });
         let colors = colors.collect();
-        let picture = pictures.then(|| button("Choose Picture…", sel!(quirePicture:)));
+        let picture = (of == Kinds::All).then(|| button("Choose Picture…", sel!(quirePicture:)));
         let remove = removable.then(|| button("Remove", sel!(quireRemove:)));
 
         let cells = Cells::alloc(main).set_ivars(Weak::from_retained(&this));
@@ -598,8 +610,12 @@ impl Picker {
         let symbols = self.ivars().symbols.get();
         let mut top = MARGIN;
         let NSSize { width, height } = parts.kinds.fittingSize();
-        parts.kinds.setFrame(rect(((WIDTH - width) / 2.).round(), top, width, height));
-        top += height + GAP;
+        let only = self.ivars().of == Kinds::Symbols;
+        parts.kinds.setHidden(only);
+        if !only {
+            parts.kinds.setFrame(rect(((WIDTH - width) / 2.).round(), top, width, height));
+            top += height + GAP;
+        }
 
         let height = parts.field.fittingSize().height;
         parts.field.setFrame(rect(MARGIN, top, WIDTH - 2. * MARGIN, height));
@@ -609,10 +625,10 @@ impl Picker {
 
         let mut seen = DOWN * CELL;
         for (index, dot) in parts.colors.iter().enumerate() {
-            dot.setHidden(!symbols);
+            dot.setHidden(!symbols || only);
             dot.setFrame(rect(INSET + index as f64 * CELL, top, CELL, COLORS));
         }
-        if symbols {
+        if symbols && !only {
             top += COLORS + GAP / 2.;
             seen -= COLORS + GAP / 2.;
         }
@@ -669,7 +685,8 @@ impl Picker {
         };
         let typed = self.typed();
         // An emoji that is pasted among the symbols is still meant.
-        if self.ivars().symbols.get() && emojis::get(&typed).is_some() {
+        let any = self.ivars().of != Kinds::Symbols;
+        if any && self.ivars().symbols.get() && emojis::get(&typed).is_some() {
             self.ivars().symbols.set(false);
             parts.kinds.setSelectedSegment(0);
             self.arrange();

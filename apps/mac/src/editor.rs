@@ -24,19 +24,19 @@ use objc2_app_kit::NSImage;
 use objc2_foundation::NSString;
 use quire_core::block::{Table, ordinal, parent, subtree, visible, written};
 use quire_core::date::Stamp;
-use quire_core::edit::{Document, Pos, Unit};
+use quire_core::edit::{Document, Found, Pos, Selection, Unit, ticked};
 use quire_core::marks::Mark;
 use quire_core::query::Dialect;
 use quire_core::store::Typeface;
 use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, code, markdown};
 
 use crate::drop_down;
-use crate::field::{Field, FieldEvent, from_utf16, to_utf16};
+use crate::field::{from_utf16, to_utf16};
 use crate::follow::follow;
 use crate::ink::{Icon, icon_of};
 use crate::keys::*;
 use crate::library::Library;
-use crate::line::{Badge, Face, Laid, Look, Math, text_line};
+use crate::line::{Badge, Face, Laid, Look, Math, TextLine, text_line};
 use crate::menu::{Menu, colors, menu_on, plain_menu_on};
 use crate::page::small_icon;
 use crate::pick_list::{Dress, List, ListEvent, Row, pick_list};
@@ -63,10 +63,23 @@ pub enum EditorEvent {
 /// Looking for words on the page.
 struct Finding {
     typed: String,
-    hits: Vec<(usize, Range<usize>)>,
+    hits: Vec<Found>,
     at: usize,
     /// Set for its field to be given the focus.
     asks: std::cell::Cell<bool>,
+    /// What is to be there instead, once that was asked for.
+    new: Option<String>,
+    /// The same for the field of that.
+    asks_new: std::cell::Cell<bool>,
+    /// What was selected when this was asked for. The page keeps its focus while AppKit's field has
+    /// the keys, so this tells whether something was selected since.
+    over: Selection,
+}
+
+impl Finding {
+    fn instead(&self, _: &App) -> String {
+        self.new.clone().unwrap_or_default()
+    }
 }
 
 struct Embed {
@@ -84,9 +97,17 @@ struct Misspelt {
     block: BlockId,
     /// In a table, the row and the column.
     cell: Option<(usize, usize)>,
-    /// All of the text it is in. That of a cell being written in is Markdown.
+    /// All of the text it is in.
     text: RichText,
     word: Range<usize>,
+}
+
+/// A link, and the part of a block that it covers.
+#[derive(Clone)]
+struct Linked {
+    block: BlockId,
+    range: Range<usize>,
+    link: String,
 }
 
 /// Blocks on their way somewhere else, by the first and the last of them.
@@ -156,8 +177,12 @@ enum Pick {
     /// Asks which page it is to lead to.
     Link,
     Database,
+    /// Asks which database is to be shown.
+    View,
     Query,
     Page { id: String, title: String },
+    /// A database that there is, as one of its views shows it.
+    Shown { id: String, view: Option<String> },
     Date(Stamp),
     Color(Option<Color>, bool),
 }
@@ -179,14 +204,31 @@ struct Popup {
     index: usize,
     /// Whether the `/` menu typed the trigger, which then goes away again if nothing is picked.
     asked: bool,
+    /// The link that another one is being chosen for.
+    was: Option<RichText>,
+    /// Whether it is about databases, one of which will be shown here.
+    views: bool,
 }
 
+/// A cell being written in.
 struct Cell {
     block: BlockId,
     row: usize,
     column: usize,
-    field: Entity<Field>,
-    _events: gpui::Subscription,
+    /// The page meanwhile. The editor's own document is that of the cell.
+    outer: Document,
+}
+
+/// The edge of a column being dragged.
+struct Resizing {
+    block: BlockId,
+    column: usize,
+    /// Where the pointer was, and how wide the table is.
+    from: Pixels,
+    width: Pixels,
+    before: Table,
+    /// How the table would be if it was let go now.
+    now: Table,
 }
 
 /// The small bar where a link's address is typed.
@@ -220,7 +262,16 @@ pub struct Editor {
     /// The x a run of ups and downs aims for.
     goal: Option<Pixels>,
     popup: Option<Popup>,
+    /// The block with a link that was asked for in the `/` menu. Return makes a page of it.
+    apart: Option<BlockId>,
+    /// The link under the pointer, as of the last right click.
+    linked: Option<Linked>,
     cell: Option<Cell>,
+    resizing: Option<Resizing>,
+    /// That the last right click was in a cell, so that it is not for the page.
+    in_cell: bool,
+    /// Where the tables are.
+    frames: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     link: Option<LinkBar>,
     finding: Option<Finding>,
     /// How wide pictures are by themselves, by where they are.
@@ -334,6 +385,7 @@ fn choices() -> Vec<Choice> {
         other("doc.badge.plus", "Page", Pick::Subpage),
         other("arrow.up.right", "Link to Page", Pick::Link),
         other("tablecells.badge.ellipsis", "Database", Pick::Database),
+        other("rectangle.on.rectangle", "View of a Database", Pick::View),
         other("text.magnifyingglass", "Query of Notes", Pick::Query),
     ]
 }
@@ -365,7 +417,7 @@ impl Editor {
             cx.on_focus(&focus, window, |editor, _, cx| editor.wake(cx)),
             cx.on_blur(&focus, window, |editor, _, cx| {
                 editor.blink = None;
-                editor.popup = None;
+                editor.leave_popup();
                 editor.save_now(cx);
                 cx.notify();
             }),
@@ -395,7 +447,12 @@ impl Editor {
             marks: None,
             goal: None,
             popup: None,
+            apart: None,
+            linked: None,
             cell: None,
+            resizing: None,
+            in_cell: false,
+            frames: Rc::default(),
             link: None,
             finding: None,
             sizes: RefCell::default(),
@@ -421,32 +478,41 @@ impl Editor {
 
     /// Reads the page again after it changed on disk, unless there is something here to save.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.saved != self.document.revision() {
+        if self.saved != self.whole().revision() {
             return self.save_now(cx);
         }
         let blocks = self.library.read(cx).workspace.blocks(&self.page);
         // The file does not have the empty lines at the end.
-        let (new, old) = (written(&blocks), written(self.document.blocks()));
+        let (new, old) = (written(&blocks), written(self.whole().blocks()));
         let same = new.len() == old.len() && new.iter().zip(&old).all(|(new, old)| new.same_as(old));
         if !same {
+            self.leave_cell();
             let selection = self.document.selection;
+            // Blocks that are selected as a whole stay so, if they are still the same ones.
+            let picked = self.document.picked_ends().filter(|_| {
+                let range = self.document.picked().unwrap_or_default();
+                let old = self.document.blocks().get(range.clone()).unwrap_or_default();
+                blocks.get(range).is_some_and(|new| new.iter().zip(old).all(|(new, old)| new.same_as(old)))
+            });
             self.document = Document::new(blocks);
             self.document.place(selection.anchor, false);
             self.document.place(selection.head, true);
+            if let Some((anchor, head)) = picked {
+                self.document.pick(anchor, head);
+            }
             self.saved = self.document.revision();
-            self.cell = None;
             cx.notify();
         }
     }
 
     pub fn save_now(&mut self, cx: &mut Context<Self>) {
         self.save = None;
-        if self.saved == self.document.revision() {
+        if self.saved == self.whole().revision() {
             return;
         }
-        let revision = self.document.revision();
+        let revision = self.whole().revision();
         let page = self.page.clone();
-        let blocks = self.document.blocks().to_vec();
+        let blocks = self.whole().blocks().to_vec();
         let again = self.failed == Some(revision);
         let saved = self.library.update(cx, |library, cx| {
             library.attempt_again(again, "save the page", cx, |workspace| {
@@ -465,7 +531,8 @@ impl Editor {
     /// To be called after anything that may have changed the page or moved the caret.
     fn touched(&mut self, cx: &mut Context<Self>) {
         self.selecting = false;
-        let revision = self.document.revision();
+        self.keep_cell();
+        let revision = self.whole().revision();
         let changed = std::mem::replace(&mut self.seen, revision) != revision;
         self.typed = changed.then_some(self.document.selection.head);
         self.schedule_save(cx);
@@ -474,7 +541,7 @@ impl Editor {
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
-        if self.saved != self.document.revision() {
+        if self.saved != self.whole().revision() {
             self.save = Some(cx.spawn(async move |editor, cx| {
                 cx.background_executor().timer(SAVE_AFTER).await;
                 editor.update(cx, |editor, cx| editor.save_now(cx)).ok();
@@ -506,6 +573,7 @@ impl Editor {
 
     pub fn focus_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.leave_cell();
         self.document.place(Pos::default(), false);
         self.touched(cx);
     }
@@ -527,7 +595,7 @@ impl Editor {
         let laid = self.laid.borrow();
         let rows = self.rows.borrow();
         let mut best: Option<(f32, Pos)> = None;
-        for (index, block) in self.document.blocks().iter().enumerate() {
+        for (index, block) in self.whole().blocks().iter().enumerate() {
             let Some(bounds) = laid
                 .get(&block.id)
                 .map(|laid| laid.bounds)
@@ -553,9 +621,9 @@ impl Editor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.popup = None;
+        self.leave_popup();
         self.link = None;
-        self.cell = None;
+        self.leave_cell();
         self.goal = None;
         let mut pos = self.pos_at(event.position);
         if event.click_count > 1 {
@@ -600,7 +668,7 @@ impl Editor {
                 .is_some_and(|laid| {
                     laid.boxes(range).iter().any(|row| row.contains(&event.position))
                 });
-            if within && (event.modifiers.platform || ["page:", "wiki:"].iter().any(|kind| link.starts_with(kind))) {
+            if within && (event.modifiers.platform || is_mention(&link)) {
                 return self.follow(&link, cx);
             }
         }
@@ -624,11 +692,28 @@ impl Editor {
             return;
         }
         window.focus(&self.focus, cx);
-        self.popup = None;
+        // Or what is around the page would take the keys for itself, and Delete would do nothing.
+        window.prevent_default();
+        self.leave_popup();
         self.link = None;
-        self.cell = None;
+        self.leave_cell();
         self.goal = None;
         self.start_band(event.position, false, cx);
+    }
+
+    /// Selects all of a block, as a click on a picture does.
+    fn take(&mut self, block: BlockId, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.document.index_of(block) else {
+            return;
+        };
+        window.focus(&self.focus, cx);
+        self.leave_popup();
+        self.link = None;
+        self.leave_cell();
+        self.goal = None;
+        let from = if extend { self.document.pick_start() } else { index };
+        self.document.pick(from, index);
+        self.wake(cx);
     }
 
     fn start_band(&mut self, from: Point<Pixels>, below: bool, cx: &mut Context<Self>) {
@@ -688,7 +773,7 @@ impl Editor {
         match self.band {
             Some(band) => self.span(band, event.position),
             None => {
-                let head = self.pos_at(event.position);
+                let head = self.pos_in(event.position);
                 self.document.place(head, true);
             }
         }
@@ -851,6 +936,12 @@ impl Editor {
         let below = down && !extend && self.document.is_shut_in();
         match target {
             Some(pos) => self.document.place(pos, extend),
+            None if self.cell.is_some() => {
+                if !extend {
+                    self.step_cell(if down { 1 } else { -1 }, 0, cx);
+                }
+                return;
+            }
             None if below => self.document.start_below(),
             None if !down && !extend => cx.emit(EditorEvent::LeftTop),
             None => self.document.go(Unit::Block, down, extend),
@@ -887,23 +978,59 @@ impl Editor {
             }
             self.popup = None;
         }
+        if self.cell.is_some() {
+            return self.step_cell(1, 0, cx);
+        }
         match &self.block().kind {
             BlockKind::Page { id } | BlockKind::Database { id, .. } => {
                 let link = format!("page:{id}");
                 return self.follow(&link, cx);
             }
+            _ if self.stands_apart(cx) => self.document.set_apart(),
             _ => self.document.enter(),
         }
         self.touched(cx);
     }
 
+    /// Whether the link that the caret is after is to be a block of its own: one to a page within this
+    /// one, which it would be the next time the page is read, or one that was asked for as such.
+    fn stands_apart(&self, cx: &App) -> bool {
+        self.document.lone_link().is_some_and(|id| {
+            let node = self.library.read(cx).workspace.node(id);
+            let within = node.is_some_and(|node| {
+                node.parent.as_ref() == Some(&self.page) && !node.is_database()
+            });
+            within || self.apart == Some(self.block().id)
+        })
+    }
+
+    /// Closes the list. What was only typed for it goes away again, and what that took the place of
+    /// comes back.
+    fn leave_popup(&mut self) -> bool {
+        let Some(popup) = self.popup.take().filter(|popup| popup.asked) else {
+            return false;
+        };
+        let head = self.document.selection.head;
+        if head.block != popup.from.block || head.at <= popup.from.at {
+            return false;
+        }
+        self.document.replace(popup.from.at..head.at, "");
+        if let Some(was) = popup.was {
+            let id = self.block().id;
+            self.document.change_block(id, |block| {
+                block.text.replace_with(popup.from.at..popup.from.at, &was);
+            });
+        }
+        true
+    }
+
     fn escape(&mut self, cx: &mut Context<Self>) {
-        if let Some(popup) = self.popup.take() {
-            let head = self.document.selection.head;
-            if popup.asked && head.block == popup.from.block && head.at > popup.from.at {
-                self.document.replace(popup.from.at..head.at, "");
+        if self.popup.is_some() {
+            if self.leave_popup() {
                 return self.touched(cx);
             }
+        } else if self.leave_cell() {
+            return self.touched(cx);
         } else {
             // Takes the whole block, or all that something is selected in, as a first step to moving or
             // deleting it.
@@ -916,6 +1043,9 @@ impl Editor {
     }
 
     fn tab(&mut self, inward: bool, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return self.step_cell(0, if inward { 1 } else { -1 }, cx);
+        }
         if matches!(self.block().kind, BlockKind::Code { .. }) && inward {
             self.document.insert_plain("    ");
         } else {
@@ -925,6 +1055,17 @@ impl Editor {
     }
 
     fn toggle_done(&mut self, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            let Pos { at, .. } = self.document.selection.head;
+            let block = self.block();
+            let line = block.text.as_str()[..at].rfind('\n').map_or(0, |end| end + 1);
+            if let Some((_, text)) = ticked(&block.text, line) {
+                let id = block.id;
+                self.document.change_block(id, |block| block.text = text);
+                self.touched(cx);
+            }
+            return;
+        }
         let index = self.document.selection.head.block;
         let block = self.block();
         let id = block.id;
@@ -947,6 +1088,11 @@ impl Editor {
     }
 
     fn turn(&mut self, kind: BlockKind, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            // The lines of a cell know themselves what they are.
+            self.document.turn_into(kind);
+            return self.touched(cx);
+        }
         // Asking for what it already is makes it plain again.
         let same = std::mem::discriminant(&self.block().kind) == std::mem::discriminant(&kind)
             && match (&self.block().kind, &kind) {
@@ -970,8 +1116,8 @@ impl Editor {
 
     fn cut(&mut self, cx: &mut Context<Self>) {
         self.copy(cx);
-        let selection = self.document.selection;
-        if !selection.is_caret() {
+        // Of a picture without a caption there is no text to be selected, but the block may be.
+        if !self.document.selection.is_caret() || self.document.picked().is_some() {
             self.document.erase(Unit::Character, false);
         } else if !self.block().kind.has_text() {
             self.document.delete_blocks();
@@ -992,10 +1138,12 @@ impl Editor {
                     let bytes = image.bytes.clone();
                     let source = self.library.update(cx, |library, cx| {
                         library.attempt("keep the picture", cx, |workspace| {
-                            workspace.attach_bytes(&format!("Pasted.{extension}"), &bytes)
+                            workspace.attach_bytes(&extension, &bytes, &self.page)
                         })
                     });
                     if let Some(source) = source {
+                        // A cell cannot hold it, so it goes below the table.
+                        self.leave_cell();
                         let kind = BlockKind::Image {
                             source,
                             width: None,
@@ -1025,7 +1173,7 @@ impl Editor {
         let mut blocks = Vec::new();
         for path in paths {
             let kept = self.library.update(cx, |library, cx| {
-                library.attempt("copy the file", cx, |workspace| workspace.attach(&path))
+                library.attempt("copy the file", cx, |workspace| workspace.attach(&path, &self.page))
             });
             let Some(source) = kept else {
                 continue;
@@ -1041,6 +1189,7 @@ impl Editor {
                 Block::new(BlockKind::File { source }, name.as_ref())
             });
         }
+        self.leave_cell();
         self.document.insert_blocks(blocks);
         self.touched(cx);
     }
@@ -1081,9 +1230,32 @@ impl Editor {
             return Vec::new();
         };
         let mut found: Vec<(usize, Choice)> = Vec::new();
-        if popup.trigger == '/' {
+        if popup.views {
+            let workspace = &self.library.read(cx).workspace;
+            for node in workspace.nodes() {
+                let Some(database) = &node.database else {
+                    continue;
+                };
+                for (index, view) in database.views.iter().enumerate() {
+                    if let Some(score) = matches(&format!("{} {}", node.title(), view.name), &query) {
+                        let choice = Choice {
+                            icon: icon_of(node, workspace),
+                            title: node.title().to_owned().into(),
+                            detail: view.name.clone().into(),
+                            pick: Pick::Shown {
+                                id: node.row.id.clone(),
+                                view: (index > 0).then(|| view.id.clone()),
+                            },
+                        };
+                        found.push((score, choice));
+                    }
+                }
+            }
+            found.sort_by(|(_, a), (_, b)| a.title.cmp(&b.title));
+        } else if popup.trigger == '/' {
             let all = choices().into_iter().chain(color_choices(&query));
-            for choice in all {
+            let in_cell = self.cell.is_some();
+            for choice in all.filter(|choice| !in_cell || fits_in_cell(&choice.pick)) {
                 if let Some(score) = matches(&choice.title, &query) {
                     found.push((score, choice));
                 }
@@ -1173,6 +1345,8 @@ impl Editor {
                 trigger,
                 index: 0,
                 asked: false,
+                was: None,
+                views: false,
             });
         }
     }
@@ -1206,12 +1380,20 @@ impl Editor {
     }
 
     fn choose(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let mut asked = false;
         if let Some(popup) = self.popup.take() {
+            asked = popup.asked;
             let end = self.document.selection.head.at;
             self.document.replace(popup.from.at..end.max(popup.from.at), "");
         }
         window.focus(&self.focus, cx);
         match pick {
+            Pick::Kind(BlockKind::Code { .. }) if self.cell.is_some() => {
+                self.document.toggle_style(|style| &mut style.code);
+            }
+            Pick::Kind(BlockKind::Equation) if self.cell.is_some() => {
+                self.document.toggle_style(|style| &mut style.math);
+            }
             Pick::Kind(kind) => {
                 let table = matches!(kind, BlockKind::Table(_));
                 self.put(kind);
@@ -1225,16 +1407,22 @@ impl Editor {
                         .map(|block| block.id);
                     self.touched(cx);
                     if let Some(id) = id {
-                        self.edit_cell(id, 0, 0, window, cx);
+                        self.edit_cell(id, 0, 0, None, cx);
                     }
                     return;
                 }
             }
             Pick::Color(color, background) => self.document.set_block_color(color, background),
-            Pick::Link => {
-                let from = self.document.selection.head;
-                self.document.insert_plain("[[");
-                self.popup = Some(Popup { from, trigger: '[', index: 0, asked: true });
+            Pick::Link => self.ask_for_page(None),
+            Pick::View => {
+                self.ask_for_page(None);
+                if let Some(popup) = &mut self.popup {
+                    popup.views = true;
+                }
+            }
+            Pick::Shown { id, view } => {
+                self.document.insert_blocks(vec![Block::new(BlockKind::Database { id, view }, "")]);
+                self.save_now(cx);
             }
             Pick::Image => self.ask_for_files(true, cx),
             Pick::File => self.ask_for_files(false, cx),
@@ -1272,13 +1460,22 @@ impl Editor {
                 // With the caret after it, what it finds is there to be seen.
                 self.document.insert_blocks(vec![Block::new(kind, ALL_NOTES), Block::default()]);
             }
-            Pick::Page { id, title } => self.mention(&title, format!("page:{id}")),
+            Pick::Page { id, title } => {
+                self.apart = asked.then(|| self.block().id);
+                self.mention(&title, format!("page:{id}"));
+            }
             Pick::Date(day) => {
                 let label = day.date.format("%-d %B %Y").to_string();
                 self.mention(&label, format!("date:{day}"));
             }
         }
         self.touched(cx);
+    }
+
+    fn ask_for_page(&mut self, was: Option<RichText>) {
+        let from = self.document.selection.head;
+        self.document.insert_plain("[[");
+        self.popup = Some(Popup { from, trigger: '[', index: 0, asked: true, was, views: false });
     }
 
     fn mention(&mut self, text: &str, link: String) {
@@ -1312,6 +1509,49 @@ impl Editor {
     }
 
     // ------------------------------------------------------------ links
+
+    fn link_under(&self, place: Point<Pixels>) -> Option<Linked> {
+        let pos = self.pos_in(place);
+        let (range, link) = self.document.link_at(pos)?;
+        let block = self.document.blocks()[pos.block].id;
+        let laid = self.laid.borrow();
+        let within = laid.get(&block)?.boxes(range.clone()).iter().any(|row| row.contains(&place));
+        within.then_some(Linked { block, range, link })
+    }
+
+    fn act_on_link(&mut self, act: LinkAct, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Linked { block, range, link }) = self.linked.take() else {
+            return;
+        };
+        let Some(index) = self.document.index_of(block) else {
+            return;
+        };
+        let (start, end) = (Pos::new(index, range.start), Pos::new(index, range.end));
+        match act {
+            LinkAct::Open => self.follow(&link, cx),
+            LinkAct::Copy => cx.write_to_clipboard(ClipboardItem::new_string(link)),
+            LinkAct::Change if is_mention(&link) => {
+                window.focus(&self.focus, cx);
+                let was = self.document.blocks()[index].text.slice(range.clone());
+                self.document.place(start, false);
+                self.document.replace(range, "");
+                self.document.restyle(|style| style.link = None);
+                self.ask_for_page(Some(was));
+                self.touched(cx);
+            }
+            LinkAct::Change => {
+                self.document.place(start, false);
+                self.open_link(window, cx);
+            }
+            LinkAct::Remove => {
+                self.document.place(start, false);
+                self.document.place(end, true);
+                self.document.restyle(|style| style.link = None);
+                self.document.place(end, false);
+                self.touched(cx);
+            }
+        }
+    }
 
     fn open_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.document.selection;
@@ -1367,7 +1607,7 @@ impl Editor {
 
     fn embed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut wanted = Vec::new();
-        for block in self.document.blocks() {
+        for block in self.whole().blocks() {
             match &block.kind {
                 BlockKind::Database { id, view } => {
                     wanted.push((block.id, id.clone(), view.clone(), None));
@@ -1397,13 +1637,13 @@ impl Editor {
             let events = cx.subscribe(&records, move |editor, _, event, cx| match event {
                 RecordsEvent::Open(id) => editor.follow(&format!("page:{id}"), cx),
                 RecordsEvent::Viewed(new) => {
-                    let block = editor.document.blocks().iter().find(|one| one.id == block);
+                    let block = editor.whole().blocks().iter().find(|one| one.id == block);
                     // A query has no place for this.
                     let Some(BlockKind::Database { .. }) = block.map(|block| &block.kind) else {
                         return;
                     };
                     let id = block.map(|block| block.id);
-                    editor.document.change_block(id.unwrap_or(BlockId(0)), |block| {
+                    editor.whole_mut().change_block(id.unwrap_or(BlockId(0)), |block| {
                         if let BlockKind::Database { view, .. } = &mut block.kind {
                             *view = Some(new.clone());
                         }
@@ -1432,7 +1672,7 @@ impl Editor {
             let now = self.library.read(cx).workspace.inline_source(id);
             if let Some(now) = now.filter(|now| *now != query.1).map(str::to_owned) {
                 // Something was changed in the table, such as how it is sorted.
-                self.document.change_block(block, |block| block.text = now.clone().into());
+                self.whole_mut().change_block(block, |block| block.text = now.clone().into());
                 if let Some(embed) = self.embeds.get_mut(&block) {
                     embed.query = Some((query.0, now));
                 }
@@ -1471,9 +1711,9 @@ impl Editor {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let block = &self.document.blocks()[index];
+        let block = &self.whole().blocks()[index];
         let id = block.id;
-        let selection = self.document.selection;
+        let selection = self.whole().selection;
         let covered = focused
             && self.cell.is_none()
             && (selection.start().block..=selection.end().block).contains(&index);
@@ -1525,10 +1765,10 @@ impl Editor {
             .child(name)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, window, cx| {
-                if let Some(index) = editor.document.index_of(id) {
+                if let Some(index) = editor.outside().index_of(id) {
                     window.focus(&editor.focus, cx);
                     // The text opens where this line is, so the page need not move.
-                    editor.document.place(Pos::new(index, 0), false);
+                    editor.outside().place(Pos::new(index, 0), false);
                     editor.touched(cx);
                 }
             }));
@@ -1544,14 +1784,33 @@ impl Editor {
     // ------------------------------------------------------------ finding
 
     pub fn open_find(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let over = self.document.selection;
         let finding = self.finding.get_or_insert_with(|| Finding {
             typed: String::new(),
             hits: Vec::new(),
             at: 0,
             asks: Default::default(),
+            new: None,
+            asks_new: Default::default(),
+            over,
         });
+        finding.over = over;
         finding.asks.set(true);
         cx.notify();
+    }
+
+    /// Shows or hides where to type what is to be put in place of what is found.
+    fn show_replace(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(finding) = &mut self.finding {
+            finding.new = on.then(|| finding.new.take().unwrap_or_default());
+            finding.asks.set(true);
+        }
+        cx.notify();
+    }
+
+    pub fn open_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(window, cx);
+        self.show_replace(true, cx);
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1562,18 +1821,36 @@ impl Editor {
     }
 
     fn find(&mut self, cx: &mut Context<Self>) {
+        self.leave_cell();
         let Some(finding) = &mut self.finding else {
             return;
         };
         let query = finding.typed.clone();
-        let blocks = self.document.blocks().iter().enumerate();
-        finding.hits = blocks
-            .flat_map(|(index, block)| {
-                let found = find_in(block.text.as_str(), &query);
-                found.into_iter().map(move |range| (index, range))
-            })
-            .collect();
+        finding.hits = self.document.find(&query);
         finding.at = 0;
+        self.show_hit(cx);
+    }
+
+    /// Puts what is to be there instead in the place that is shown, or in all of them.
+    fn replace_hits(&mut self, all: bool, cx: &mut Context<Self>) {
+        let at = self.finding.as_ref().map_or(0, |finding| finding.at);
+        // The page may have changed since.
+        self.find(cx);
+        let Some(finding) = self.finding.as_ref().filter(|finding| !finding.hits.is_empty()) else {
+            return;
+        };
+        let new = finding.instead(cx);
+        let hits = if all { finding.hits.clone() } else { vec![finding.hits[at.min(finding.hits.len() - 1)].clone()] };
+        self.document.replace_found(&hits, &new);
+        self.touched(cx);
+        self.find(cx);
+        // On to the next, and not to what has just been put there if that has the same words in it.
+        let last = &hits[0];
+        let past = (last.block, last.cell, last.range.start + new.len());
+        if let Some(finding) = &mut self.finding {
+            let next = finding.hits.iter().position(|hit| (hit.block, hit.cell, hit.range.start) >= past);
+            finding.at = next.filter(|_| !all).unwrap_or(0);
+        }
         self.show_hit(cx);
     }
 
@@ -1596,11 +1873,11 @@ impl Editor {
             .finding
             .as_ref()
             .and_then(|finding| finding.hits.get(finding.at).cloned());
-        let Some((block, range)) = hit else {
-            return;
-        };
-        self.select_shown(block, range);
-        self.reveal = true;
+        // In a table, the cell shows it.
+        if let Some(Found { block, cell, range }) = hit {
+            self.select_shown(block, if cell.is_some() { 0..0 } else { range });
+            self.reveal = true;
+        }
     }
 
     /// Selects a part of a block, and opens what it is folded away in.
@@ -1620,7 +1897,7 @@ impl Editor {
         let finding = self.finding.as_ref()?;
         let view = self.scroll.bounds();
         // Beside another page, there may be less room.
-        let width = px(392.).min(view.size.width - px(16.));
+        let width = px(420.).min(view.size.width - px(16.));
         let place = point((view.right() - px(20.) - width).max(view.left() + px(8.)), view.top() + self.find_below);
         let found = finding.hits.len();
         let count = match (found, finding.typed.is_empty()) {
@@ -1638,7 +1915,18 @@ impl Editor {
                 editor.find(cx);
             }))
             .on_submit(cx.listener(|editor, _: &String, _, cx| editor.find_step(true, cx)))
-            .on_cancel(cx.listener(|editor, _: &String, window, cx| editor.close_find(window, cx)));
+            .on_cancel(cx.listener(|editor, _: &String, window, cx| editor.close_find(window, cx)))
+            .on_command(&["insertTab:", "insertBacktab:"], {
+                let editor = cx.entity();
+                move |_, _, _, cx| {
+                    editor.update(cx, |editor, cx| {
+                        if let Some(finding) = &editor.finding {
+                            finding.asks_new.set(finding.new.is_some());
+                            cx.notify();
+                        }
+                    });
+                }
+            });
         if finding.asks.take() {
             field = field.editing(0..finding.typed.chars().count());
         }
@@ -1649,12 +1937,75 @@ impl Editor {
             .on_change(cx.listener(|editor, step: &usize, _, cx| editor.find_step(*step == 1, cx)));
         let done = native_button("find-done", "Done")
             .on_click(cx.listener(|editor, _, window, cx| editor.close_find(window, cx)));
-        let content = panel()
-            .w(width)
-            .p_2()
+        let open = finding.new.is_some();
+        let more = div()
+            .id("find-more")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .rounded_md()
+            .hover(|style| style.bg(theme::hover()))
+            .child(theme::symbol_weighted(
+                if open { "chevron.down" } else { "chevron.right" },
+                px(10.),
+                FontWeight::SEMIBOLD,
+                SystemColor::SecondaryLabel,
+            ))
+            .on_click(cx.listener(move |editor, _, _, cx| editor.show_replace(!open, cx)));
+        let instead = finding.new.as_ref().map(|new| {
+            let mut field = native_text_field("replace-field", new)
+                .placeholder("Replace With")
+                .stretch()
+                .on_change(cx.listener(|editor, typed: &String, _, cx| {
+                    if let Some(finding) = &mut editor.finding {
+                        finding.new = Some(typed.clone());
+                    }
+                    cx.notify();
+                }))
+                .on_submit(cx.listener(|editor, _: &String, _, cx| {
+                    editor.replace_hits(false, cx);
+                    // For Return to be pressed again.
+                    if let Some(finding) = &editor.finding {
+                        finding.asks_new.set(true);
+                    }
+                }))
+                .on_cancel(cx.listener(|editor, _: &String, window, cx| editor.close_find(window, cx)))
+                .on_command(&["insertTab:", "insertBacktab:"], {
+                    let editor = cx.entity();
+                    move |_, _, _, cx| {
+                        editor.update(cx, |editor, cx| {
+                            if let Some(finding) = &editor.finding {
+                                finding.asks.set(true);
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            if finding.asks_new.take() {
+                field = field.editing(0..new.chars().count());
+            }
+            let button = |id: &'static str, title: &'static str, all: bool| {
+                native_button(id, title)
+                    .enabled(found > 0)
+                    .on_click(cx.listener(move |editor, _, _, cx| editor.replace_hits(all, cx)))
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                // Below the field for what is looked for.
+                .pl(px(28.))
+                .child(div().flex_1().min_w_0().child(field))
+                .child(button("replace", "Replace", false))
+                .child(button("replace-all", "All", true))
+        });
+        let row = div()
             .flex()
             .items_center()
             .gap_2()
+            .child(more)
             .child(div().flex_1().min_w_0().child(field))
             .child(
                 div()
@@ -1665,23 +2016,15 @@ impl Editor {
             )
             .child(steps)
             .child(done);
+        let content = panel().w(width).p_2().flex().flex_col().gap_2().child(row).children(instead);
         Some(floating(place, content.into_any_element()))
     }
 
     // ------------------------------------------------------------ spelling
 
-    fn misspelt_under(&self, place: Point<Pixels>, cx: &App) -> Option<Misspelt> {
-        let open = self.cell.as_ref().and_then(|cell| {
-            let field = cell.field.read(cx);
-            let word = field.wrong_under(place)?;
-            let text = RichText::from(field.text());
-            Some(Misspelt { block: cell.block, cell: Some((cell.row, cell.column)), text, word })
-        });
-        if open.is_some() {
-            return open;
-        }
+    fn misspelt_under(&self, place: Point<Pixels>) -> Option<Misspelt> {
         let Pos { block, .. } = self.pos_at(place);
-        let block = &self.document.blocks()[block];
+        let block = &self.whole().blocks()[block];
         let BlockKind::Table(table) = &block.kind else {
             let laid = self.laid.borrow();
             let laid = laid.get(&block.id).filter(|_| is_prose(&block.kind))?;
@@ -1706,6 +2049,16 @@ impl Editor {
         }
     }
 
+    /// What there is to do about the word and the link that were clicked last.
+    fn words_menu(&self) -> Menu<BlockAct> {
+        let words = self.spelling_menu();
+        let words = Menu {
+            entries: words.entries,
+            picks: words.picks.into_iter().map(|pick| pick.map(BlockAct::Mend)).collect(),
+        };
+        words.then(self.linked.as_ref().map_or_else(Menu::new, |linked| link_menu(&linked.link)))
+    }
+
     fn mend(&mut self, mend: &Mend, cx: &mut Context<Self>) {
         let Some(Misspelt { block, cell, text, .. }) = self.misspelt.take() else {
             return;
@@ -1721,10 +2074,9 @@ impl Editor {
                 }
             }
             Some(place) => {
-                let open = self.cell.take().is_some_and(|cell| (cell.row, cell.column) == place);
+                self.leave_cell();
                 let mut text = text;
                 text.replace(range.clone(), new);
-                let text = if open { markdown::read_inline(text.as_str()) } else { text };
                 self.change_table(block, |table| {
                     let cells = table.rows.get_mut(place.0);
                     if let Some(cell) = cells.and_then(|cells| cells.get_mut(place.1)) {
@@ -1739,6 +2091,7 @@ impl Editor {
 
     /// Selects the next word that is wrong, from the caret on and then from the start of the page.
     pub fn next_misspelt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_cell();
         let from = self.document.selection.end();
         let blocks = self.document.blocks();
         let count = blocks.len();
@@ -1758,93 +2111,236 @@ impl Editor {
 
     // ------------------------------------------------------------ tables
 
-    fn edit_cell(
+    /// The page itself, also while a cell on it is being written in.
+    fn whole(&self) -> &Document {
+        self.cell.as_ref().map_or(&self.document, |cell| &cell.outer)
+    }
+
+    fn whole_mut(&mut self) -> &mut Document {
+        self.cell.as_mut().map_or(&mut self.document, |cell| &mut cell.outer)
+    }
+
+    /// The page, with no cell being written in any more.
+    fn outside(&mut self) -> &mut Document {
+        self.leave_cell();
+        &mut self.document
+    }
+
+    /// Has the keys go to a cell, which is a small page of its own for that time: whatever styles, links
+    /// and completes on a page does so in there.
+    fn edit_cell(&mut self, block: BlockId, row: usize, column: usize, at: Option<usize>, cx: &mut Context<Self>) {
+        self.leave_cell();
+        let text = self.table(block).and_then(|table| table.rows.get(row)?.get(column)).cloned();
+        let Some(text) = text else {
+            return;
+        };
+        let mut document = Document::cell(text);
+        document.place(Pos::new(0, at.unwrap_or(usize::MAX)), false);
+        let outer = std::mem::replace(&mut self.document, document);
+        self.cell = Some(Cell { block, row, column, outer });
+        self.goal = None;
+        self.typed = None;
+        self.reveal = true;
+        self.wake(cx);
+    }
+
+    /// Puts what was written in a cell into its table.
+    fn keep_cell(&mut self) {
+        let Some(Cell { block, row, column, .. }) = self.cell else {
+            return;
+        };
+        let text = &self.document.blocks()[0].text;
+        let known = self.table(block).and_then(|table| table.rows.get(row)?.get(column));
+        if known.is_some_and(|known| known != text) {
+            let text = text.clone();
+            self.change_table(block, |table| table.rows[row][column] = text);
+        }
+    }
+
+    /// Goes back to the page, with the caret on the table. Says whether there was a cell to leave.
+    fn leave_cell(&mut self) -> bool {
+        if self.cell.is_none() {
+            return false;
+        }
+        self.leave_popup();
+        self.keep_cell();
+        if let Some(cell) = self.cell.take() {
+            self.document = cell.outer;
+            if let Some(index) = self.document.index_of(cell.block) {
+                self.document.place(Pos::new(index, 0), false);
+            }
+        }
+        self.link = None;
+        self.linked = None;
+        self.marks = None;
+        self.marked = None;
+        self.goal = None;
+        self.typed = None;
+        true
+    }
+
+    /// Goes on in a cell further down or further on, or back on the page if there is none.
+    fn step_cell(&mut self, down: isize, on: isize, cx: &mut Context<Self>) {
+        self.leave_popup();
+        self.keep_cell();
+        let Some(Cell { block, row, column, .. }) = self.cell else {
+            return;
+        };
+        let to = if on == 0 {
+            Some((row as isize + down, column))
+        } else {
+            self.next_cell(block, row, column, on > 0)
+        };
+        let rows = self.table(block).map_or(0, |table| table.rows.len()) as isize;
+        match to.filter(|(row, _)| (0..rows).contains(row)) {
+            Some((row, column)) => self.edit_cell(block, row as usize, column, None, cx),
+            None => {
+                self.leave_cell();
+            }
+        }
+        self.touched(cx);
+    }
+
+    /// The place in a cell under the pointer, and whether a link to a page is there.
+    fn place_in_cell(&self, (block, row, column): (BlockId, usize, usize), place: Point<Pixels>) -> (usize, Option<Linked>) {
+        let cells = self.cells.borrow();
+        let Some(laid) = cells.get(&(block, row, column)) else {
+            return (usize::MAX, None);
+        };
+        let at = laid.offset_at(place);
+        let text = self.table(block).and_then(|table| table.rows.get(row)?.get(column)).cloned();
+        let link = Document::cell(text.unwrap_or_default()).link_at(Pos::new(0, at));
+        let link = link.filter(|(range, _)| laid.boxes(range.clone()).iter().any(|row| row.contains(&place)));
+        (at, link.map(|(range, link)| Linked { block, range, link }))
+    }
+
+    fn press_cell(
         &mut self,
-        block: BlockId,
-        row: usize,
-        column: usize,
+        cell: (BlockId, usize, usize),
+        event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.document.index_of(block) else {
-            return;
-        };
-        let BlockKind::Table(table) = &self.document.blocks()[index].kind else {
-            return;
-        };
-        let Some(text) = table.rows.get(row).and_then(|cells| cells.get(column)) else {
-            return;
-        };
-        let text = quire_core::markdown::write_inline(text);
-        let look = Look::new(px(14.));
-        let field = cx.new(|cx| Field::new(&text, look, window, cx).spelled());
-        field.update(cx, |field, cx| field.caret_to_end(cx));
-        let events = cx.subscribe_in(&field, window, move |editor, field, event, window, cx| {
-            let to = match event {
-                FieldEvent::Changed => {
-                    let text = quire_core::markdown::read_inline(field.read(cx).text());
-                    editor.change_table(block, |table| {
-                        if let Some(cell) =
-                            table.rows.get_mut(row).and_then(|cells| cells.get_mut(column))
-                        {
-                            *cell = text;
-                        }
-                    });
-                    return editor.touched(cx);
-                }
-                FieldEvent::Submitted | FieldEvent::Left(true) => Some((row as isize + 1, column)),
-                FieldEvent::Left(false) => Some((row as isize - 1, column)),
-                FieldEvent::Tabbed(forward) => editor.next_cell(block, row, column, *forward),
-                FieldEvent::Cancelled => None,
-                FieldEvent::Blurred => {
-                    // Another cell may have taken over already.
-                    if editor
-                        .cell
-                        .as_ref()
-                        .is_some_and(|cell| cell.field == *field)
-                    {
-                        editor.cell = None;
-                    }
-                    return cx.notify();
-                }
-            };
-            let inside = to.filter(|(row, _)| {
-                editor
-                    .table(block)
-                    .is_some_and(|table| (0..table.rows.len() as isize).contains(row))
+        let (block, row, column) = cell;
+        self.leave_popup();
+        self.link = None;
+        let (at, link) = self.place_in_cell(cell, event.position);
+        let single = event.click_count == 1 && !event.modifiers.shift;
+        if let Some(Linked { link, .. }) = link.filter(|_| single)
+            && (is_mention(&link) || event.modifiers.platform)
+        {
+            return self.follow(&link, cx);
+        }
+        // The box of something to do is ticked, and not written in.
+        let text = self.table(block).and_then(|table| table.rows.get(row)?.get(column));
+        if let Some((mark, text)) = text.and_then(|text| ticked(text, at)).filter(|_| single) {
+            let over = self.cells.borrow().get(&cell).is_some_and(|laid| {
+                laid.boxes(mark).iter().any(|mark| mark.contains(&event.position))
             });
-            match inside {
-                Some((row, column)) => editor.edit_cell(block, row as usize, column, window, cx),
-                None => {
-                    editor.cell = None;
-                    window.focus(&editor.focus, cx);
-                    if let Some(index) = editor.document.index_of(block) {
-                        editor.document.place(Pos::new(index, 0), false);
-                    }
-                    editor.wake(cx);
-                }
+            if over {
+                self.leave_cell();
+                self.change_table(block, |table| table.rows[row][column] = text);
+                return self.touched(cx);
             }
-        });
-        window.focus(&field.focus_handle(cx), cx);
-        self.cell = Some(Cell {
-            block,
-            row,
-            column,
-            field,
-            _events: events,
-        });
+        }
+        window.focus(&self.focus, cx);
+        let here = self.cell.as_ref().is_some_and(|open| (open.block, open.row, open.column) == cell);
+        if !here {
+            self.edit_cell(block, row, column, Some(at), cx);
+        }
+        match event.click_count {
+            2 => self.document.select_word(Pos::new(0, at)),
+            3.. => self.document.select_block(0),
+            _ => {
+                self.document.place(Pos::new(0, at), event.modifiers.shift && here);
+                self.selecting = true;
+                self.band = None;
+            }
+        }
+        self.wake(cx);
+    }
+
+    /// Before the menu of a cell opens, which is about what is selected in it or the place that was clicked.
+    fn point_at_cell(&mut self, cell: (BlockId, usize, usize), place: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let (block, row, column) = cell;
+        let (at, link) = self.place_in_cell(cell, place);
+        window.focus(&self.focus, cx);
+        let here = self.cell.as_ref().is_some_and(|open| (open.block, open.row, open.column) == cell);
+        let selection = self.document.selection;
+        if !here {
+            self.edit_cell(block, row, column, Some(at), cx);
+        } else if selection.is_caret() || at < selection.start().at || selection.end().at < at {
+            self.document.place(Pos::new(0, at), false);
+        }
+        let block = self.block().id;
+        self.linked = link.map(|link| Linked { block, ..link });
+        self.in_cell = true;
+        cx.notify();
+    }
+
+    /// The place under the pointer in what is being written in.
+    fn pos_in(&self, place: Point<Pixels>) -> Pos {
+        if self.cell.is_none() {
+            return self.pos_at(place);
+        }
+        let laid = self.laid.borrow();
+        Pos::new(0, laid.get(&self.block().id).map_or(0, |laid| laid.offset_at(place)))
+    }
+
+    /// The text of a cell while it is written in, drawn as that of a block is.
+    fn draw_cell(&self, key: (BlockId, usize), look: Look, focused: bool, cx: &mut Context<Self>) -> TextLine {
+        let block = self.block();
+        let (id, selection) = (block.id, self.document.selection);
+        let head = selection.head.at;
+        let math = self.math(&block.text, &look, self.math_at_caret(focused), cx);
+        let badges = self.badges(&block.text, look.size, cx);
+        let marks = self.marks.as_ref().filter(|(within, _)| *within == id);
+        let marks = marks.map(|(_, marks)| marks.clone()).unwrap_or_default();
+        let passed = selection.is_caret().then(|| (head, self.document.marks_passed()));
+        let typed = self.typed.filter(|at| focused && *at == selection.head).map(|at| at.at);
+        let wrong = self.spelling.wrong(key, &block.text, typed, cx.entity_id(), cx);
+        let range = selection.start().at..selection.end().at;
+        text_line(block.text.clone(), look)
+            .math(math)
+            .badges(badges)
+            .marks(marks, passed)
+            .wrong(wrong)
+            .selected((!range.is_empty()).then_some(range))
+            .caret((focused && self.caret_on && selection.is_caret()).then_some(head))
+            .marked(self.marked.clone())
+    }
+
+    fn resize_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.resize_done(window, cx);
+        }
+        if let Some(resizing) = &mut self.resizing {
+            let share = (event.position.x - resizing.from) / resizing.width.max(px(1.)) * 100.;
+            let before = resizing.before.clone();
+            resizing.now.move_edge(&before, resizing.column, share);
+            cx.notify();
+        }
+    }
+
+    fn resize_done(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Resizing { block, now, before, .. }) = self.resizing.take()
+            && now.widths != before.widths
+        {
+            self.change_table(block, |table| table.widths = now.widths);
+            self.schedule_save(cx);
+        }
         cx.notify();
     }
 
     fn table(&self, block: BlockId) -> Option<&Table> {
-        match &self.document.blocks()[self.document.index_of(block)?].kind {
+        match &self.whole().blocks()[self.whole().index_of(block)?].kind {
             BlockKind::Table(table) => Some(table),
             _ => None,
         }
     }
 
     fn change_table(&mut self, block: BlockId, change: impl FnOnce(&mut Table)) {
-        self.document.change_block(block, |block| {
+        self.whole_mut().change_block(block, |block| {
             if let BlockKind::Table(table) = &mut block.kind {
                 change(table);
             }
@@ -1900,7 +2396,7 @@ impl Editor {
         // down. What is there may also be the end of the column before.
         let margin = Bounds::new(point(row.left() - GRIP, row.top()), size(GRIP, row.size.height));
         let beside = margin.contains(&place)
-            && !self.document.blocks().iter().any(|other| {
+            && !self.whole().blocks().iter().any(|other| {
                 self.rows.borrow().get(&other.id).is_some_and(|row| row.contains(&place))
             });
         if !row.contains(&place) && !beside {
@@ -1927,6 +2423,7 @@ impl Editor {
     }
 
     fn dropped(&mut self, dragged: &Dragged, cx: &mut Context<Self>) {
+        self.leave_cell();
         let (Some((over, side)), Some(from), Some(last)) = (
             self.drop.take(),
             self.document.index_of(dragged.block),
@@ -2015,7 +2512,7 @@ impl Editor {
         if self.selecting {
             return;
         }
-        let marks = (focused && self.cell.is_none())
+        let marks = focused
             .then(|| (self.block().id, self.document.marks()))
             .filter(|(_, marks)| !marks.is_empty());
         if self.marks != marks {
@@ -2028,14 +2525,13 @@ impl Editor {
     // ------------------------------------------------------------ equations
 
     /// The equation in a line of text that the caret is in, or at an end of.
-    fn math_at_caret(&self, index: usize, focused: bool) -> Option<Range<usize>> {
+    fn math_at_caret(&self, focused: bool) -> Option<Range<usize>> {
         let selection = self.document.selection;
         let (start, end) = (selection.start(), selection.end());
-        if !focused || self.cell.is_some() || start.block != index || end.block != index {
+        if !focused || start.block != end.block {
             return None;
         }
-        let block = &self.document.blocks()[index];
-        tex::within(&block.text)
+        tex::within(&self.block().text)
             .map(|(range, _)| range)
             .find(|range| range.start <= start.at && end.at <= range.end)
     }
@@ -2096,8 +2592,8 @@ impl Editor {
         } else {
             language
         };
-        let source = self.document.blocks()[index].text.as_str().to_owned();
-        let id = self.document.blocks()[index].id;
+        let source = self.whole().blocks()[index].text.as_str().to_owned();
+        let id = self.whole().blocks()[index].id;
         div()
             .rounded_lg()
             .bg(theme::inset())
@@ -2130,7 +2626,7 @@ impl Editor {
                                         name => name.to_lowercase(),
                                     },
                             };
-                            editor.document.change_block(id, |block| {
+                            editor.outside().change_block(id, |block| {
                                 block.kind = BlockKind::Code { language };
                             });
                             editor.touched(cx);
@@ -2156,10 +2652,10 @@ impl Editor {
     }
 
     fn draw_equation(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let block = &self.document.blocks()[index];
+        let block = &self.whole().blocks()[index];
         let id = block.id;
         let source = block.text.as_str();
-        let selection = self.document.selection;
+        let selection = self.whole().selection;
         let covered = focused
             && self.cell.is_none()
             && (selection.start().block..=selection.end().block).contains(&index);
@@ -2190,7 +2686,7 @@ impl Editor {
                 Shown::Faulty(problem) => {
                     // Once is enough to say what to install, however many equations want it.
                     let said = problem.wants_install()
-                        && self.document.blocks()[..index].iter().any(|block| {
+                        && self.whole().blocks()[..index].iter().any(|block| {
                             block.kind == BlockKind::Equation
                                 && tex::problem(block.text.as_str(), true, cx).as_ref()
                                     == Some(&problem)
@@ -2239,9 +2735,8 @@ impl Editor {
         if !selection.is_caret() || self.popup.is_some() || self.link.is_some() {
             return None;
         }
-        let index = selection.head.block;
         let block = self.block();
-        let range = self.math_at_caret(index, focused)?;
+        let range = self.math_at_caret(focused)?;
         let look = self.look(block, cx);
         let tones = Tones {
             size: look.size,
@@ -2270,10 +2765,10 @@ impl Editor {
     }
 
     fn placeholder(&self, index: usize, focused: bool) -> SharedString {
-        let block = &self.document.blocks()[index];
-        let here = focused && self.document.selection.head.block == index;
+        let block = &self.whole().blocks()[index];
+        let here = focused && self.cell.is_none() && self.whole().selection.head.block == index;
         match &block.kind {
-            BlockKind::Paragraph if here || self.document.blocks().len() == 1 => {
+            BlockKind::Paragraph if here || self.whole().blocks().len() == 1 => {
                 "Write, or press / for blocks and @ to mention".into()
             }
             BlockKind::Paragraph => SharedString::default(),
@@ -2324,30 +2819,32 @@ impl Editor {
     }
 
     fn text(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let block = &self.document.blocks()[index];
-        let selection = self.document.selection;
-        let picked = self.document.picked().is_some();
+        let block = &self.whole().blocks()[index];
+        let selection = self.whole().selection;
+        let picked = self.whole().picked().is_some();
+        // While a cell is written in, nothing else is.
+        let focused = focused && self.cell.is_none();
         // All of a block is shown as such, not by its text.
-        let selected = self.selected_in(index).filter(|_| !picked);
+        let selected = self.selected_in(index).filter(|_| !picked && self.cell.is_none());
         let has_caret = focused
             && !picked
             && self.caret_on
             && selection.is_caret()
-            && selection.head.block == index
-            && self.cell.is_none();
+            && selection.head.block == index;
         let marked = self
             .marked
             .clone()
-            .filter(|_| selection.head.block == index);
+            .filter(|_| selection.head.block == index && self.cell.is_none());
         let laid = self.laid.clone();
         let id = block.id;
         let look = self.look(block, cx);
-        let math = self.math(&block.text, &look, self.math_at_caret(index, focused), cx);
+        let writing = self.math_at_caret(focused).filter(|_| selection.head.block == index);
+        let math = self.math(&block.text, &look, writing, cx);
         let badges = self.badges(&block.text, look.size, cx);
         let marks = self.marks.as_ref().filter(|(within, _)| *within == id);
         let marks = marks.map(|(_, marks)| marks.clone()).unwrap_or_default();
         let head = selection.head;
-        let passed = (selection.is_caret() && head.block == index)
+        let passed = (selection.is_caret() && head.block == index && self.cell.is_none())
             .then(|| (head.at, self.document.marks_passed()));
         let wrong = if is_prose(&block.kind) {
             let typed = self.typed.filter(|at| focused && *at == head && head.block == index);
@@ -2378,7 +2875,7 @@ impl Editor {
 
     /// What stands before a block's text, if anything.
     fn marker(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let block = &self.document.blocks()[index];
+        let block = &self.whole().blocks()[index];
         let id = block.id;
         let height = self.look(block, cx).line_height;
         let slot = || {
@@ -2392,7 +2889,7 @@ impl Editor {
                 .text_color(theme::label())
         };
         let depth = {
-            let blocks = self.document.blocks();
+            let blocks = self.whole().blocks();
             let mut depth = 0;
             let mut at = index;
             while let Some(up) = parent(blocks, at) {
@@ -2415,7 +2912,7 @@ impl Editor {
                 slot().pl(px(7.)).child(dot).into_any_element()
             }
             BlockKind::Numbered => {
-                let number = ordinal(self.document.blocks(), index);
+                let number = ordinal(self.whole().blocks(), index);
                 let text = match depth % 3 {
                     0 => number.to_string(),
                     1 => letters(number),
@@ -2431,7 +2928,7 @@ impl Editor {
                     .child(theme::tick(px(17.), checked))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |editor, _, _, cx| {
-                        editor.document.change_block(id, |block| {
+                        editor.outside().change_block(id, |block| {
                             block.kind = BlockKind::Todo { checked: !checked };
                         });
                         editor.touched(cx);
@@ -2453,8 +2950,8 @@ impl Editor {
                     ))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |editor, _, _, cx| {
-                        if let Some(index) = editor.document.index_of(id) {
-                            editor.document.set_open(index, !open);
+                        if let Some(index) = editor.outside().index_of(id) {
+                            editor.outside().set_open(index, !open);
                             editor.touched(cx);
                         }
                     }))
@@ -2464,9 +2961,9 @@ impl Editor {
     }
 
     fn body(&self, index: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let block = &self.document.blocks()[index];
+        let block = &self.whole().blocks()[index];
         let id = block.id;
-        let selection = self.document.selection;
+        let selection = self.whole().selection;
         let chosen = focused
             && (selection.start().block..=selection.end().block).contains(&index)
             && self.cell.is_none();
@@ -2517,7 +3014,7 @@ impl Editor {
                         .opens_on_click()
                         .on_select(cx.listener(move |editor, index: &usize, _, cx| {
                             let icon = CALLOUTS[*index].to_owned();
-                            editor.document.change_block(id, |block| {
+                            editor.outside().change_block(id, |block| {
                                 block.kind = BlockKind::Callout { icon };
                             });
                             editor.touched(cx);
@@ -2560,6 +3057,14 @@ impl Editor {
                             .overflow_hidden()
                             .border_2()
                             .border_color(ring(chosen))
+                            .cursor(CursorStyle::Arrow)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    editor.take(id, event.modifiers.shift, window, cx);
+                                }),
+                            )
                             // In one of its own, as its height goes by the width that is left.
                             .child(div().w_full().when_some(shape, |inner, shape| inner.aspect_ratio(shape)).child(
                                 picture
@@ -2683,9 +3188,9 @@ impl Editor {
                     None => line.into_any_element(),
                 }
             }
-            BlockKind::Table(table) => self.draw_table(id, table, chosen, cx),
+            BlockKind::Table(table) => self.draw_table(id, table, chosen, focused, cx),
             BlockKind::Contents => {
-                let headings = self.document.blocks().iter().filter_map(|block| {
+                let headings = self.whole().blocks().iter().filter_map(|block| {
                     let BlockKind::Heading { level, .. } = block.kind else {
                         return None;
                     };
@@ -2710,9 +3215,9 @@ impl Editor {
                             .child(text)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |editor, _, window, cx| {
-                                if let Some(index) = editor.document.index_of(heading) {
+                                if let Some(index) = editor.outside().index_of(heading) {
                                     window.focus(&editor.focus, cx);
-                                    editor.document.place(Pos::new(index, 0), false);
+                                    editor.outside().place(Pos::new(index, 0), false);
                                     editor.touched(cx);
                                 }
                             }))
@@ -2730,37 +3235,29 @@ impl Editor {
         id: BlockId,
         table: &Table,
         chosen: bool,
+        focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let entries = |row: usize, column: usize| {
-            [
-                MenuEntry::item("Insert Row Above").symbol("arrow.up.to.line"),
-                MenuEntry::item("Insert Row Below").symbol("arrow.down.to.line"),
-                MenuEntry::item("Insert Column Before").symbol("arrow.left.to.line"),
-                MenuEntry::item("Insert Column After").symbol("arrow.right.to.line"),
-                MenuEntry::separator(),
-                MenuEntry::item("Header Row").checked(table.header_row),
-                MenuEntry::item("Header Column").checked(table.header_column),
-                MenuEntry::separator(),
-                if table.rows.len() > 1 {
-                    MenuEntry::item(format!("Delete Row {}", row + 1))
-                } else {
-                    MenuEntry::item("Delete Row").disabled()
-                },
-                if table.columns() > 1 {
-                    MenuEntry::item(format!("Delete Column {}", column + 1))
-                } else {
-                    MenuEntry::item("Delete Column").disabled()
-                },
-            ]
+        // While a column is being resized, it is only drawn like that.
+        let table = match &self.resizing {
+            Some(resizing) if resizing.block == id => &resizing.now,
+            _ => table,
         };
         let line = theme::separator();
+        let frames = self.frames.clone();
+        let mut past = 0.;
+        let edges = (0..table.columns().saturating_sub(1)).map(|column| {
+            past += table.width(column) / 100.;
+            self.draw_edge(id, column, past, cx)
+        });
+        let edges: Vec<_> = edges.collect();
         let editor = cx.entity();
         div()
             .rounded_md()
             .border_1()
             .border_color(if chosen { theme::accent() } else { line })
             .overflow_hidden()
+            .relative()
             .children(table.rows.iter().enumerate().map(|(row, cells)| {
                 div()
                     .flex()
@@ -2776,7 +3273,17 @@ impl Editor {
                             cell.block == id && cell.row == row && cell.column == column
                         });
                         let content = match editing {
-                            Some(cell) => cell.field.clone().into_any_element(),
+                            Some(_) => {
+                                look.line_height = tex::line_height(&self.block().text, &look, cx);
+                                let place = (id, 1 + row * table.columns() + column);
+                                let (cells, laid, own) = (self.cells.clone(), self.laid.clone(), self.block().id);
+                                self.draw_cell(place, look, focused, cx)
+                                    .report(move |placed| {
+                                        cells.borrow_mut().insert((id, row, column), placed.clone());
+                                        laid.borrow_mut().insert(own, placed);
+                                    })
+                                    .into_any_element()
+                            }
                             None => {
                                 look.line_height = tex::line_height(text, &look, cx);
                                 let math = self.math(text, &look, None, cx);
@@ -2784,7 +3291,13 @@ impl Editor {
                                 let wrong = self.spelling.wrong(place, text, None, cx.entity_id(), cx);
                                 let badges = self.badges(text, look.size, cx);
                                 let cells = self.cells.clone();
+                                let found = self.finding.as_ref().and_then(|finding| finding.hits.get(finding.at));
+                                let found = found.filter(|found| {
+                                    found.cell == Some((row, column))
+                                        && self.whole().index_of(id) == Some(found.block)
+                                });
                                 text_line(text.clone(), look)
+                                    .selected(found.map(|found| found.range.clone()))
                                     .math(math)
                                     .badges(badges)
                                     .wrong(wrong)
@@ -2806,49 +3319,111 @@ impl Editor {
                             .child(content)
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |editor, _, window, cx| {
+                                cx.listener(move |editor, event, window, cx| {
                                     cx.stop_propagation();
-                                    editor.edit_cell(id, row, column, window, cx);
+                                    editor.press_cell((id, row, column), event, window, cx);
                                 }),
                             );
-                        let rows = entries(row, column);
+                        let shape = TableShape {
+                            rows: table.rows.len(),
+                            columns: table.columns(),
+                            header_row: table.header_row,
+                            header_column: table.header_column,
+                            sized: !table.widths.is_empty(),
+                        };
                         let editor = editor.clone();
-                        let menu = plain_menu_on(
+                        let menu = menu_on(
                             SharedString::from(format!("{key}-menu")),
                             cell,
                             move |cx| {
-                                let mut all = editor.read(cx).spelling_menu().entries;
-                                all.extend(rows.iter().cloned());
-                                all
+                                let editor = editor.read(cx);
+                                editor.words_menu().then(edit_menu()).then(cell_menu(shape, row, column))
                             },
-                        )
-                        .on_select(cx.listener(move |editor, picked: &usize, _, cx| {
-                            let words = editor.spelling_menu().picks;
-                            let Some(picked) = picked.checked_sub(words.len()) else {
-                                if let Some(Some(mend)) = words.get(*picked) {
-                                    editor.mend(mend, cx);
+                            cx.listener(move |editor, act: &BlockAct, window, cx| match act {
+                                BlockAct::Link(act) => editor.act_on_link(*act, window, cx),
+                                BlockAct::Table(act) => {
+                                    editor.leave_cell();
+                                    editor.change_table(id, |table| change_table(table, *act, row, column));
+                                    editor.touched(cx);
                                 }
-                                return;
-                            };
-                            editor.cell = None;
-                            editor.change_table(id, |table| {
-                                change_table(table, picked, row, column);
-                            });
-                            editor.touched(cx);
-                        }));
+                                act => editor.act(act.clone(), cx),
+                            }),
+                        );
                         div()
-                            .flex_1()
                             .min_w_0()
+                            .map(|cell| match table.widths.get(column) {
+                                Some(width) => cell.flex_none().w(relative(width / 100.)),
+                                None => cell.flex_1(),
+                            })
+                            // Before its menu asks what was clicked.
+                            .capture_any_mouse_down(cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                                if event.button == MouseButton::Right {
+                                    editor.point_at_cell((id, row, column), event.position, window, cx);
+                                }
+                            }))
                             .when(column > 0, |cell| cell.border_l_1().border_color(line))
                             .child(menu)
                     }))
             }))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        frames.borrow_mut().insert(id, bounds);
+                    },
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(edges)
             .into_any_element()
+    }
+
+    /// The edge between two columns, which can be dragged. A double click makes all as wide as another.
+    fn draw_edge(&self, id: BlockId, column: usize, past: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let held = self.resizing.as_ref().is_some_and(|resizing| (resizing.block, resizing.column) == (id, column));
+        let group = SharedString::from(format!("edge-{}-{column}", id.0));
+        let line = div().w(px(2.)).h_full();
+        div()
+            .id(group.clone())
+            .group(group.clone())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(relative(past))
+            .ml(px(-4.))
+            .w(px(8.))
+            .flex()
+            .justify_center()
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .child(match held {
+                true => line.bg(theme::accent()),
+                false => line.group_hover(group, |line| line.bg(theme::accent().opacity(0.6))),
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    editor.leave_cell();
+                    if event.click_count == 2 {
+                        editor.change_table(id, |table| table.widths.clear());
+                        return editor.touched(cx);
+                    }
+                    let width = editor.frames.borrow().get(&id).map(|frame| frame.size.width);
+                    if let (Some(width), Some(table)) = (width, editor.table(id).cloned()) {
+                        let from = event.position.x;
+                        let (before, now) = (table.clone(), table);
+                        editor.resizing = Some(Resizing { block: id, column, from, width, before, now });
+                    }
+                    cx.notify();
+                }),
+            )
     }
 
     /// A block with its marker, its handle, and the line that shows where a drop would go.
     fn row(&self, index: usize, indent: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let block = &self.document.blocks()[index];
+        let block = &self.whole().blocks()[index];
         let id = block.id;
         let above = match &block.kind {
             _ if index == 0 => 0.,
@@ -2876,7 +3451,7 @@ impl Editor {
             None => None,
         };
         let beside = self.first_line(index, focused, cx);
-        let picked = self.document.picked().filter(|picked| picked.contains(&index)).map(|picked| {
+        let picked = self.whole().picked().filter(|picked| picked.contains(&index)).map(|picked| {
             // One goes on where the other ends.
             let goes_on = |other: Option<usize>| other.is_some_and(|other| picked.contains(&other));
             let (over, under) = (goes_on(index.checked_sub(1)), goes_on(self.next_shown(index)));
@@ -2940,7 +3515,7 @@ impl Editor {
     }
 
     fn next_shown(&self, index: usize) -> Option<usize> {
-        let blocks = self.document.blocks();
+        let blocks = self.whole().blocks();
         let shut = blocks[index].kind.fold() == Some(false);
         let next = if shut { subtree(blocks, index).end } else { index + 1 };
         (next < blocks.len()).then_some(next)
@@ -2949,7 +3524,7 @@ impl Editor {
     /// Where the first line of a block is, for the handle to be beside it: how far down it starts, and
     /// how high it is. Without one, the handle belongs in the middle of the block.
     fn first_line(&self, index: usize, focused: bool, cx: &App) -> Option<(f32, Pixels)> {
-        let block = &self.document.blocks()[index];
+        let block = &self.whole().blocks()[index];
         let height = self.look(block, cx).line_height;
         Some(match &block.kind {
             BlockKind::Divider | BlockKind::File { .. } | BlockKind::Page { .. } => return None,
@@ -2962,7 +3537,7 @@ impl Editor {
             }
             BlockKind::Database { .. } => return None,
             BlockKind::Equation => {
-                let selection = self.document.selection;
+                let selection = self.whole().selection;
                 let (start, end) = (selection.start().block, selection.end().block);
                 if !focused || self.cell.is_some() || start != index || end != index {
                     return None;
@@ -2986,9 +3561,9 @@ impl Editor {
         beside: Option<(f32, Pixels)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let blocks = self.document.blocks();
-        let index = self.document.index_of(id).unwrap_or_default();
-        let moved = self.document.moved_with(index);
+        let blocks = self.whole().blocks();
+        let index = self.whole().index_of(id).unwrap_or_default();
+        let moved = self.whole().moved_with(index);
         let several = moved.len() > subtree(blocks, moved.start).len();
         let text = match blocks[index].text.as_str() {
             _ if several => format!("{} Blocks", moved.len()),
@@ -3028,16 +3603,16 @@ impl Editor {
                     .id(("add", id.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |editor, _, window, cx| {
-                        let Some(index) = editor.document.index_of(id) else {
+                        let Some(index) = editor.outside().index_of(id) else {
                             return;
                         };
                         window.focus(&editor.focus, cx);
-                        editor.document.place(Pos::new(index, usize::MAX), false);
-                        let block = &editor.document.blocks()[index];
+                        editor.outside().place(Pos::new(index, usize::MAX), false);
+                        let block = &editor.outside().blocks()[index];
                         if !(block.kind == BlockKind::Paragraph && block.text.is_empty()) {
-                            editor.document.insert_blocks(vec![Block::default()]);
+                            editor.outside().insert_blocks(vec![Block::default()]);
                         }
-                        editor.document.insert_plain("/");
+                        editor.outside().insert_plain("/");
                         editor.open_popup("/");
                         editor.touched(cx);
                     })),
@@ -3049,12 +3624,12 @@ impl Editor {
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |editor, event: &gpui::ClickEvent, window, cx| {
-                        if let Some(index) = editor.document.index_of(id) {
+                        if let Some(index) = editor.outside().index_of(id) {
                             window.focus(&editor.focus, cx);
                             // With Shift, all from where the selection started.
                             let extend = event.modifiers().shift;
-                            let from = if extend { editor.document.pick_start() } else { index };
-                            editor.document.pick(from, index);
+                            let from = if extend { editor.outside().pick_start() } else { index };
+                            editor.outside().pick(from, index);
                             editor.wake(cx);
                         }
                     })),
@@ -3102,7 +3677,7 @@ impl Editor {
                     }
                 });
             }
-            BlockAct::SavePicture | BlockAct::Mend(_) => {}
+            BlockAct::SavePicture | BlockAct::Mend(_) | BlockAct::Link(_) | BlockAct::Table(_) => {}
             BlockAct::Up => self.document.move_blocks(false),
             BlockAct::Down => self.document.move_blocks(true),
         }
@@ -3153,7 +3728,7 @@ impl Editor {
         let mut out = Vec::new();
         let mut index = range.start;
         while index < range.end {
-            let block = &self.document.blocks()[index];
+            let block = &self.whole().blocks()[index];
             if !shown[index] {
                 index += 1;
                 continue;
@@ -3163,16 +3738,16 @@ impl Editor {
                 index += 1;
                 continue;
             }
-            let own = subtree(self.document.blocks(), index);
+            let own = subtree(self.whole().blocks(), index);
             let mut columns = Vec::new();
             let mut at = index + 1;
             while at < own.end {
-                let column = subtree(self.document.blocks(), at);
-                let share = match self.document.blocks()[at].kind {
+                let column = subtree(self.whole().blocks(), at);
+                let share = match self.whole().blocks()[at].kind {
                     BlockKind::Column { share } => share.max(0.1),
                     _ => 1.,
                 };
-                let inner = self.document.blocks()[at].indent + 1;
+                let inner = self.whole().blocks()[at].indent + 1;
                 let content = self.draw(at + 1..column.end, inner, shown, focused, cx);
                 let mut cell = div().min_w_0().flex_1().children(content);
                 cell.style().flex_grow = Some(share);
@@ -3255,12 +3830,21 @@ impl Editor {
         if !focused || selection.is_caret() || self.selecting || block.kind.is_verbatim() {
             return None;
         }
-        // What was found is selected only to be seen.
+        // A picture is mostly selected to be moved or taken away, and should be seen until then.
+        let is_picture =
+            |index: usize| matches!(self.document.blocks()[index].kind, BlockKind::Image { .. });
+        if self.document.picked().is_some_and(|mut picked| picked.all(is_picture)) {
+            return None;
+        }
+        // What was found is selected only to be seen, and so is what was selected before.
         let is_hit = |finding: &Finding| {
+            if finding.over == selection {
+                return true;
+            }
             let hit = finding.hits.get(finding.at);
             let (start, end) = (selection.start(), selection.end());
-            hit.is_some_and(|(at, range)| {
-                start == Pos::new(*at, range.start) && end == Pos::new(*at, range.end)
+            hit.is_some_and(|Found { block, range, .. }| {
+                start == Pos::new(*block, range.start) && end == Pos::new(*block, range.end)
             })
         };
         if self.finding.as_ref().is_some_and(is_hit) {
@@ -3450,10 +4034,15 @@ impl Editor {
         let id = self.document.blocks()[head.block].id;
         let caret = match laid.get(&id) {
             Some(laid) => Bounds::new(laid.point_of(head.at), size(px(1.), laid.line_height)),
-            None => match rows.get(&id) {
-                Some(row) => *row,
-                None => return,
-            },
+            None => {
+                // A cell that has only just been gone to is where it was drawn before.
+                let cells = self.cells.borrow();
+                let cell = self.cell.as_ref().and_then(|cell| cells.get(&(cell.block, cell.row, cell.column)));
+                match rows.get(&id).copied().or(cell.map(|cell| cell.bounds)) {
+                    Some(row) => row,
+                    None => return,
+                }
+            }
         };
         let view = self.scroll.bounds();
         // Clear of the toolbar, which the page scrolls under.
@@ -3568,27 +4157,79 @@ fn is_query(language: &str) -> bool {
     Dialect::of(language).is_some()
 }
 
-fn change_table(table: &mut Table, picked: usize, row: usize, column: usize) {
-    let columns = table.columns();
-    let mut add_column = |at: usize| {
-        for cells in &mut table.rows {
-            cells.insert(at.min(cells.len()), RichText::new());
-        }
+/// What a menu has to know of a table.
+#[derive(Clone, Copy)]
+struct TableShape {
+    rows: usize,
+    columns: usize,
+    header_row: bool,
+    header_column: bool,
+    /// Whether any column was made wider or narrower.
+    sized: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TableAct {
+    RowAbove,
+    RowBelow,
+    ColumnBefore,
+    ColumnAfter,
+    HeaderRow,
+    HeaderColumn,
+    EvenColumns,
+    DeleteRow,
+    DeleteColumn,
+}
+
+fn cell_menu(table: TableShape, row: usize, column: usize) -> Menu<BlockAct> {
+    use TableAct::*;
+    let act = BlockAct::Table;
+    let tint = |(color, background)| BlockAct::Color(color, background);
+    let tints = color_menu();
+    let tints = Menu { entries: tints.entries, picks: tints.picks.into_iter().map(|pick| pick.map(tint)).collect() };
+    let (one_row, one_column) = (table.rows < 2, table.columns < 2);
+    let delete = |title: String, only: bool| {
+        let entry = MenuEntry::item(title).symbol("trash");
+        if only { entry.disabled() } else { entry }
     };
-    match picked {
-        0 => table.rows.insert(row, vec![RichText::new(); columns]),
-        1 => table.rows.insert(row + 1, vec![RichText::new(); columns]),
-        2 => add_column(column),
-        3 => add_column(column + 1),
-        5 => table.header_row = !table.header_row,
-        6 => table.header_column = !table.header_column,
-        8 if table.rows.len() > 1 => drop(table.rows.remove(row)),
-        9 if columns > 1 => {
-            for cells in &mut table.rows {
-                cells.remove(column);
-            }
-        }
-        _ => {}
+    Menu::new()
+        .then(tints)
+        .separator()
+        .item("Insert Row Above", "arrow.up.to.line", act(RowAbove))
+        .item("Insert Row Below", "arrow.down.to.line", act(RowBelow))
+        .item("Insert Column Before", "arrow.left.to.line", act(ColumnBefore))
+        .item("Insert Column After", "arrow.right.to.line", act(ColumnAfter))
+        .separator()
+        .entry(MenuEntry::item("Header Row").checked(table.header_row), act(HeaderRow))
+        .entry(MenuEntry::item("Header Column").checked(table.header_column), act(HeaderColumn))
+        .when(table.sized, |menu| menu.item("Even Column Widths", "", act(EvenColumns)))
+        .separator()
+        .entry(delete(format!("Delete Row {}", row + 1), one_row), act(DeleteRow))
+        .entry(delete(format!("Delete Column {}", column + 1), one_column), act(DeleteColumn))
+}
+
+fn change_table(table: &mut Table, act: TableAct, row: usize, column: usize) {
+    let empty = vec![RichText::new(); table.columns()];
+    match act {
+        TableAct::RowAbove => table.rows.insert(row, empty),
+        TableAct::RowBelow => table.rows.insert(row + 1, empty),
+        TableAct::ColumnBefore => table.insert_column(column),
+        TableAct::ColumnAfter => table.insert_column(column + 1),
+        TableAct::HeaderRow => table.header_row = !table.header_row,
+        TableAct::HeaderColumn => table.header_column = !table.header_column,
+        TableAct::EvenColumns => table.widths.clear(),
+        TableAct::DeleteRow if table.rows.len() > 1 => drop(table.rows.remove(row)),
+        TableAct::DeleteColumn => table.remove_column(column),
+        TableAct::DeleteRow => {}
+    }
+}
+
+/// Whether something of the `/` menu can be in a cell, which has only text.
+fn fits_in_cell(pick: &Pick) -> bool {
+    match pick {
+        Pick::Kind(BlockKind::Code { .. } | BlockKind::Equation) | Pick::Link | Pick::Color(..) => true,
+        Pick::Kind(kind) => Document::fits_in_cell(kind),
+        _ => false,
     }
 }
 
@@ -3673,10 +4314,46 @@ enum BlockAct {
     SavePicture,
     /// About the word that was clicked.
     Mend(Mend),
+    /// About the link that was clicked.
+    Link(LinkAct),
+    /// About the table that a cell is of.
+    Table(TableAct),
     /// How wide a picture is, as a share of the page, or as wide as it is by itself.
     Width(Option<f32>),
     Turn(BlockKind),
     Color(Option<Color>, bool),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LinkAct {
+    Open,
+    Change,
+    Copy,
+    Remove,
+}
+
+/// Whether a link leads to a page, be it one that is yet to be made.
+fn is_mention(link: &str) -> bool {
+    ["page:", "wiki:"].iter().any(|kind| link.starts_with(kind))
+}
+
+/// What there is to do about a link.
+fn link_menu(link: &str) -> Menu<BlockAct> {
+    let act = BlockAct::Link;
+    let mention = is_mention(link);
+    let dated = link.starts_with("date:");
+    Menu::new()
+        .when(!dated, |menu| {
+            let open = if mention { "Open Page" } else { "Open Link" };
+            menu.item(open, "arrow.up.right", act(LinkAct::Open)).item(
+                "Change Link…",
+                "pencil",
+                act(LinkAct::Change),
+            )
+        })
+        .when(!dated && !mention, |menu| menu.item("Copy Link", "link", act(LinkAct::Copy)))
+        .item("Remove Link", "xmark", act(LinkAct::Remove))
+        .separator()
 }
 
 /// A letter, or one on a patch of colour, as the bar over a selection has them.
@@ -3689,6 +4366,14 @@ fn color_menu() -> Menu<(Option<Color>, bool)> {
     Menu::new()
         .submenu("Text Colour", color_symbol(false), colors(None, |color| (color, false)))
         .submenu("Background", color_symbol(true), colors(None, |color| (color, true)))
+}
+
+fn edit_menu() -> Menu<BlockAct> {
+    Menu::new()
+        .item("Cut", "scissors", BlockAct::Cut)
+        .item("Copy", "doc.on.doc", BlockAct::Copy)
+        .item("Paste", "doc.on.clipboard", BlockAct::Paste)
+        .separator()
 }
 
 fn block_menu(block: Option<&Block>) -> Menu<BlockAct> {
@@ -3758,40 +4443,6 @@ fn web_link(block: &Block) -> Option<String> {
         .iter()
         .find_map(|run| run.style.link.clone().filter(|link| is_web(link)));
     linked.or_else(|| (is_web(own) && !own.contains(char::is_whitespace)).then(|| own.to_owned()))
-}
-
-/// Where `query` is in `text`, whatever the case of either.
-fn find_in(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    let mut found = Vec::new();
-    let mut from = 0;
-    for (start, _) in text.char_indices() {
-        if start < from || query.is_empty() {
-            continue;
-        }
-        let mut wanted = query.iter();
-        let mut end = start;
-        let mut next = wanted.next();
-        for c in text[start..].chars() {
-            if next.is_none() {
-                break;
-            }
-            if !c.to_lowercase().all(|lower| {
-                let same = next == Some(&lower);
-                next = wanted.next();
-                same
-            }) {
-                end = start;
-                break;
-            }
-            end += c.len_utf8();
-        }
-        if next.is_none() && end > start {
-            found.push(start..end);
-            from = end;
-        }
-    }
-    found
 }
 
 /// The look shared by everything that floats over a page.
@@ -3980,8 +4631,8 @@ impl Render for Editor {
         }
         let focused = self.focus.is_focused(window);
         self.show_marks(focused, window, cx);
-        let shown = visible(self.document.blocks());
-        let count = self.document.blocks().len();
+        let shown = visible(self.whole().blocks());
+        let count = self.whole().blocks().len();
         // Blocks that are gone must not catch clicks where they used to be.
         let live: std::collections::HashSet<BlockId> = self
             .document
@@ -3989,6 +4640,7 @@ impl Render for Editor {
             .iter()
             .zip(&shown)
             .filter_map(|(block, shown)| shown.then_some(block.id))
+            .chain(self.cell.is_some().then(|| self.block().id))
             .collect();
         self.laid.borrow_mut().retain(|id, _| live.contains(id));
         self.rows.borrow_mut().retain(|id, _| live.contains(id));
@@ -4025,15 +4677,20 @@ impl Render for Editor {
                 }
             }))
             // Before a table hears of it, whose menu asks for this.
-            .capture_any_mouse_down(cx.listener(|editor, event: &MouseDownEvent, _, cx| {
+            .capture_any_mouse_down(cx.listener(|editor, event: &MouseDownEvent, _, _| {
                 if event.button == MouseButton::Right {
-                    editor.misspelt = editor.misspelt_under(event.position, cx);
+                    editor.misspelt = editor.misspelt_under(event.position);
+                    editor.in_cell = false;
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|editor, event: &MouseDownEvent, window, cx| {
+                    if editor.in_cell {
+                        return;
+                    }
                     window.focus(&editor.focus, cx);
+                    editor.leave_cell();
                     let pos = editor.pos_at(event.position);
                     let selection = editor.document.selection;
                     let within = match editor.document.picked() {
@@ -4041,9 +4698,20 @@ impl Render for Editor {
                         None => !selection.is_caret() && selection.start() <= pos && pos <= selection.end(),
                     };
                     if !within {
-                        editor.document.place(pos, false);
+                        let block = &editor.document.blocks()[pos.block];
+                        let in_text = editor
+                            .laid
+                            .borrow()
+                            .get(&block.id)
+                            .is_some_and(|laid| laid.bounds.contains(&event.position));
+                        if matches!(block.kind, BlockKind::Image { .. }) && !in_text {
+                            editor.document.pick(pos.block, pos.block);
+                        } else {
+                            editor.document.place(pos, false);
+                        }
                     }
-                    editor.popup = None;
+                    editor.leave_popup();
+                    editor.linked = editor.link_under(event.position);
                     let word = editor.misspelt.as_ref().filter(|found| found.cell.is_none());
                     // It shows what the corrections are for, as elsewhere on the Mac.
                     if let Some(word) = word.map(|found| found.word.clone()) {
@@ -4104,7 +4772,13 @@ impl Render for Editor {
             Cut => |e, cx| e.cut(cx),
             Paste => |e, cx| e.paste(false, cx),
             PastePlain => |e, cx| e.paste(true, cx),
-            Undo => |e, cx| { e.document.undo(); e.touched(cx) },
+            Undo => |e, cx| {
+                // With nothing more to undo in a cell, it goes on with the page.
+                if !e.document.undo() && e.leave_cell() {
+                    e.document.undo();
+                }
+                e.touched(cx)
+            },
             Redo => |e, cx| { e.document.redo(); e.touched(cx) },
             ToggleDone => |e, cx| e.toggle_done(cx),
             Bold => |e, cx| e.style(|s| &mut s.bold, cx),
@@ -4135,6 +4809,9 @@ impl Render for Editor {
             .children(find)
             .children(self.draw_band())
             .when(self.selecting, |page| page.child(follow(cx, Self::mouse_move, Self::released)))
+            .when(self.resizing.is_some(), |page| {
+                page.child(follow(cx, Self::resize_moved, Self::resize_done))
+            })
             .child(
                 canvas(
                     |_, _, _| (),
@@ -4151,19 +4828,12 @@ impl Render for Editor {
             page,
             move |cx| {
                 let editor = menus.read(cx);
-                let menu = Menu::new()
-                    .item("Cut", "scissors", BlockAct::Cut)
-                    .item("Copy", "doc.on.doc", BlockAct::Copy)
-                    .item("Paste", "doc.on.clipboard", BlockAct::Paste)
-                    .separator();
-                let words = editor.spelling_menu();
-                let words = Menu {
-                    entries: words.entries,
-                    picks: words.picks.into_iter().map(|pick| pick.map(BlockAct::Mend)).collect(),
-                };
-                words.then(menu).then(block_menu(Some(editor.block())))
+                editor.words_menu().then(edit_menu()).then(block_menu(Some(editor.block())))
             },
-            cx.listener(|editor, act: &BlockAct, _, cx| editor.act(act.clone(), cx)),
+            cx.listener(|editor, act: &BlockAct, window, cx| match act {
+                BlockAct::Link(act) => editor.act_on_link(*act, window, cx),
+                act => editor.act(act.clone(), cx),
+            }),
         )
     }
 }
@@ -4203,14 +4873,6 @@ mod tests {
         assert!(matches!(picked("Duplicate"), BlockAct::Duplicate));
         assert!(matches!(picked("Move Up"), BlockAct::Up));
         assert!(matches!(picked("Delete"), BlockAct::Delete));
-    }
-
-    #[test]
-    fn finding_minds_neither_case_nor_accents_width() {
-        assert_eq!(find_in("Écrire, écrire", "éCR"), [0..4, 9..13]);
-        assert_eq!(find_in("aaaa", "aa"), [0..2, 2..4]);
-        assert!(find_in("abc", "").is_empty());
-        assert!(find_in("ab", "abc").is_empty());
     }
 
     #[test]

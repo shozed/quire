@@ -21,7 +21,7 @@ use objc2_foundation::NSSize;
 use quire_core::Color;
 use quire_core::icon::Symbol;
 
-use crate::prefs;
+use crate::prefs::{self, Fill};
 
 pub const BODY: Pixels = px(15.);
 
@@ -68,6 +68,15 @@ pub fn hover() -> Hsla {
 /// Behind code, callouts and other blocks set apart from the text.
 pub fn inset() -> Hsla {
     label().opacity(0.05)
+}
+
+/// Behind code within a line, if there is to be anything.
+pub fn code_fill() -> Option<Hsla> {
+    match prefs::get().code_fill {
+        Fill::Usual => Some(inset()),
+        Fill::Nothing => None,
+        Fill::Of(color) => Some(wash(color)),
+    }
 }
 
 /// What went wrong, is late, or is today. It stays red, whatever people have for red.

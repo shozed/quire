@@ -5,7 +5,7 @@ use std::fs;
 use std::ops::Range;
 
 use crate::block::{Block, BlockKind, Table, subtree};
-use crate::database::{Database, Library, Property, PropertyKind, Row, Value, value_of};
+use crate::database::{Database, Library, Property, PropertyKind, Row, Value, file_parts, value_of};
 use crate::date::{DateRange, Stamp};
 use crate::query::Dialect;
 use crate::store::{Here, Node, Workspace};
@@ -92,7 +92,7 @@ pub fn plain_value(workspace: &Workspace, property: &Property, value: &Value) ->
             titles.collect::<Vec<_>>().join(", ")
         }
         (Value::Files(files), _) => {
-            let names = files.iter().map(|file| file.rsplit('/').next().unwrap_or(file));
+            let names = files.iter().map(|file| file_parts(file).1);
             names.collect::<Vec<_>>().join(", ")
         }
         (Value::Choices(names), _) => names.join(", "),
@@ -202,8 +202,11 @@ impl Writer<'_> {
         writeln!(self.out, "<{tag}>{inner}</{tag}>").ok();
     }
 
-    fn table(&mut self, head: Option<Vec<String>>, rows: Vec<Vec<String>>, side: bool) {
+    fn table(&mut self, head: Option<Vec<String>>, rows: Vec<Vec<String>>, side: bool, widths: &[f32]) {
         self.out.push_str("<table>\n");
+        for width in widths {
+            writeln!(self.out, "<col style=\"width: {width}%\">").ok();
+        }
         if let Some(head) = head {
             self.out.push_str("<tr>");
             for cell in head {
@@ -231,7 +234,7 @@ impl Writer<'_> {
             .iter()
             .map(|row| row.iter().map(|cell| inline(cell, self.equations)).collect());
         let head = if table.header_row { rows.next() } else { None };
-        self.table(head, rows.collect(), table.header_column);
+        self.table(head, rows.collect(), table.header_column, &table.widths);
     }
 
     fn database(&mut self, id: &str, view: Option<&str>) {
@@ -255,7 +258,7 @@ impl Writer<'_> {
             });
             cells.collect()
         });
-        self.table(Some(head.collect()), rows.collect(), false);
+        self.table(Some(head.collect()), rows.collect(), false, &[]);
     }
 
     fn picture(&mut self, source: &str, width: Option<f32>) {

@@ -89,7 +89,7 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
     } else if any!(
         ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
         NewSubpage, RevealInFinder, ExportMarkdown, ExportHtml, ExportPdf,
-        ToggleTemplate, FindInPage
+        ToggleTemplate, FindInPage, ReplaceInPage
     ) {
         here.page
     } else {
@@ -155,6 +155,7 @@ pub fn install() {
                 .edits_text(TextCommand::SelectAll),
             Command::separator(),
             Command::new("Find…", FindInPage).key("cmd-f"),
+            Command::new("Find and Replace…", ReplaceInPage).key("alt-cmd-f"),
             Command::new("Find Next", FindNext).key("cmd-g"),
             Command::new("Find Previous", FindPrevious).key("cmd-shift-g"),
             Command::separator(),

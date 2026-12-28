@@ -82,7 +82,7 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
     } else if any!(
         ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
         NewSubpage, RevealInExplorer, ExportMarkdown, ExportHtml, ExportPdf,
-        ToggleTemplate, FindInPage
+        ToggleTemplate, FindInPage, ReplaceInPage
     ) {
         here.page
     } else {
@@ -173,6 +173,7 @@ pub fn bar(here: &Here) -> MenuBar {
         to.row("Select All", SelectAll, "Ctrl+A"),
         line(),
         to.row("Find…", FindInPage, "Ctrl+F"),
+        to.row("Replace…", ReplaceInPage, "Ctrl+H"),
         to.row("Find Next", FindNext, "F3"),
         to.row("Find Previous", FindPrevious, "Shift+F3"),
         line(),

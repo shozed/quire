@@ -14,7 +14,8 @@ powershell -ExecutionPolicy Bypass -File scripts\bundle.ps1 -Install   # and ins
 powershell -ExecutionPolicy Bypass -File scripts\bundle.ps1 -For x64   # makes dist\Quire-x64\quire.exe
 ```
 
-`-Install` puts it into `%LOCALAPPDATA%\Programs\Quire`, with a shortcut in the Start menu.
+`-Install` puts it into `%LOCALAPPDATA%\Programs\Quire`, with a shortcut in the Start menu. The installer of a
+release uses the same folder.
 
 `-For x64` or `-For arm64` builds for PCs of that kind on either kind. That needs its target once, by
 `rustup target add x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`, and the C++ build tools for it.
@@ -28,7 +29,7 @@ Build Tools with “Desktop development with C++” and a Windows SDK.
 
 ```sh
 brew install container      # on a Mac; Podman and Docker do as well
-scripts/bundle.sh           # makes both programs, or one with --x64 or --arm64
+scripts/bundle.sh           # makes both programs and the installer, or one program with --x64 or --arm64
 ```
 
 They come out in the same places in `dist`. This is done in a container, with
@@ -36,6 +37,11 @@ They come out in the same places in `dist`. This is done in a container, with
 image `quire-build-windows`, and what was compiled is in the volume of that name; `container volume delete
 quire-build-windows` gives the room back. The tests only run on Windows, and so does Quire, so try what comes
 out there before it is released.
+
+`dist/quire-windows-setup.exe` is the installer, for both kinds of processor. It needs no administrator, adds Quire to
+the Start menu and to Settings > Apps, and leaves pages and settings alone when it removes Quire. Updates go on as
+without it. [NSIS](https://nsis.sourceforge.io) makes it from `packaging/setup`. It is not signed for Windows, so
+SmartScreen warns of it the first time, as it does of the programs.
 
 `packaging/shaders` has the shaders of GPUI, as Microsoft's compiler for them only runs on Windows. When a new
 GPUI has other ones, `scripts/bundle.sh` stops and says so. Then run
@@ -54,7 +60,7 @@ All systems are released at once by [`../../scripts/release.sh`](../../README.md
    They make `dist/quire-windows-arm64.exe` and `dist/quire-windows-x64.exe`.
 3. On the Mac that has the key of the updates in its Keychain, run
    `scripts/release.sh dist/quire-windows-arm64.exe dist/quire-windows-x64.exe "- What is new, in Markdown"`.
-   The text can be left out.
+   The text can be left out. Add `dist/quire-windows-setup.exe` before it if there is one.
 
 The script signs both and pushes them to GitHub, where a workflow makes the release, or adds the files to the
 one that this version has already, as for the Mac. How the key is set up is said in the README of the Mac version.
@@ -72,11 +78,31 @@ You choose the folder on first launch, and can change it with File > Choose Fold
 | `Page/` | What is inside that page |
 | `Name.base` | A database: its properties and views |
 | `Name/*.md` | The rows of that database, each a page |
-| `Attachments/` | Pictures and files |
+| `Attachments/` | Pictures and files, called by when they were added and the id of the page: `2026-12-28-140533_<id>.png` |
 | `.quire/` | The order of pages, favourites and the colours of their buttons, which pages are templates, and the bin |
 
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
+
+## Tables
+
+The cells of a table take the same formatting as other text, and `/` has what else fits there: lists, boxes to
+tick, links and equations. Tab goes to the next cell, Enter to the one below, and Shift+Enter breaks a line within
+one. Drag the line between two columns to share the room, and double-click it to have all as wide again. Rows and
+columns are added, moved and removed in the menu of a right click. Pictures, headings and databases do not go
+into a cell, as Markdown has no place for them there.
+
+## Finding text
+
+Ctrl+F finds text on the page, and Ctrl+H also replaces it, one by one or all at once.
+
+## Databases
+
+Click the name of a column to change the name, its icon and what else there is to it. To pick several entries,
+drag a frame over them from beside their names, in any view, or click them with Shift or Ctrl held. A right click then
+is for all of them, and Backspace moves them to the bin.
+
+`/view` in a page shows a view of a database that there is already. Changes there are made in the database itself.
 
 ## Equations
 
@@ -107,6 +133,12 @@ today, that of the tasks how many are left, and that of a database how many rows
 Settings can leave the numbers out. Right-click one to give it another colour.
 
 Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
+
+## Colours
+
+Settings has the colours of text and tags, and the text and background of inline code. It also imports the
+colours of themes for the terminal [kitty](https://github.com/dexpota/kitty-themes), as `.conf` files: those of a dark
+one are used while Quire is dark, and those of a light one while it is light. Reset takes them out again.
 
 ## Templates
 

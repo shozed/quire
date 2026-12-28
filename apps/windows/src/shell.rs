@@ -2171,6 +2171,11 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &FindInPage, window, cx| {
                 shell.find(None, window, cx);
             }))
+            .on_action(cx.listener(|shell, _: &ReplaceInPage, window, cx| {
+                if let Some(page) = shell.active() {
+                    page.update(cx, |page, cx| page.replace(window, cx));
+                }
+            }))
             .on_action(cx.listener(|shell, _: &FindNext, window, cx| {
                 shell.find(Some(true), window, cx);
             }))

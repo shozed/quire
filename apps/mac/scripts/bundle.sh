@@ -18,6 +18,10 @@ done
 cargo build ${args[@]+"${args[@]}"}
 
 app=dist/Quire.app
+# With a certificate, macOS knows each new Quire for the one that it has given access to the calendars and to
+# folders. Without one it asks again after every update. scripts/release.sh --certificate makes it.
+sign=$(security find-identity -p codesigning | awk '/"Quire Signing"/ { print $2; exit }')
+sign=${sign:--}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # Until 27.1 versions were like 2027.1.22, and Sparkle never goes back to a lower one. So it goes by a number that
 # nobody else sees, which is 2700.1.0 for 27.1.
@@ -43,9 +47,9 @@ if [ -f ../../scripts/update-key.pub ]; then
   done
   # From the inside out, as the signature of a bundle covers those within it.
   for part in Autoupdate Updater.app; do
-    codesign --force --sign - "$framework/Versions/B/$part"
+    codesign --force --sign "$sign" "$framework/Versions/B/$part"
   done
-  codesign --force --sign - "$framework"
+  codesign --force --sign "$sign" "$framework"
   updates="<key>SUPublicEDKey</key><string>$(cat ../../scripts/update-key.pub)</string>
 	<key>SUFeedURL</key><string>https://raw.githubusercontent.com/shozed/quire/updates/appcast.xml</string>
 	<key>SUEnableAutomaticChecks</key><true/>
@@ -89,8 +93,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$app"
-echo "built $app"
+codesign --force --sign "$sign" "$app"
+if [ "$sign" = - ]; then echo "built $app, without a certificate"; else echo "built $app"; fi
 
 [ "$install" ] || exit 0
 killall Quire 2>/dev/null || true

@@ -72,6 +72,7 @@ impl Library {
         act: impl FnOnce(&mut Workspace) -> io::Result<T>,
     ) -> Option<T> {
         self.workspace.new_icon.clone_from(&prefs::get().icon);
+        self.workspace.new_row_icon.clone_from(&prefs::get().row_icon);
         let done = act(&mut self.workspace);
         self.calendars_soon(cx);
         self.reminders_soon(cx);

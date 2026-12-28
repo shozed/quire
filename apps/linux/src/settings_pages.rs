@@ -76,9 +76,10 @@ const fn setting(page: Page, title: &'static str, words: &'static str) -> Settin
 }
 
 /// Those of a page are in the order of its rows, which is how the row is known that was looked for.
-const SETTINGS: [Setting; 23] = [
+const SETTINGS: [Setting; 27] = [
     setting(Page::General, "Theme", "appearance look light dark mode system"),
     setting(Page::General, "Icon of New Pages", "emoji symbol default"),
+    setting(Page::General, "Icon of New Database Entries", "emoji symbol default rows pages"),
     setting(Page::General, "Check Spelling", "spellcheck writing typing errors mistakes misspelled dictionary"),
     setting(Page::General, "Check for Updates", "new release upgrade latest"),
     setting(Page::General, "Check Automatically", "updates upgrade"),
@@ -96,7 +97,10 @@ const SETTINGS: [Setting; 23] = [
         "colors backgrounds icons reset light dark mode grey gray brown orange yellow green blue purple pink red",
     ),
     setting(Page::Colors, "Inline Code", "color text red"),
+    setting(Page::Colors, "Inline Code Background", "color fill none"),
+    setting(Page::Colors, "Kitty Themes", "color scheme import terminal conf"),
     setting(Page::Permissions, "Notifications", "reminders alerts remind"),
+    setting(Page::About, "ben", "made by maker author developer credits website shoze"),
     setting(Page::About, "GPUI", "made with github zed open source"),
     setting(Page::About, "gpui-component", "made with github open source controls widgets"),
     setting(Page::About, "native-theme", "made with github open source look desktop"),
@@ -210,7 +214,9 @@ mod tests {
     fn other_words_and_american_spelling_find_it_too() {
         assert_eq!(titles("dark"), ["Theme · General", "Text and Tag Colours · Colours"]);
         assert_eq!(titles("favorites"), ["Favourites · Sidebar"]);
-        assert_eq!(titles("color"), ["Colours", "Text and Tag Colours · Colours", "Inline Code · Colours"]);
+        let colors = ["Colours", "Text and Tag Colours · Colours", "Inline Code · Colours"];
+        let others = ["Inline Code Background · Colours", "Kitty Themes · Colours"];
+        assert_eq!(titles("color"), [&colors[..], &others[..]].concat());
         assert_eq!(titles("big num"), ["Numbers on Buttons · Sidebar"]);
         assert_eq!(titles("version"), ["About"]);
         assert_eq!(titles("xyz"), ["No results"]);
@@ -221,8 +227,8 @@ mod tests {
     fn a_setting_leads_to_its_row() {
         assert_eq!(find("numbers", true)[0].goal(), Some((Page::Sidebar, Some(2))));
         assert_eq!(find("inline", true)[0].goal(), Some((Page::Colors, Some(1))));
-        assert_eq!(find("spellcheck", true)[0].goal(), Some((Page::General, Some(2))));
-        assert_eq!(find("testers", true)[0].goal(), Some((Page::About, Some(3))));
+        assert_eq!(find("spellcheck", true)[0].goal(), Some((Page::General, Some(3))));
+        assert_eq!(find("testers", true)[0].goal(), Some((Page::About, Some(4))));
         assert_eq!(Found::Page(Page::Fonts).goal(), Some((Page::Fonts, None)));
         assert_eq!(Found::Nothing.goal(), None);
     }

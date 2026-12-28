@@ -1,28 +1,29 @@
 //! A database on screen: its views, and the editing of properties, options and values. It also
 //! shows the properties of a single row, at the top of that row's page.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use chrono::{Datelike, Days, NaiveDate};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent, ObjectFit, Pixels, Render, ScrollHandle, SharedString,
-    Stateful, Window, canvas, div, img, prelude::*, px,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, Render, ScrollHandle,
+    SharedString, Stateful, Window, canvas, div, img, prelude::*, px,
 };
-use native_gpui::{ControlSize, MenuEntry, NativeButton, SurfaceAnchor, native_anchor, native_button};
+use native_gpui::{ControlSize, MenuEntry, NativeButton, SurfaceAnchor, native_anchor, native_button, native_text_field};
 use native_gpui::tokens::SystemColor;
 use quire_core::Color;
 use quire_core::database::{
     Calculation, Choice, Database, Filter, Group, Layout, Library as _, NumberFormat, Property,
-    PropertyKind, Row, Sort, Test, Value, View, operands, plain_number, toggled, value_of,
+    PropertyKind, Row, Sort, Test, Value, View, file_parts, operands, plain_number,
+    toggled, value_of,
 };
 use quire_core::date::{DateRange, Stamp};
 use quire_core::history::Scope;
 use quire_core::facts::FileField;
 use quire_core::links::dangling;
-use quire_core::store::{Here, Node, UNTITLED, Workspace, file_of};
+use quire_core::store::{Here, Node, UNTITLED, Workspace, file_name, file_of};
 use quire_core::{BlockKind, formula};
 
 use crate::cover;
@@ -30,14 +31,17 @@ use crate::dates::{self, DateEvent, DatePicker, Due};
 use crate::drop_down;
 use crate::editor::{matches, panel};
 use crate::field::{Field, FieldEvent};
-use crate::keys::{Escape, Redo, Undo};
+use crate::follow::follow;
+use crate::keys::{Backspace, Delete, Escape, Redo, Undo};
 use crate::library::Library;
 use crate::line::Look;
-use crate::ink::icon_of;
-use crate::menu::{Menu, colors, menu_on};
+use crate::icon_picker::{self, IconEvent, IconPicker, Kinds};
+use crate::ink::{Icon, icon_of};
+use crate::menu::{Menu, Part, colors, menu_on};
 use crate::month;
 use crate::option_list::{self, Mark, Offer, OptionEvent, OptionList};
 use crate::page::{below, icon};
+use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
 use crate::pinned::Column;
 use crate::theme;
 use crate::timing::{self, Timing};
@@ -80,7 +84,6 @@ enum Task {
     /// Typed right in the cell.
     Text,
     Files,
-    RenameProperty,
     Formula,
     RenameChoice(String),
     NewChoice,
@@ -95,6 +98,31 @@ struct Editing {
     task: Task,
     field: Entity<Field>,
     _events: gpui::Subscription,
+}
+
+/// A frame drawn with the pointer, which picks all entries that it touches. Where it begins and ends is
+/// counted from the corner of the view, which may scroll meanwhile.
+struct Band {
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    /// What was picked before and stays so.
+    kept: HashSet<String>,
+    /// Whether the pointer has gone far enough for it to be more than a click.
+    drawn: bool,
+}
+
+/// A column that is open to be changed: what it is called, its symbol, and all that its menu has.
+struct Heading {
+    id: String,
+    /// Which of the tables of a view it was opened in.
+    place: usize,
+    name: String,
+    /// Whether the field is still to get the keys.
+    asks: Cell<bool>,
+    chosen: Option<usize>,
+    /// Where its symbol is, and what that is picked from.
+    symbol: SurfaceAnchor,
+    icons: Option<IconPicker>,
 }
 
 /// A popover of the system's over a cell, to pick its value from.
@@ -271,6 +299,9 @@ pub struct Records {
     only: Option<String>,
     editing: Option<Editing>,
     over: Option<Over>,
+    heading: Option<Heading>,
+    /// Where that was drawn.
+    heading_at: Rc<Cell<Bounds<Pixels>>>,
     focus: FocusHandle,
     limit: usize,
     /// The first day of the month a calendar shows, or where a timeline starts.
@@ -282,6 +313,14 @@ pub struct Records {
     picked: HashSet<String>,
     /// The one that was picked last, from which on Shift picks more.
     last: Option<(usize, String)>,
+    band: Option<Band>,
+    /// Whether the last press was on something that is itself dragged or clicked.
+    held: bool,
+    /// Whether it became a frame, and so is no click on what it began on.
+    framed: bool,
+    /// Where all of this and each of its entries was drawn.
+    own: Rc<Cell<Bounds<Pixels>>>,
+    spots: Rc<RefCell<Vec<(String, Bounds<Pixels>)>>>,
     /// Whether what is open over a cell is for all rows that are picked.
     together: bool,
     /// The cell under the last press: its row, its property and which appearance of the row that is.
@@ -452,12 +491,19 @@ impl Records {
             only: None,
             editing: None,
             over: None,
+            heading: None,
+            heading_at: Rc::default(),
             focus: cx.focus_handle(),
             limit: FIRST,
             month: month::first_of(Stamp::today().date),
             resize: None,
             landing: None,
             picked: HashSet::new(),
+            band: None,
+            held: false,
+            framed: false,
+            own: Rc::default(),
+            spots: Rc::default(),
             last: None,
             together: false,
             pressed: None,
@@ -662,11 +708,14 @@ impl Records {
 
     /// Keeps what has been typed, and closes the field.
     pub fn commit(&mut self, cx: &mut Context<Self>) {
-        let (editing, over) = (self.editing.take(), self.over.take());
-        if editing.is_none() && over.is_none() {
+        let (editing, over, heading) = (self.editing.take(), self.over.take(), self.heading.take());
+        if editing.is_none() && over.is_none() && heading.is_none() {
             return;
         }
         cx.notify();
+        if let Some(Heading { id, name, .. }) = heading {
+            self.rename_property(&id, name.trim(), cx);
+        }
         if let Some(editing) = editing {
             self.keep(editing, cx);
         }
@@ -701,18 +750,6 @@ impl Records {
                     });
                 } else {
                     self.keep_typed(&row, &property, &text, cx);
-                }
-            }
-            (Spot::Property(id), Task::RenameProperty) if !trimmed.is_empty() => {
-                let label = self.label(&id, cx);
-                let same = label.is_none_or(|label| label == trimmed);
-                if !same {
-                    self.change(cx, |database| {
-                        let name = database.free_name(&trimmed);
-                        if let Some(property) = database.property_mut(&id) {
-                            property.name = name;
-                        }
-                    });
                 }
             }
             (Spot::Property(id), Task::Formula) => self.change(cx, |database| {
@@ -809,6 +846,7 @@ impl Records {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.over = None;
+        self.heading = None;
         self.together = false;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1185,11 +1223,12 @@ impl Records {
                 .update(cx, |records, cx| {
                     let mut kept = Vec::new();
                     for path in paths {
-                        kept.extend(records.library.update(cx, |library, cx| {
-                            library.attempt("copy the file", cx, |workspace| {
-                                workspace.attach(&path)
-                            })
-                        }));
+                        let source = records.library.update(cx, |library, cx| {
+                            library.attempt("copy the file", cx, |workspace| workspace.attach(&path, &row))
+                        });
+                        // It goes on being called what it was, though its file no longer is.
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        kept.extend(source.map(|source| format!("{source}|{}", file_name(&name))));
                     }
                     records.add_files(&row, &property, kept, cx);
                 })
@@ -1201,7 +1240,7 @@ impl Records {
     /// Takes back the last step that is to be seen here, or does it again.
     pub fn undo(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A field that this was asked from has nothing typed in it, and may be in a row that goes.
-        if self.editing.is_some() || self.over.is_some() {
+        if self.editing.is_some() || self.over.is_some() || self.heading.is_some() {
             self.close(window, cx);
         }
         let database = self.database.clone();
@@ -1252,6 +1291,138 @@ impl Records {
             self.picked.insert(id.to_owned());
         }
         self.last = Some(own);
+    }
+
+    /// The pointer was pressed where nothing else is dragged, from where a frame may be drawn.
+    pub fn press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.framed = false;
+        if std::mem::take(&mut self.held) || self.only.is_some() || event.click_count > 1 {
+            return;
+        }
+        let at = event.position - self.own.get().origin;
+        let more = event.modifiers.shift || event.modifiers.secondary();
+        let kept = if more { self.picked.clone() } else { HashSet::new() };
+        self.band = Some(Band { from: at, to: at, kept, drawn: false });
+        cx.notify();
+    }
+
+    /// The same beside all that is here, as on the margin of its page.
+    pub fn press_beside(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.position.y >= self.own.get().top() {
+            self.held = false;
+            window.focus(&self.focus, cx);
+            // Whatever is around would take the keys from it again.
+            window.prevent_default();
+            self.press(event, cx);
+        }
+    }
+
+    fn frame_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.frame_done(window, cx);
+        }
+        let own = self.own.get();
+        let typing = self.editing.is_some() || self.over.is_some() || self.heading.is_some();
+        let Some(band) = &mut self.band else {
+            return;
+        };
+        band.to = event.position - own.origin;
+        if !band.drawn {
+            let far = band.to - band.from;
+            if far.x.abs().max(far.y.abs()) < px(5.) {
+                return;
+            }
+            if typing {
+                // It selects what is being typed.
+                self.band = None;
+                return;
+            }
+            band.drawn = true;
+            self.framed = true;
+            // For the keys that do something with what is picked.
+            window.focus(&self.focus, cx);
+        }
+        let area = Bounds::from_corners(band.from.min(&band.to), band.from.max(&band.to));
+        let area = area + own.origin;
+        let spots = self.spots.borrow();
+        let met = spots.iter().filter(|(_, spot)| spot.intersects(&area)).map(|(id, _)| id.clone());
+        let picked = band.kept.iter().cloned().chain(met).collect();
+        drop(spots);
+        self.picked = picked;
+        self.last = None;
+        cx.notify();
+    }
+
+    fn frame_done(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        // A click beside all entries lets go of them.
+        if self.band.take().is_some_and(|band| !band.drawn && band.kept.is_empty()) {
+            self.unpick(cx);
+        }
+        cx.notify();
+    }
+
+    fn draw_band(&self) -> Option<impl IntoElement + use<>> {
+        let band = self.band.as_ref().filter(|band| band.drawn)?;
+        let (from, to) = (band.from.min(&band.to), band.from.max(&band.to));
+        let frame = div().absolute().left(from.x).top(from.y).w(to.x - from.x).h(to.y - from.y);
+        Some(frame.bg(theme::accent().opacity(0.1)).border_1().border_color(theme::accent().opacity(0.5)))
+    }
+
+    /// Not while something is typed here.
+    fn trash_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picked.is_empty() || !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        cx.stop_propagation();
+        self.act(&Act::TrashPicked, window, cx);
+    }
+
+    /// Goes in what an entry is drawn as, to know where that is.
+    fn spot(&self, id: &str) -> impl IntoElement + use<> {
+        let (spots, id) = (self.spots.clone(), id.to_owned());
+        // Only notes have something to be changed.
+        let note = file_of(&id).is_none();
+        canvas(
+            move |bounds, _, _| {
+                if note {
+                    spots.borrow_mut().push((id, bounds));
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// A press on what this is for begins no frame.
+    fn hold(cx: &Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
+        let records = cx.weak_entity();
+        move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+            records.update(cx, |records, _| records.held = true).ok();
+        }
+    }
+
+    /// Picks an entry with a click if Shift or the key for that is held. Says whether it did.
+    fn click_picks(&mut self, id: &str, place: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let keys = event.modifiers();
+        if self.framed {
+            return true;
+        }
+        // After a tap, which is over before anything is drawn again, this would still wait for the pointer
+        // to be let go of, and then let go of what is picked.
+        self.band = None;
+        if keys.shift || keys.secondary() {
+            self.pick_row(id, place, keys.shift, window, cx);
+            return true;
+        }
+        self.unpick(cx);
+        false
+    }
+
+    /// The menu of an entry, or of all that are picked if it is one of them.
+    fn entry_menu(&self, id: &str, cx: &App) -> Menu<Act> {
+        let several = self.picked.contains(id) && self.chosen(cx).len() > 1;
+        if several { self.picked_menu(cx) } else { self.row_menu(id, cx) }
     }
 
     fn unpick(&mut self, cx: &mut Context<Self>) {
@@ -1523,10 +1694,7 @@ impl Records {
         }
         match act.clone() {
             Act::Rename(id) => {
-                let name = self.label(&id, cx);
-                let spot = Spot::Property(id);
-                let name = name.unwrap_or_default();
-                self.start(spot, Task::RenameProperty, &name, "Name", window, cx);
+                self.open_heading(&id, 0, window, cx);
             }
             Act::EditFormula(id) => {
                 let text = match self.property(&id, cx).map(|property| &property.kind) {
@@ -1946,23 +2114,217 @@ impl Records {
         });
     }
 
-    /// The menu of a column, once its name is let go of again: until then it could be dragged.
-    fn open_head(&self, id: &str, head: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = self.property_menu(id, cx);
-        if menu.entries.is_empty() {
+    /// Opens a column to be changed. One that a query makes has no more than a menu.
+    fn open_heading(&mut self, id: &str, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(cx);
+        let Some(name) = self.label(id, cx).filter(|_| !self.is_fixed(cx)) else {
+            return;
+        };
+        self.heading = Some(Heading {
+            id: id.to_owned(),
+            place,
+            name,
+            asks: Cell::new(true),
+            chosen: None,
+            symbol: SurfaceAnchor::new(),
+            icons: None,
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn step_heading(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.heading.as_ref().map(|heading| heading.id.clone()) else {
+            return;
+        };
+        let count = self.property_menu(&id, cx).parts().len().max(1);
+        if let Some(heading) = &mut self.heading {
+            heading.chosen = Some(match heading.chosen {
+                Some(at) => (at + if down { 1 } else { count - 1 }) % count,
+                None if down => 0,
+                None => count - 1,
+            });
+            cx.notify();
+        }
+    }
+
+    /// With Return: goes on with the row that the arrows led to, or else keeps the name.
+    fn submit_heading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.heading.as_ref().and_then(|heading| heading.chosen) {
+            Some(row) => self.pick_in_heading(row, window, cx),
+            None => {
+                self.commit(cx);
+                window.focus(&self.focus, cx);
+            }
+        }
+    }
+
+    fn pick_in_heading(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.heading.as_ref().map(|heading| heading.id.clone()) else {
+            return;
+        };
+        let (list, mut parts) = self.heading_list(&id, None, cx);
+        if row >= parts.len() {
             return;
         }
+        let Part { pick, inner, .. } = parts.swap_remove(row);
+        if let Some(act) = pick {
+            return self.act(&act, window, cx);
+        }
+        let row = list.row_in(self.heading_at.get(), row);
         cx.spawn_in(window, async move |records, cx| {
-            let Some(row) = drop_down::ask(&menu.entries, head) else {
+            let Some(row) = drop_down::ask_beside(&inner.entries, row) else {
                 return;
             };
             let _ = records.update_in(cx, |records, window, cx| {
-                if let Some(Some(act)) = menu.picks.get(row) {
+                if let Some(Some(act)) = inner.picks.get(row) {
                     records.act(act, window, cx);
                 }
             });
         })
         .detach();
+    }
+
+    fn heading_list(&self, id: &str, chosen: Option<usize>, cx: &App) -> (List, Vec<Part<Act>>) {
+        let parts = self.property_menu(id, cx).parts();
+        let rows = parts.iter().map(|part| pick_list::Row {
+            icon: Icon::Chosen(part.symbol.clone().unwrap_or_default(), None),
+            title: part.title.clone(),
+            detail: if part.inner.entries.is_empty() { String::new() } else { "›".into() },
+            below: String::new(),
+            apart: part.apart,
+        });
+        let rows = rows.collect();
+        (List { dress: Dress::Headed, rows, chosen: chosen.unwrap_or(usize::MAX), none: "" }, parts)
+    }
+
+    fn toggle_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(heading) = &mut self.heading else {
+            return;
+        };
+        if heading.icons.take().is_some() {
+            return cx.notify();
+        }
+        let (id, anchor) = (heading.id.clone(), heading.symbol.clone());
+        let current = self.property(&id, cx).and_then(|property| property.icon.clone());
+        let records = cx.weak_entity();
+        let icons = icon_picker::open(&anchor, current, Kinds::Symbols, window, cx, move |event, window, cx| {
+            records.update(cx, |records, cx| records.heading_icon(event, window, cx)).ok();
+        });
+        if let Some(heading) = &mut self.heading {
+            heading.icons = icons;
+        }
+        cx.notify();
+    }
+
+    fn heading_icon(&mut self, event: &IconEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.heading.as_ref().map(|heading| heading.id.clone()) else {
+            return;
+        };
+        let icon = match event {
+            IconEvent::Picked { icon, .. } => Some(Some(icon.clone())),
+            IconEvent::Removed => Some(None),
+            IconEvent::Picture | IconEvent::Closed | IconEvent::Left => None,
+        };
+        if let Some(icon) = icon {
+            self.change(cx, |database| {
+                if let Some(property) = database.property_mut(&id) {
+                    property.icon = icon;
+                }
+            });
+        }
+        if let Some(heading) = &mut self.heading {
+            heading.icons = None;
+            heading.asks.set(true);
+        }
+        cx.notify();
+    }
+
+    fn rename_property(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        if name.is_empty() || self.label(id, cx).is_none_or(|label| label == name) {
+            return;
+        }
+        self.change(cx, |database| {
+            let name = database.free_name(name);
+            if let Some(property) = database.property_mut(id) {
+                property.name = name;
+            }
+        });
+    }
+
+    /// What is open below the head of a column, if it is that of this one.
+    fn draw_heading(&self, id: &str, place: usize, cx: &Context<Self>) -> Option<AnyElement> {
+        let heading = self.heading.as_ref().filter(|heading| heading.id == id && heading.place == place)?;
+        let property = self.property(id, cx)?;
+        let (list, _) = self.heading_list(id, heading.chosen, cx);
+        let height = px(list.height());
+        let mut field = native_text_field("column-name", &heading.name)
+            .placeholder("Name")
+            .stretch()
+            .on_change(cx.listener(|records, typed: &String, _, _| {
+                if let Some(heading) = &mut records.heading {
+                    heading.name.clone_from(typed);
+                }
+            }))
+            .on_submit(cx.listener(|records, _: &String, window, cx| records.submit_heading(window, cx)))
+            .on_cancel(cx.listener(|records, _: &String, window, cx| records.close(window, cx)))
+            // Tab has nowhere to go from here, and is taken for it to stay.
+            .on_command(&["moveUp:", "moveDown:", "insertTab:", "insertBacktab:"], {
+                let step = cx.listener(|records, down: &bool, _, cx| records.step_heading(*down, cx));
+                move |command, _, window, cx| match command {
+                    "moveUp:" => step(&false, window, cx),
+                    "moveDown:" => step(&true, window, cx),
+                    _ => {}
+                }
+            });
+        if heading.asks.take() {
+            field = field.editing(0..heading.name.chars().count());
+        }
+        let symbol = native_button("column-symbol", "Change Symbol")
+            .symbol(property.symbol())
+            .square(26.)
+            .on_click(cx.listener(|records, _, window, cx| records.toggle_symbols(window, cx)));
+        let symbol = native_anchor(&heading.symbol, symbol);
+        let told = cx.listener(|records, event: &ListEvent, window, cx| match *event {
+            ListEvent::Over(row) => {
+                if let Some(heading) = &mut records.heading {
+                    heading.chosen = Some(row);
+                    cx.notify();
+                }
+            }
+            ListEvent::Pick(row) => records.pick_in_heading(row, window, cx),
+        });
+        let at = self.heading_at.clone();
+        let content = div()
+            .occlude()
+            .relative()
+            .w(px(230.))
+            .h(height)
+            .cursor(CursorStyle::Arrow)
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|records, _, _, cx| {
+                // Not while its symbol is being picked beside it.
+                if records.heading.as_ref().is_some_and(|heading| heading.icons.is_none()) {
+                    records.commit(cx);
+                }
+            }))
+            .child(canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| ()).absolute().inset_0())
+            .child(pick_list(list, told))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(pick_list::ROOM))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(symbol)
+                    .child(div().flex_1().min_w_0().child(field)),
+            );
+        Some(below(content.into_any_element()))
     }
 
     /// Finds the column under the pointer while another is dragged. Anywhere on the table will do.
@@ -2167,7 +2529,7 @@ impl Records {
                     };
                     menu.item(calculation.label(), "", act(kind))
                 });
-                menu.submenu(&property.name, property.kind.symbol(), ways)
+                menu.submenu(&property.name, property.symbol(), ways)
             });
             menu.submenu(&relation.name, "arrow.up.right", inner)
         });
@@ -2238,6 +2600,17 @@ impl Records {
             .when(ours, |menu| menu.separator().item("Delete", "trash", act(Act::DropChoice)))
     }
 
+    /// The menu of a right click on a column. What a click opens has its name and symbol as well.
+    fn heading_menu(&self, id: &str, cx: &App) -> Menu<Act> {
+        let menu = Menu::new();
+        let menu = if self.is_fixed(cx) || self.property(id, cx).is_none() {
+            menu
+        } else {
+            menu.item("Rename…", "pencil", Act::Rename(id.to_owned())).separator()
+        };
+        menu.then(self.property_menu(id, cx))
+    }
+
     fn property_menu(&self, id: &str, cx: &App) -> Menu<Act> {
         let (Some(property), Some(data), Some(view)) =
             (self.property(id, cx), self.data(cx), self.current(cx))
@@ -2258,7 +2631,7 @@ impl Records {
         if self.is_fixed(cx) {
             return Menu::new().note("The query says what is shown here");
         }
-        let mut menu = Menu::new().item("Rename…", "pencil", Act::Rename(own()));
+        let mut menu = Menu::new();
         if let PropertyKind::Formula { .. } = property.kind {
             menu = menu.item("Edit Formula…", "function", Act::EditFormula(own()));
         }
@@ -2369,7 +2742,7 @@ impl Records {
                     return menu;
                 };
                 let entry = MenuEntry::item(data.label(property).to_owned())
-                    .symbol(property.kind.symbol())
+                    .symbol(property.symbol())
                     .checked(on);
                 menu.entry(entry, act)
             })
@@ -2397,7 +2770,7 @@ impl Records {
             let ways = Menu::new()
                 .item("Ascending", "arrow.up", Act::Sort(property.id.clone(), false))
                 .item("Descending", "arrow.down", Act::Sort(property.id.clone(), true));
-            menu.submenu(data.label(property), property.kind.symbol(), ways)
+            menu.submenu(data.label(property), property.symbol(), ways)
         });
         let filters = list(&|property| Some((false, Act::Filter(property.id.clone()))));
         let dated = matches!(view.layout, Layout::Calendar | Layout::Timeline);
@@ -2738,7 +3111,7 @@ impl Records {
             }
             Value::Files(files) => row()
                 .children(files.iter().map(|file| {
-                    tag(file.rsplit('/').next().unwrap_or(file), None)
+                    tag(file_parts(file).1, None)
                 }))
                 .into_any_element(),
             Value::Date(range) => text(range.label(today)),
@@ -2865,11 +3238,9 @@ impl Records {
                 if open || over {
                     return;
                 }
-                let keys = event.modifiers();
-                if records.only.is_none() && (keys.shift || keys.platform) {
-                    return records.pick_row(&id, place, keys.shift, window, cx);
+                if records.only.is_none() && records.click_picks(&id, place, event, window, cx) {
+                    return;
                 }
-                records.unpick(cx);
                 records.edit_cell(&id, &column, place, window, cx);
             }))
     }
@@ -2896,6 +3267,7 @@ impl Records {
         let tick = div().absolute().inset_0().flex().items_center().justify_center();
         let tick = tick.child(theme::tick_box(picked));
         let slot = slot.id(group.clone()).group(group.clone()).cursor(CursorStyle::PointingHand);
+        let slot = slot.on_mouse_down(MouseButton::Left, Self::hold(cx));
         let slot = slot.on_click(cx.listener(move |records, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
             records.pick_row(&id, place, event.modifiers().shift, window, cx);
@@ -2955,7 +3327,7 @@ impl Records {
                 let files = value.items().iter().enumerate().map(|(index, file)| {
                     let web = file.contains("://");
                     let open = file.clone();
-                    let path = root.join(file);
+                    let path = root.join(file_parts(file).0);
                     let gone = file.clone();
                     let (row, property) = (row.clone(), property.clone());
                     div()
@@ -2972,7 +3344,7 @@ impl Records {
                                 .truncate()
                                 .cursor(CursorStyle::PointingHand)
                                 .text_color(theme::accent())
-                                .child(file.rsplit('/').next().unwrap_or(file).to_owned())
+                                .child(file_parts(file).1.to_owned())
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     let safe =
@@ -3475,8 +3847,7 @@ impl Records {
                 id: property.id.clone(),
                 name: name.clone().into(),
             };
-            let (head, clicked) = (Rc::new(Cell::new(Bounds::default())), property.id.clone());
-            let seen = head.clone();
+            let clicked = property.id.clone();
             let label = div()
                 .id(SharedString::from(format!("name-{place}-{id}")))
                 .relative()
@@ -3489,14 +3860,14 @@ impl Records {
                 .cursor(CursorStyle::PointingHand)
                 .hover(|style| style.bg(theme::hover()))
                 .child(theme::symbol(
-                    property.kind.symbol(),
+                    property.symbol(),
                     px(12.),
                     SystemColor::SecondaryLabel,
                 ))
                 .child(div().min_w_0().truncate().child(name))
-                .child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| ()).absolute().inset_0())
+                .on_mouse_down(MouseButton::Left, Self::hold(cx))
                 .on_click(cx.listener(move |records, _, window, cx| {
-                    records.open_head(&clicked, head.get(), window, cx);
+                    records.open_heading(&clicked, place, window, cx);
                 }))
                 // The names stay where they are.
                 .when(!fixed && !is_title(property), |label| {
@@ -3517,7 +3888,7 @@ impl Records {
                         label,
                         {
                             let id = id.clone();
-                            move |records, cx| records.property_menu(&id, cx)
+                            move |records, cx| records.heading_menu(&id, cx)
                         },
                         cx,
                     ),
@@ -3543,9 +3914,10 @@ impl Records {
                 ))
                 .children(
                     (place == 0)
-                        .then(|| self.popover_at(&Spot::Property(id), cx))
+                        .then(|| self.popover_at(&Spot::Property(id.clone()), cx))
                         .flatten(),
-                );
+                )
+                .children(self.draw_heading(&id, place, cx));
             place_cell(property, cell)
         });
         let add = self
@@ -3603,7 +3975,13 @@ impl Records {
                             .font_weight(FontWeight::MEDIUM)
                             .child(self.row_mark(&key, row, place, picked, picking, shown, cx))
                     })
-                    .child(cell.flex_1().min_w_0())
+                    .child(cell.flex_1().min_w_0().when(title, |cell| {
+                        // The rest of a row is for picking several.
+                        cell.on_mouse_down(MouseButton::Left, Self::hold(cx)).on_drag(
+                            DraggedRow::new(row, from.clone()),
+                            |dragged, _, _, cx| cx.new(|_| dragged.clone()),
+                        )
+                    }))
                     .capture_any_mouse_down({
                         let pressed = (row.id.clone(), property.id.clone(), place);
                         cx.listener(move |records, _, _, _| records.pressed = Some(pressed.clone()))
@@ -3636,9 +4014,8 @@ impl Records {
                 // Beside its cells. Each of those hears of this after it.
                 .capture_any_mouse_down(cx.listener(|records, _, _, _| records.pressed = None))
                 .children(cells)
-                .on_drag(DraggedRow::new(row, from.clone()), |dragged, _, _, cx| {
-                    cx.new(|_| dragged.clone())
-                })
+                .relative()
+                .child(self.spot(&row.id))
                 .when(!sorted && group.is_none(), |line| {
                     line.drag_over::<DraggedRow>(|style, _, _, _| {
                         style.border_t_2().border_color(theme::accent())
@@ -3650,10 +4027,7 @@ impl Records {
             self.menu(
                 format!("menu-{key}"),
                 line,
-                move |records, cx| {
-                    let several = records.picked.contains(&menu) && records.chosen(cx).len() > 1;
-                    if several { records.picked_menu(cx) } else { records.row_menu(&menu, cx) }
-                },
+                move |records, cx| records.entry_menu(&menu, cx),
                 cx,
             )
         });
@@ -3917,18 +4291,28 @@ impl Records {
                         )
                     }),
             )
+            .relative()
+            .child(self.spot(&row.id))
+            .when(self.picked.contains(&row.id), |card| {
+                let fill = theme::accent().opacity(0.14);
+                card.bg(fill).border_color(theme::accent()).hover(move |style| style.bg(fill))
+            })
+            .on_mouse_down(MouseButton::Left, Self::hold(cx))
             .on_drag(
                 DraggedRow::new(row, group.map(|(_, value)| value.clone())),
                 |dragged, _, _, cx| cx.new(|_| dragged.clone()),
             )
-            .on_click(cx.listener(move |records, _, _, cx| {
+            .on_click(cx.listener(move |records, event, window, cx| {
+                if records.click_picks(&open, place, event, window, cx) {
+                    return;
+                }
                 records.commit(cx);
                 records.open(&open, cx);
             }));
         self.menu(
             format!("menu-{key}"),
             card,
-            move |records, cx| records.row_menu(&menu, cx),
+            move |records, cx| records.entry_menu(&menu, cx),
             cx,
         )
         .into_any_element()
@@ -4176,14 +4560,23 @@ impl Records {
                         .text_color(theme::secondary())
                         .children(self.facts(data, view, row, group.map(|(id, _)| id), cx)),
                 )
-                .on_click(cx.listener(move |records, _, _, cx| {
+                .relative()
+                .child(self.spot(&row.id))
+                .when(self.picked.contains(&row.id), |line| {
+                    let fill = theme::accent().opacity(0.14);
+                    line.bg(fill).hover(move |style| style.bg(fill))
+                })
+                .on_click(cx.listener(move |records, event, window, cx| {
+                    if records.click_picks(&open, place, event, window, cx) {
+                        return;
+                    }
                     records.commit(cx);
                     records.open(&open, cx);
                 }));
             self.menu(
                 format!("menu-{key}"),
                 line,
-                move |records, cx| records.row_menu(&menu, cx),
+                move |records, cx| records.entry_menu(&menu, cx),
                 cx,
             )
         });
@@ -4328,15 +4721,25 @@ impl Records {
             let items = here.into_iter().map(|(row, range)| {
                 let (open, menu) = (row.id.clone(), row.id.clone());
                 let card = month::entry(day, row, *range, theme::accent())
-                    .on_click(cx.listener(move |records, _, _, cx| {
+                    .relative()
+                    .child(self.spot(&row.id))
+                    .when(self.picked.contains(&row.id), |card| {
+                        let fill = theme::accent().opacity(0.5);
+                        card.bg(fill).hover(move |style| style.bg(fill))
+                    })
+                    .on_mouse_down(MouseButton::Left, Self::hold(cx))
+                    .on_click(cx.listener(move |records, event, window, cx| {
                         cx.stop_propagation();
+                        if records.click_picks(&open, 0, event, window, cx) {
+                            return;
+                        }
                         records.commit(cx);
                         records.open(&open, cx);
                     }));
                 self.menu(
                     format!("entry-menu-{day}-{}", row.id),
                     card,
-                    move |records, cx| records.row_menu(&menu, cx),
+                    move |records, cx| records.entry_menu(&menu, cx),
                     cx,
                 )
             });
@@ -4356,7 +4759,7 @@ impl Records {
                 .children(items)
                 .when(editable, |cell| {
                     cell.on_click(cx.listener(move |records, event, window, cx| {
-                        if month::adds(event) {
+                        if month::adds(event) && !records.framed {
                             again(records, window, cx);
                         }
                     }))
@@ -4470,10 +4873,17 @@ impl Records {
                         .text_color(gpui::white())
                         .whitespace_nowrap()
                         .when(fits, |bar| bar.child(title_of(row).to_owned()))
+                        .relative()
+                        .child(self.spot(&row.id))
+                        .when(self.picked.contains(&row.id), |bar| bar.border_2().border_color(theme::label()))
+                        .on_mouse_down(MouseButton::Left, Self::hold(cx))
                         .on_drag(DraggedRow::new(row, None), |dragged, _, _, cx| {
                             cx.new(|_| dragged.clone())
                         })
-                        .on_click(cx.listener(move |records, _, _, cx| {
+                        .on_click(cx.listener(move |records, event, window, cx| {
+                            if records.click_picks(&open, 0, event, window, cx) {
+                                return;
+                            }
                             records.commit(cx);
                             records.open(&open, cx);
                         }));
@@ -4497,7 +4907,7 @@ impl Records {
                         .child(self.menu(
                             format!("bar-menu-{}", row.id),
                             bar,
-                            move |records, cx| records.row_menu(&menu, cx),
+                            move |records, cx| records.entry_menu(&menu, cx),
                             cx,
                         ))
                 })
@@ -4590,11 +5000,15 @@ impl Records {
                     .hover(|style| style.bg(theme::hover()))
                     .text_color(theme::secondary())
                     .child(theme::symbol(
-                        property.kind.symbol(),
+                        property.symbol(),
                         px(13.),
                         SystemColor::SecondaryLabel,
                     ))
-                    .child(div().min_w_0().truncate().child(data.label(property).to_owned()));
+                    .child(div().min_w_0().truncate().child(data.label(property).to_owned()))
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |records, _, window, cx| records.open_heading(&id, 0, window, cx)
+                    }));
                 let value = value_of(&self.seen(cx), data, &node.row, property);
                 let bare = value.is_empty()
                     && property.kind != PropertyKind::Checkbox
@@ -4608,13 +5022,13 @@ impl Records {
                             label,
                             {
                                 let id = id.clone();
-                                move |records, cx| records.property_menu(&id, cx)
+                                move |records, cx| records.heading_menu(&id, cx)
                             },
                             cx,
-                        )
-                        .opens_on_click(),
+                        ),
                     )
-                    .children(self.popover_at(&Spot::Property(id), cx))
+                    .children(self.popover_at(&Spot::Property(id.clone()), cx))
+                    .children(self.draw_heading(&id, 0, cx))
                     .child(
                         self.cell(&node.row, property, 0, true, cx)
                             .flex_1()
@@ -4697,6 +5111,8 @@ struct Pick {
 impl Render for Records {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cx = &*cx;
+        self.spots.borrow_mut().clear();
+        let own = self.own.clone();
         let content = match (&self.only, self.data(cx), self.current(cx)) {
             (Some(row), _, _) => self.draw_only(row, cx),
             (None, Some(data), Some(view)) => {
@@ -4710,8 +5126,12 @@ impl Render for Records {
                     Layout::Timeline => self.draw_timeline(data, view, &rows, cx),
                 };
                 div()
-                    .child(self.draw_bar(data, view, cx))
-                    .children(self.draw_rules(data, view, cx))
+                    .child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, Self::hold(cx))
+                            .child(self.draw_bar(data, view, cx))
+                            .children(self.draw_rules(data, view, cx)),
+                    )
                     .child(body)
                     .into_any_element()
             }
@@ -4727,17 +5147,30 @@ impl Render for Records {
             .line_height(px(20.))
             .text_color(theme::label())
             // A page this is part of must not take clicks here for its own.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_any_mouse_down(cx.listener(|records, _, _, _| records.held = false))
+            .on_mouse_down(MouseButton::Left, cx.listener(|records, event, window, cx| {
+                cx.stop_propagation();
+                // A field that was pressed has taken the keys.
+                if !window.default_prevented() {
+                    records.press(event, cx);
+                }
+            }))
             .on_action(cx.listener(|records, _: &Undo, window, cx| records.undo(true, window, cx)))
             .on_action(cx.listener(|records, _: &Redo, window, cx| records.undo(false, window, cx)))
-            // Within a page Escape is a command of that, and elsewhere just a key.
+            // Within a page these are commands of that, and elsewhere just keys.
+            .on_action(cx.listener(|records, _: &Backspace, window, cx| records.trash_picked(window, cx)))
+            .on_action(cx.listener(|records, _: &Delete, window, cx| records.trash_picked(window, cx)))
             .on_action(cx.listener(|records, _: &Escape, _, cx| {
                 if records.picked.is_empty() {
                     return cx.propagate();
                 }
                 records.unpick(cx);
             }))
-            .on_key_down(cx.listener(|records, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|records, event: &KeyDownEvent, window, cx| {
+                let trash = matches!(event.keystroke.key.as_str(), "backspace" | "delete");
+                if trash {
+                    records.trash_picked(window, cx);
+                }
                 if event.keystroke.key == "escape" && !records.picked.is_empty() {
                     cx.stop_propagation();
                     records.unpick(cx);
@@ -4747,7 +5180,11 @@ impl Render for Records {
             .on_mouse_up(MouseButton::Left, cx.listener(|records, _, _, cx| records.finish_resize(cx)))
             // The line that is dragged lies over the rest, and takes the click for itself.
             .on_mouse_up_out(MouseButton::Left, cx.listener(|records, _, _, cx| records.finish_resize(cx)))
+            .relative()
+            .child(canvas(move |bounds, _, _| own.set(bounds), |_, _, _, _| ()).absolute().inset_0())
             .child(content)
+            .children(self.draw_band())
+            .when(self.band.is_some(), |all| all.child(follow(cx, Self::frame_moved, Self::frame_done)))
     }
 }
 

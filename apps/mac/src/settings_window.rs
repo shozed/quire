@@ -22,13 +22,15 @@ use objc2_app_kit::{
 };
 use objc2_foundation::ns_string;
 use quire_core::Color;
+use quire_core::kitty::Scheme;
 
-use crate::icon_picker::{self, IconEvent, IconPicker};
+use crate::icon_picker::{self, IconEvent, IconPicker, Kinds};
 use crate::keys::{CloseTab, CloseWindow, Escape, FindInPage};
 use crate::line::Face;
 use crate::page::icon;
 use crate::permissions::{self, Permissions};
 use crate::settings_sidebar::{self, Pane, SettingsSidebar, SidebarEvent};
+use crate::prefs::{Fill, Prefs};
 use crate::{prefs, theme, updates};
 
 const WIDTH: f32 = 725.;
@@ -65,8 +67,13 @@ const PARTS: [(&str, &str, &str); 3] = [
 /// How large the pictures of the testers are.
 const PORTRAIT: f32 = 32.;
 
+/// Someone's name, page, and picture.
+type Person = (&'static str, &'static str, &'static str, &'static [u8]);
+
+const MAKER: Person = ("ben", "shoze.co", "https://shoze.co", include_bytes!("../../../assets/shozed.png"));
+
 /// Who tried it out before others did, with their pages and pictures.
-const TESTERS: [(&str, &str, &str, &[u8]); 4] = [
+const TESTERS: [Person; 4] = [
     (
         "Alex",
         "thealonealex.dev",
@@ -93,15 +100,56 @@ const TESTERS: [(&str, &str, &str, &[u8]); 4] = [
     ),
 ];
 
-/// The picture of a tester, round. What is behind it is for one that has no background of its own.
-fn portrait(index: usize) -> AnyElement {
-    static PICTURES: LazyLock<[Arc<Image>; TESTERS.len()]> =
-        LazyLock::new(|| TESTERS.map(|tester| Arc::new(Image::from_bytes(ImageFormat::Png, tester.3.to_vec()))));
-    let picture = img(PICTURES[index].clone()).size_full().rounded_full();
-    div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08)).child(picture).into_any_element()
+/// The pictures of those named here, round. What is behind one is for where it has no background of its own.
+fn portraits() -> impl Iterator<Item = AnyElement> {
+    static PICTURES: LazyLock<Vec<Arc<Image>>> = LazyLock::new(|| {
+        let people = std::iter::once(MAKER).chain(TESTERS);
+        people.map(|person| Arc::new(Image::from_bytes(ImageFormat::Png, person.3.to_vec()))).collect()
+    });
+    PICTURES.iter().map(|picture| {
+        let picture = img(picture.clone()).size_full().rounded_full();
+        let round = div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08));
+        round.child(picture).into_any_element()
+    })
 }
 /// Tells the app's icon apart from the other native views of the window.
 const ICON: u64 = u64::from_be_bytes(*b"quireapp");
+
+/// What the entries of the menu for it stand for: two, a line, and then the colours.
+fn fill_at(index: usize) -> Fill {
+    match index {
+        0 => Fill::Usual,
+        1 => Fill::Nothing,
+        _ => index.checked_sub(3).and_then(|index| Color::ALL.get(index).copied()).map_or(Fill::Usual, Fill::Of),
+    }
+}
+
+/// What is new, and gets an icon.
+#[derive(Clone, Copy)]
+enum New {
+    Page,
+    /// Of a database.
+    Entry,
+}
+
+impl New {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Page => "New Pages",
+            Self::Entry => "New Database Entries",
+        }
+    }
+
+    fn icon(self, prefs: &mut Prefs) -> &mut Option<String> {
+        match self {
+            Self::Page => &mut prefs.icon,
+            Self::Entry => &mut prefs.row_icon,
+        }
+    }
+}
+
+/// Where there are more than enough themes.
+const THEMES: &str = "https://github.com/dexpota/kitty-themes";
 
 pub struct SettingsView {
     pane: Pane,
@@ -114,8 +162,10 @@ pub struct SettingsView {
     families: Vec<String>,
     mono: Vec<String>,
     icons: Option<IconPicker>,
+    /// What was wrong with the theme that was to be imported.
+    trouble: Option<SharedString>,
     /// The button that opens them.
-    icon_place: SurfaceAnchor,
+    icon_places: [SurfaceAnchor; 2],
     permissions: Entity<Permissions>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -183,7 +233,8 @@ pub fn open(pane: Option<Pane>, cx: &mut App) {
                 families: prefs::families(false),
                 mono: prefs::families(true),
                 icons: None,
-                icon_place: SurfaceAnchor::new(),
+                trouble: None,
+                icon_places: std::array::from_fn(|_| SurfaceAnchor::new()),
                 permissions,
                 focus,
                 scroll: ScrollHandle::new(),
@@ -386,7 +437,7 @@ impl SettingsView {
         let sample = div().flex().pt(px(2.)).child(
             div()
                 .px(px(3.))
-                .bg(theme::inset())
+                .when_some(theme::code_fill(), |sample, fill| sample.bg(fill))
                 .font_family(prefs::font(Face::Mono))
                 .text_size(px(12.))
                 .text_color(own.map_or(theme::label(), theme::ink))
@@ -441,21 +492,21 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn toggle_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_icons(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
         if self.icons.take().is_some() {
             return;
         }
-        let current = prefs::get().icon.clone();
+        let current = new.icon(&mut (*prefs::get()).clone()).clone();
         let view = cx.weak_entity();
-        let place = self.icon_place.clone();
-        self.icons = icon_picker::open(&place, current, false, window, cx, move |event, _, cx| {
+        let place = self.icon_places[new as usize].clone();
+        self.icons = icon_picker::open(&place, current, Kinds::Signs, window, cx, move |event, _, cx| {
             let icon = match event {
                 IconEvent::Picked { icon, .. } => Some(Some(icon.clone())),
                 IconEvent::Removed => Some(None),
                 _ => None,
             };
             if let Some(icon) = icon {
-                prefs::change(cx, |prefs| prefs.icon = icon);
+                prefs::change(cx, |prefs| *new.icon(prefs) = icon);
             }
             let done = !matches!(event, IconEvent::Picked { done: false, .. });
             view.update(cx, |view, cx| {
@@ -468,29 +519,85 @@ impl SettingsView {
         });
     }
 
-    fn draw_icon(&self, cx: &Context<Self>) -> AnyElement {
-        let own = prefs::get().icon.clone();
+    fn draw_code_fill(&self) -> AnyElement {
+        let own = prefs::get().code_fill;
+        let place = match own {
+            Fill::Usual => 0,
+            Fill::Nothing => 1,
+            Fill::Of(color) => color as usize + 3,
+        };
+        let first = [Fill::Usual, Fill::Nothing].map(|fill| MenuEntry::item(fill.label()));
+        let colors = Color::ALL.map(|color| MenuEntry::item(color.label()).dot(theme::dot(color)));
+        let popup = native_popup("code-fill", place)
+            .entries(first.into_iter().chain([MenuEntry::separator()]).chain(colors))
+            .width(px(CHOICE))
+            .on_change(|index, _, cx| prefs::change(cx, |prefs| prefs.code_fill = fill_at(*index)));
+        row("Background", popup).into_any_element()
+    }
+
+    fn draw_themes(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let browse = native_button("themes-browse", "Browse…").on_click(|_, _, cx| cx.open_url(THEMES));
+        let import = native_button("themes-import", "Import…").on_click(cx.listener(|view, _, _, cx| view.import(cx)));
+        let what: SharedString = match &self.trouble {
+            Some(trouble) => trouble.clone(),
+            None => "Colours for light or dark, from a .conf file".into(),
+        };
+        let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
+        let words = div().flex_1().min_w_0().child("Kitty Themes").child(what);
+        let row = div().flex().items_center().gap_3().py(px(6.)).child(words).child(browse).child(import);
+        vec![row.into_any_element()]
+    }
+
+    fn import(&mut self, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok(Ok(Some(paths))) = asked.await else {
+                return;
+            };
+            view.update(cx, |view, cx| {
+                view.trouble = None;
+                for path in paths {
+                    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let text = std::fs::read(&path).unwrap_or_default();
+                    match Scheme::read(&String::from_utf8_lossy(&text)) {
+                        Some(theme) => prefs::change(cx, |prefs| prefs.dress(&theme)),
+                        None => view.trouble = Some(format!("“{name}” is no theme of kitty").into()),
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn draw_icon(&self, new: New, cx: &Context<Self>) -> AnyElement {
+        let own = new.icon(&mut (*prefs::get()).clone()).clone();
         let shown = match &own {
             // Only a picture would need the folder, and that cannot be chosen here.
             Some(own) => icon(own, Path::new(""), px(20.)),
             None => theme::symbol("doc.text", px(16.), SystemColor::SecondaryLabel),
         };
-        let button = native_button(
-            "icon",
+        let button = native_button(new.title(),
             if own.is_some() {
                 "Change…"
             } else {
                 "Choose…"
             },
         )
-        .on_click(cx.listener(|view, _, window, cx| view.toggle_icons(window, cx)));
+        .on_click(cx.listener(move |view, _, window, cx| view.toggle_icons(new, window, cx)));
         let control = div()
             .flex()
             .items_center()
             .gap_3()
             .child(shown)
-            .child(native_anchor(&self.icon_place, button));
-        row("Icon", control).into_any_element()
+            .child(native_anchor(&self.icon_places[new as usize], button));
+        row(new.title(), control).into_any_element()
     }
 
     fn draw_spelling() -> AnyElement {
@@ -600,10 +707,11 @@ impl SettingsView {
                     .into_any_element()
             };
         let parts = PARTS.map(|(name, what, place)| line(None, name, what, "View on GitHub", place));
-        let mut index = 0..;
-        let testers = TESTERS.map(|(name, page, place, _)| {
-            line(index.next().map(portrait), name, page, "Visit Website", place)
+        let mut people = std::iter::once(MAKER).chain(TESTERS).zip(portraits()).map(|((name, page, place, _), face)| {
+            line(Some(face), name, page, "Visit Website", place)
         });
+        let maker = people.next().into_iter().collect();
+        let testers = people.collect();
         let name = div()
             .text_size(px(26.))
             .font_weight(FontWeight::BOLD)
@@ -627,11 +735,9 @@ impl SettingsView {
             .flex_col()
             .gap(px(20.))
             .child(about)
-            .child(section("Made With", self.mark(0, parts.into())))
-            .child(section(
-                "Early Testers",
-                self.mark(PARTS.len(), testers.into()),
-            ))
+            .child(section("Made By", self.mark(0, maker)))
+            .child(section("Made With", self.mark(1, parts.into())))
+            .child(section("Early Testers", self.mark(1 + PARTS.len(), testers)))
             .into_any_element()
     }
 
@@ -639,9 +745,9 @@ impl SettingsView {
         let sections = match self.pane {
             Pane::General => vec![
                 section("Appearance", self.mark(0, vec![Self::draw_look()])).into_any_element(),
-                section("New Pages", self.mark(1, vec![self.draw_icon(cx)])).into_any_element(),
-                section("Writing", self.mark(2, vec![Self::draw_spelling()])).into_any_element(),
-                section("Updates", self.mark(3, Self::draw_updates())).into_any_element(),
+                section("Icons", self.mark(1, vec![self.draw_icon(New::Page, cx), self.draw_icon(New::Entry, cx)])).into_any_element(),
+                section("Writing", self.mark(3, vec![Self::draw_spelling()])).into_any_element(),
+                section("Updates", self.mark(4, Self::draw_updates())).into_any_element(),
             ],
             Pane::Sidebar => vec![group(self.mark(0, Self::draw_tiles())).into_any_element()],
             Pane::Fonts => {
@@ -651,7 +757,8 @@ impl SettingsView {
             }
             Pane::Colors => vec![
                 group(self.mark(0, vec![self.draw_colors()])).into_any_element(),
-                section("Inline Code", self.mark(1, vec![self.draw_code()])).into_any_element(),
+                section("Inline Code", self.mark(1, vec![self.draw_code(), self.draw_code_fill()])).into_any_element(),
+                section("Colour Theme", self.mark(3, self.draw_themes(cx))).into_any_element(),
             ],
             Pane::Permissions => {
                 let rows = permissions::rows(&self.permissions, cx);

@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use chrono::NaiveDate;
+use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
@@ -250,6 +250,8 @@ pub struct Workspace {
     renew: bool,
     /// What new pages have for an icon, but not the rows of databases.
     pub new_icon: Option<String>,
+    /// The same for new entries of databases.
+    pub new_row_icon: Option<String>,
 }
 
 /// A question about notes that is a part of a page, and what it finds.
@@ -572,6 +574,7 @@ impl Workspace {
             types: BTreeMap::new(),
             renew: false,
             new_icon: None,
+            new_row_icon: None,
         };
         let mut old = Vec::new();
         workspace.find_old(&workspace.root.clone(), &mut old)?;
@@ -1473,6 +1476,9 @@ impl Workspace {
         if stem.file_name().is_none_or(|name| name != title) {
             front.set("title", json!(title));
         }
+        if let Some(icon) = &self.new_row_icon {
+            front.set("icon", json!(icon));
+        }
         if !tags.is_empty() {
             front.set("tags", json!(tags));
         }
@@ -1575,7 +1581,14 @@ impl Workspace {
                 Value::Links(items.into_iter().map(find).collect())
             }
             Value::Files(items) => {
-                Value::Files(items.iter().map(|item| self.read_path(item, from)).collect())
+                let read = |item: &String| {
+                    let path = self.read_path(item, from);
+                    // What it is called, if the file is not.
+                    let label = links::inner(item).and_then(|_| links::dangling(item));
+                    let label = label.filter(|label| item.contains('|') && !label.is_empty());
+                    label.map_or(path.clone(), |label| format!("{path}|{label}"))
+                };
+                Value::Files(items.iter().map(read).collect())
             }
             Value::Date(date) if date.end.is_none() => {
                 let end = front.text(&end_key(&key)).and_then(|text| Stamp::parse(&text));
@@ -2210,7 +2223,8 @@ impl Workspace {
         let now = Stamp::now();
         let id = fresh_id();
         let is_row = parent.is_some_and(|parent| self.database(parent).is_some());
-        let icon = self.new_icon.clone().filter(|_| database.is_none() && !is_row);
+        let icon = if is_row { &self.new_row_icon } else { &self.new_icon };
+        let icon = icon.clone().filter(|_| database.is_none());
         let node = Node {
             row: Row {
                 id: id.clone(),
@@ -2904,31 +2918,34 @@ impl Workspace {
     // ------------------------------------------------------------ the world outside
 
     /// Copies a file into the workspace and says where, relative to it.
-    pub fn attach(&self, file: &Path) -> io::Result<String> {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        self.attach_as(&name, |to| fs::copy(file, to).map(drop))
+    /// Copies a file that is added to `page` in among the attachments. Says where it is there.
+    pub fn attach(&self, file: &Path, page: &str) -> io::Result<String> {
+        let extension = file.extension().unwrap_or_default().to_string_lossy();
+        self.attach_as(page, &extension, |to| fs::copy(file, to).map(drop))
     }
 
-    pub fn attach_bytes(&self, name: &str, bytes: &[u8]) -> io::Result<String> {
-        self.attach_as(name, |to| fs::write(to, bytes))
+    pub fn attach_bytes(&self, extension: &str, bytes: &[u8], page: &str) -> io::Result<String> {
+        self.attach_as(page, extension, |to| fs::write(to, bytes))
     }
 
+    /// An attachment is called by when it was added, and to which page.
     fn attach_as(
         &self,
-        name: &str,
+        page: &str,
+        extension: &str,
         put: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<String> {
         let folder = self.root.join(ATTACHMENTS);
         fs::create_dir_all(&folder)?;
-        let name = file_name(name);
-        let (stem, extension) = match name.rsplit_once('.') {
-            Some((stem, extension)) => (stem.to_owned(), format!(".{extension}")),
-            None => (name.clone(), String::new()),
+        let stem = file_name(&format!("{}_{page}", Local::now().format("%Y-%m-%d-%H%M%S")));
+        let extension = match extension {
+            "" => String::new(),
+            extension => format!(".{}", file_name(extension)),
         };
-        let mut free = name;
+        let mut free = format!("{stem}{extension}");
         let mut number = 2;
         while folder.join(&free).exists() {
-            free = format!("{stem} {number}{extension}");
+            free = format!("{stem}-{number}{extension}");
             number += 1;
         }
         put(&folder.join(&free))?;
@@ -3694,12 +3711,56 @@ mod tests {
     }
 
     #[test]
-    fn attachments_never_replace_each_other() {
+    fn attachments_are_called_by_when_and_where_they_were_added() {
         let folder = Folder::new();
         let workspace = folder.open();
-        assert_eq!(workspace.attach_bytes("a.png", b"1").unwrap(), "Attachments/a.png");
-        assert_eq!(workspace.attach_bytes("a.png", b"2").unwrap(), "Attachments/a 2.png");
-        assert_eq!(fs::read(folder.0.join("Attachments/a.png")).unwrap(), b"1");
+        let paths: Vec<_> = [b"1", b"2", b"3"].map(|bytes| workspace.attach_bytes("png", bytes, "ab12").unwrap()).into();
+        for (path, bytes) in paths.iter().zip([b"1", b"2", b"3"]) {
+            assert_eq!(fs::read(folder.0.join(path)).unwrap(), bytes);
+            // Such as `2026-12-28-140533_ab12.png`.
+            let name = path.strip_prefix("Attachments/").unwrap();
+            let (when, rest) = name.split_once('_').unwrap();
+            assert!(when.len() == 17 && when.bytes().all(|b| b == b'-' || b.is_ascii_digit()), "{name}");
+            assert!(rest.starts_with("ab12") && rest.ends_with(".png"), "{name}");
+        }
+        let plain = folder.0.join("LICENSE");
+        fs::write(&plain, "x").unwrap();
+        assert!(workspace.attach(&plain, "ab12").unwrap().ends_with("_ab12"));
+    }
+
+    #[test]
+    fn a_file_in_a_cell_keeps_its_name() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let list = workspace.add_database(None, "List").unwrap();
+        workspace
+            .update_database(&list, |database| {
+                database.properties.push(Property::new("f", "Papers", PropertyKind::Files));
+            })
+            .unwrap();
+        let row = workspace.add_row(&list, None, "A").unwrap();
+        let source = workspace.attach_bytes("pdf", b"1", &row).unwrap();
+        let value = Value::Files(vec![format!("{source}|My trip.pdf"), "https://a.b/c|d".into()]);
+        workspace.set_value_in(&list, &row, "f", value.clone()).unwrap();
+        let text = read(&folder, "List/A.md");
+        assert!(text.contains(&format!("[[{source}|My trip.pdf]]")), "{text}");
+        assert_eq!(folder.open().node(&row).unwrap().row.values["f"], value);
+        assert_eq!(value.plain(), "My trip.pdf, c|d");
+    }
+
+    #[test]
+    fn a_column_keeps_the_icon_chosen_for_it() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let list = workspace.add_database(None, "List").unwrap();
+        workspace
+            .update_database(&list, |database| {
+                assert_eq!(database.properties[0].symbol(), "textformat");
+                database.properties[0].icon = Some("symbol:book".into());
+            })
+            .unwrap();
+        let workspace = folder.open();
+        assert_eq!(workspace.database(&list).unwrap().properties[0].symbol(), "book");
     }
 
     fn write(folder: &Folder, path: &str, text: &str) {

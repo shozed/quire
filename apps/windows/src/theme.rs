@@ -14,8 +14,8 @@ use gpui_winui::theme::{ResourceKey, Theme, ThemeVariant, keys};
 use quire_core::Color;
 use quire_core::icon::Symbol;
 
-use crate::prefs::Appearance;
-use crate::{glyphs as symbols, prefs};
+use crate::glyphs as symbols;
+use crate::prefs::{self, Appearance, Fill};
 
 /// The family of the system.
 pub const FONT: &str = "Segoe UI Variable Text";
@@ -149,6 +149,15 @@ pub fn pressed() -> Hsla {
 /// Behind code, callouts and other blocks set apart from the text.
 pub fn inset() -> Hsla {
     label().opacity(0.05)
+}
+
+/// Behind code within a line, if there is to be anything.
+pub fn code_fill() -> Option<Hsla> {
+    match prefs::get().code_fill {
+        Fill::Usual => Some(inset()),
+        Fill::Nothing => None,
+        Fill::Of(color) => Some(wash(color)),
+    }
 }
 
 /// What went wrong, is late, or is today. It stays red, whatever people have for red.

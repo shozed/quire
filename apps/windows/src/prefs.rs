@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use gpui::{App, Hsla, Rgba, SharedString, px};
 use gpui_winui::{RequestedTheme, set_requested_theme};
+use quire_core::kitty::Scheme;
 use quire_core::{Color, icon};
 use serde_json::{Value as Json, json};
 
@@ -18,6 +19,26 @@ use crate::sheet::{self, Paper, Sheet};
 pub enum Appearance {
     Light,
     Dark,
+}
+
+/// Behind code within a line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Fill {
+    /// A little darker or lighter than the page.
+    #[default]
+    Usual,
+    Nothing,
+    Of(Color),
+}
+
+impl Fill {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Usual => "Default",
+            Self::Nothing => "None",
+            Self::Of(color) => color.label(),
+        }
+    }
 }
 
 /// Colours that stand in for those of the system, by their place in `Color::ALL`.
@@ -31,10 +52,13 @@ pub struct Prefs {
     pub fonts: [Option<SharedString>; 3],
     /// Code within a line. Without one it has that of the text around it.
     pub code: Option<Color>,
+    pub code_fill: Fill,
     /// In light and in dark, by `side`.
     pub colors: [Palette; 2],
     /// What new pages have for an icon.
     pub icon: Option<String>,
+    /// The same for new entries of databases.
+    pub row_icon: Option<String>,
     /// Whether the sidebar has large buttons for the calendar and the tasks, and for favourites.
     pub tiles: Tiles,
     /// Whether words that are wrong are marked.
@@ -79,8 +103,10 @@ impl Default for Prefs {
             appearance: None,
             fonts: Default::default(),
             code: Some(Color::Red),
+            code_fill: Fill::default(),
             colors: Default::default(),
             icon: None,
+            row_icon: None,
             tiles: Tiles::default(),
             spelling: true,
             updates: Updates::default(),
@@ -186,6 +212,9 @@ fn file() -> Option<PathBuf> {
 /// For inline code that has the colour of the text.
 const PLAIN: &str = "text";
 
+/// For inline code with nothing behind it.
+const NOTHING: &str = "none";
+
 /// The parts of a colour, as menus and files want them.
 pub fn bytes(color: Hsla) -> (u8, u8, u8) {
     let color = Rgba::from(color);
@@ -195,11 +224,34 @@ pub fn bytes(color: Hsla) -> (u8, u8, u8) {
 
 const COLORS: [&str; 2] = ["colors", "dark_colors"];
 
+fn hex(color: Hsla) -> String {
+    let (red, green, blue) = bytes(color);
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
+
+fn unhex(json: &Json) -> Option<Hsla> {
+    Rgba::try_from(json.as_str()?).ok().map(Hsla::from)
+}
+
 const FONTS: [&str; 3] = ["font", "serif_font", "mono_font"];
 
 impl Prefs {
+    /// Takes over the colours of a theme of kitty's, for where the app is as light or dark as that.
+    pub fn dress(&mut self, theme: &Scheme) {
+        let appearance = if theme.dark { Appearance::Dark } else { Appearance::Light };
+        let color = |[red, green, blue]: [u8; 3]| {
+            let [r, g, b] = [red, green, blue].map(|part| f32::from(part) / 255.);
+            Hsla::from(Rgba { r, g, b, a: 1. })
+        };
+        self.colors[side(appearance)] = theme.colors.map(|own| Some(color(own)));
+    }
+
     fn read(json: &Json) -> Self {
         let text = |key: &str| json[key].as_str().filter(|text| !text.is_empty());
+        let sign = |key: &str| {
+            let icon = text(key).filter(|icon| icon::is_icon(icon) && !icon.contains('/'));
+            icon.map(str::to_owned)
+        };
         Self {
             appearance: match text("appearance") {
                 Some("light") => Some(Appearance::Light),
@@ -211,18 +263,20 @@ impl Prefs {
                 Some(PLAIN) => None,
                 name => name.and_then(Color::parse).or(Some(Color::Red)),
             },
+            code_fill: match text("inline_code_background") {
+                Some(NOTHING) => Fill::Nothing,
+                name => name.and_then(Color::parse).map_or(Fill::Usual, Fill::Of),
+            },
             colors: COLORS.map(|key| {
                 // Before there were two, the one was for both.
                 let own = json.get(key).unwrap_or(&json[COLORS[0]]);
                 Color::ALL.map(|color| {
-                    let hex = own[color.name()].as_str()?;
-                    Rgba::try_from(hex).ok().map(Hsla::from)
+                    unhex(&own[color.name()])
                 })
             }),
             // A picture belongs to one folder.
-            icon: text("icon")
-                .filter(|icon| icon::is_icon(icon) && !icon.contains('/'))
-                .map(str::to_owned),
+            icon: sign("icon"),
+            row_icon: sign("entry_icon"),
             tiles: Tiles {
                 overviews: json["large_overviews"].as_bool().unwrap_or_default(),
                 favorites: json["large_favorites"].as_bool().unwrap_or_default(),
@@ -249,7 +303,13 @@ impl Prefs {
                 Appearance::Dark => "dark",
             }),
             "inline_code_color": self.code.map_or(PLAIN, Color::name),
+            "inline_code_background": match self.code_fill {
+                Fill::Usual => None,
+                Fill::Nothing => Some(NOTHING),
+                Fill::Of(color) => Some(color.name()),
+            },
             "icon": self.icon,
+            "entry_icon": self.row_icon,
             "large_overviews": self.tiles.overviews,
             "large_favorites": self.tiles.favorites,
             "large_counts": self.tiles.counts,
@@ -263,8 +323,7 @@ impl Prefs {
         });
         for (key, own) in COLORS.into_iter().zip(&self.colors) {
             let colors = Color::ALL.iter().zip(own).filter_map(|(color, own)| {
-                let (red, green, blue) = bytes((*own)?);
-                Some((color.name().to_owned(), json!(format!("#{red:02x}{green:02x}{blue:02x}"))))
+                Some((color.name().to_owned(), json!(hex((*own)?))))
             });
             json[key] = Json::Object(colors.collect());
         }
@@ -290,13 +349,15 @@ mod tests {
             appearance: Some(Appearance::Dark),
             fonts: [Some("Avenir Next".into()), None, Some("Monaco".into())],
             code: Some(Color::Green),
+            code_fill: Fill::Of(Color::Yellow),
             icon: Some("symbol:book.fill:blue".into()),
+            row_icon: Some("🍎".into()),
             tiles: Tiles { overviews: true, favorites: false, counts: false },
             spelling: false,
             updates: Updates { check: true, on_open: true, install: false },
             sheet: Sheet { paper: Some(Paper::A5), landscape: true, text: 14 },
         };
-        let plain = Prefs { code: None, ..Prefs::default() };
+        let plain = Prefs { code: None, code_fill: Fill::Nothing, ..Prefs::default() };
         for prefs in [Prefs::default(), all, plain] {
             assert_eq!(Prefs::read(&prefs.write()), prefs);
         }

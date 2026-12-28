@@ -10,6 +10,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::date::{DateRange, Remind, Repeat, Stamp};
 use crate::facts::FileField;
 use crate::formula;
+use crate::icon::Symbol;
 use crate::text::Color;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,6 +290,21 @@ pub struct Property {
     pub name: String,
     #[serde(flatten)]
     pub kind: PropertyKind,
+    /// A symbol that was chosen for it, as pages have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+impl Property {
+    pub fn new(id: impl Into<String>, name: impl Into<String>, kind: PropertyKind) -> Self {
+        Self { id: id.into(), name: name.into(), kind, icon: None }
+    }
+
+    /// The symbol that stands for it, which is that of its kind if none was chosen.
+    pub fn symbol(&self) -> &str {
+        let own = self.icon.as_deref().and_then(Symbol::parse);
+        own.map_or(self.kind.symbol(), |own| own.name)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -305,6 +321,16 @@ pub enum Value {
     Links(Vec<String>),
     /// Paths within the workspace, or web addresses.
     Files(Vec<String>),
+}
+
+/// Where a file is that a value holds, and what it is called.
+///
+/// After a `|` stands what that is, as in a link, for a file that has another name.
+pub fn file_parts(file: &str) -> (&str, &str) {
+    match file.split_once('|').filter(|_| !file.contains("://")) {
+        Some((path, label)) => (path, label),
+        None => (file, file.rsplit('/').next().unwrap_or(file)),
+    }
 }
 
 impl Value {
@@ -348,7 +374,8 @@ impl Value {
         match self {
             Self::Empty => String::new(),
             Self::Text(text) | Self::Choice(text) => text.clone(),
-            Self::Choices(list) | Self::Links(list) | Self::Files(list) => list.join(", "),
+            Self::Files(list) => list.iter().map(|file| file_parts(file).1).collect::<Vec<_>>().join(", "),
+            Self::Choices(list) | Self::Links(list) => list.join(", "),
             Self::Number(number) => plain_number(*number),
             Self::Date(date) => date.to_string(),
             Self::Checked(on) => if *on { "Yes" } else { "No" }.into(),
@@ -705,9 +732,8 @@ impl Calculation {
                 let mut seen = HashSet::new();
                 let shown: Vec<String> = filled
                     .flat_map(|value| match value {
-                        Value::Choices(list) | Value::Links(list) | Value::Files(list) => {
-                            list.clone()
-                        }
+                        Value::Choices(list) | Value::Links(list) => list.clone(),
+                        Value::Files(list) => list.iter().map(|file| file_parts(file).1.to_owned()).collect(),
                         other => vec![other.plain()],
                     })
                     .filter(|text| seen.insert(text.clone()))
@@ -1186,11 +1212,7 @@ pub struct Database {
 
 impl Default for Database {
     fn default() -> Self {
-        let property = |name: &str, kind| Property {
-            id: crate::fresh_id(),
-            name: name.into(),
-            kind,
-        };
+        let property = |name: &str, kind| Property::new(crate::fresh_id(), name, kind);
         Self {
             properties: vec![
                 property("Name", PropertyKind::Title),
@@ -1309,11 +1331,7 @@ impl Database {
     pub fn add_property(&mut self, name: &str, kind: PropertyKind) -> String {
         let id = crate::fresh_id();
         let name = self.free_name(name);
-        self.properties.push(Property {
-            id: id.clone(),
-            name,
-            kind,
-        });
+        self.properties.push(Property::new(id.clone(), name, kind));
         id
     }
 
@@ -1688,11 +1706,7 @@ mod tests {
         let mut database = Database::default();
         database.properties.truncate(1);
         for (id, kind) in properties {
-            database.properties.push(Property {
-                id: (*id).into(),
-                name: (*id).into(),
-                kind: kind.clone(),
-            });
+            database.properties.push(Property::new(*id, *id, kind.clone()));
         }
         database
     }

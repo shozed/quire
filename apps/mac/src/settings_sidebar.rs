@@ -124,13 +124,14 @@ const fn setting(pane: Pane, title: &'static str, words: &'static str) -> Settin
 }
 
 /// Those of a page are in the order of its rows, which is how the row is known that was looked for.
-const SETTINGS: [Setting; 24] = [
+const SETTINGS: [Setting; 28] = [
     setting(
         Pane::General,
         "Look",
         "appearance light dark mode theme system",
     ),
     setting(Pane::General, "Icon of New Pages", "emoji symbol default"),
+    setting(Pane::General, "Icon of New Database Entries", "emoji symbol default rows pages"),
     setting(
         Pane::General,
         "Check Spelling",
@@ -180,12 +181,15 @@ const SETTINGS: [Setting; 24] = [
         "colors backgrounds icons reset light dark mode grey gray brown orange yellow green blue purple pink red",
     ),
     setting(Pane::Colors, "Inline Code", "color text red"),
+    setting(Pane::Colors, "Inline Code Background", "color fill none"),
+    setting(Pane::Colors, "Kitty Themes", "color scheme import terminal conf"),
     setting(
         Pane::Permissions,
         "Notifications",
         "reminders alerts remind",
     ),
     setting(Pane::Permissions, "Calendars", "apple calendar events"),
+    setting(Pane::About, "ben", "made by maker author developer credits website shoze"),
     setting(Pane::About, "GPUI", "made with github zed open source"),
     setting(Pane::About, "NativeGPUI", "made with github open source"),
     setting(
@@ -923,7 +927,7 @@ mod tests {
         assert_eq!(titles("favorites"), ["Favourites"]);
         assert_eq!(
             titles("color"),
-            ["Colours", "Text and Tag Colours", "Inline Code"]
+            ["Colours", "Text and Tag Colours", "Inline Code", "Inline Code Background", "Kitty Themes"]
         );
         assert_eq!(titles("big num"), ["Numbers on Buttons"]);
         assert_eq!(titles("version"), ["About"]);

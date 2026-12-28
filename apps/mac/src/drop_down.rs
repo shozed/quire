@@ -61,6 +61,19 @@ pub fn ask(entries: &[MenuEntry], button: Bounds<Pixels>) -> Option<usize> {
     picked.ivars().get()
 }
 
+/// The same beside a row of something that looks like a menu itself.
+pub fn ask_beside(entries: &[MenuEntry], row: Bounds<Pixels>) -> Option<usize> {
+    let mtm = MainThreadMarker::new()?;
+    let page = NSApplication::sharedApplication(mtm).keyWindow()?.contentView()?;
+    let picked = Picked::new(mtm);
+    let menu = picked.menu(entries, &mut 0);
+    let y = f64::from(row.top());
+    let y = if page.isFlipped() { y } else { page.bounds().size.height - y };
+    let corner = NSPoint::new(f64::from(row.right()), y);
+    menu.popUpMenuPositioningItem_atLocation_inView(None, corner, Some(&page));
+    picked.ivars().get()
+}
+
 /// The same where the pointer is.
 pub fn ask_here(entries: &[MenuEntry]) -> Option<usize> {
     let picked = Picked::new(MainThreadMarker::new()?);

@@ -13,6 +13,7 @@ pub mod front;
 pub mod history;
 pub mod html;
 pub mod icon;
+pub mod kitty;
 pub mod links;
 pub mod markdown;
 pub mod marks;

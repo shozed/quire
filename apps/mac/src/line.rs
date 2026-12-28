@@ -181,6 +181,7 @@ impl Lines {
 }
 
 /// Text as it was last painted, for turning points into offsets and back.
+#[derive(Clone)]
 pub struct Laid {
     pub bounds: Bounds<Pixels>,
     pub line_height: Pixels,
@@ -455,7 +456,7 @@ impl TextLine {
             background_color: style
                 .background
                 .map(theme::wash)
-                .or(style.code.then(theme::inset)),
+                .or_else(|| theme::code_fill().filter(|_| style.code)),
             underline,
             strikethrough: (style.strike || self.look.struck).then(|| StrikethroughStyle {
                 thickness: px(1.),

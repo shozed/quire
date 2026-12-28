@@ -21,7 +21,12 @@ pub struct Table {
     pub rows: Vec<Vec<RichText>>,
     pub header_row: bool,
     pub header_column: bool,
+    /// How wide each column is, in percent of the table. Without any, they are all the same.
+    pub widths: Vec<f32>,
 }
+
+/// Less of a table than this is too narrow to be written in, in percent.
+const NARROWEST: f32 = 5.;
 
 impl Table {
     pub fn new(rows: usize, columns: usize) -> Self {
@@ -29,11 +34,66 @@ impl Table {
             rows: vec![vec![RichText::new(); columns.max(1)]; rows.max(1)],
             header_row: true,
             header_column: false,
+            widths: Vec::new(),
         }
     }
 
     pub fn columns(&self) -> usize {
         self.rows.first().map_or(0, Vec::len)
+    }
+
+    /// The share of the table that a column has, in percent.
+    pub fn width(&self, column: usize) -> f32 {
+        let even = 100. / self.columns().max(1) as f32;
+        self.widths.get(column).copied().unwrap_or(even)
+    }
+
+    /// Has the edge after a column `share` percent of the table further right than it was with `before`,
+    /// which the column after it gives up.
+    pub fn move_edge(&mut self, before: &Table, column: usize, share: f32) {
+        let columns = before.columns();
+        if column + 1 >= columns || self.columns() != columns {
+            return;
+        }
+        let mut widths: Vec<f32> = (0..columns).map(|column| before.width(column)).collect();
+        let both = widths[column] + widths[column + 1];
+        let least = NARROWEST.min(both / 2.);
+        let own = (widths[column] + share).clamp(least, both - least);
+        (widths[column], widths[column + 1]) = (own, both - own);
+        self.widths = widths.into_iter().map(|width| (width * 10.).round() / 10.).collect();
+    }
+
+    pub fn insert_column(&mut self, at: usize) {
+        let at = at.min(self.columns());
+        if !self.widths.is_empty() {
+            // It is as wide as one is on average, for which the others make room.
+            let count = self.widths.len() as f32;
+            self.widths.iter_mut().for_each(|width| *width *= count / (count + 1.));
+            self.widths.insert(at, 100. / (count + 1.));
+            self.round_widths();
+        }
+        for cells in &mut self.rows {
+            cells.insert(at, RichText::new());
+        }
+    }
+
+    pub fn remove_column(&mut self, at: usize) {
+        if self.columns() < 2 || at >= self.columns() {
+            return;
+        }
+        if !self.widths.is_empty() {
+            self.widths.remove(at);
+            let all: f32 = self.widths.iter().sum();
+            self.widths.iter_mut().for_each(|width| *width *= 100. / all.max(1.));
+            self.round_widths();
+        }
+        for cells in &mut self.rows {
+            cells.remove(at);
+        }
+    }
+
+    fn round_widths(&mut self) {
+        self.widths.iter_mut().for_each(|width| *width = (*width * 10.).round() / 10.);
     }
 }
 
@@ -346,6 +406,28 @@ fn repair_columns(blocks: &mut Vec<Block>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn columns_share_the_width_of_their_table() {
+        let mut table = Table::new(1, 4);
+        assert_eq!(table.width(3), 25.);
+        let before = table.clone();
+        table.move_edge(&before, 0, 10.);
+        assert_eq!(table.widths, [35., 15., 25., 25.]);
+        table.move_edge(&before, 0, 90.);
+        assert_eq!(table.widths, [45., 5., 25., 25.]);
+        // The last one ends where the table does.
+        table.move_edge(&before, 3, 10.);
+        assert_eq!(table.widths, [45., 5., 25., 25.]);
+        table.insert_column(1);
+        assert_eq!(table.widths, [36., 20., 4., 20., 20.]);
+        table.remove_column(1);
+        assert_eq!((table.columns(), &table.widths[..]), (4, &[45., 5., 25., 25.][..]));
+        for _ in 0..5 {
+            table.remove_column(0);
+        }
+        assert_eq!((table.columns(), &table.widths[..]), (1, &[100.][..]));
+    }
 
     fn numbered(indent: usize) -> Block {
         Block::new(BlockKind::Numbered, "").indented(indent)

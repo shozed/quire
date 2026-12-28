@@ -58,6 +58,9 @@ This has to be set up once:
 - `scripts/release.sh --key` makes the key that updates are signed with. It stays in the Keychain, and its
   public half, `../../scripts/update-key.pub`, goes into Git. Keep a copy: without the key, no Quire that is out
   there can be updated. Without the public half, Quire is built without updates.
+- `scripts/release.sh --certificate` makes what the app is signed with, which stays in the Keychain as well. By it,
+  macOS knows a new version for the one that was given access to the calendars and to folders, and does not ask
+  again after every update. Keep a copy of this one too. Without it, Quire is built all the same, and macOS asks.
 
 ## Where things are
 
@@ -69,11 +72,31 @@ You choose the folder on first launch, and can change it with File > Choose Fold
 | `Page/` | What is inside that page |
 | `Name.base` | A database: its properties and views |
 | `Name/*.md` | The rows of that database, each a page |
-| `Attachments/` | Pictures and files |
+| `Attachments/` | Pictures and files, called by when they were added and the id of the page: `2026-12-28-140533_<id>.png` |
 | `.quire/` | The order of pages, favourites and the colours of their buttons, which pages are templates, and the bin |
 
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
+
+## Tables
+
+The cells of a table take the same formatting as other text, and `/` has what else fits there: lists, boxes to
+tick, links and equations. Tab goes to the next cell, Return to the one below, and Shift+Return breaks a line within
+one. Drag the line between two columns to share the room, and double-click it to have all as wide again. Rows and
+columns are added, moved and removed in the menu of a right click. Pictures, headings and databases do not go
+into a cell, as Markdown has no place for them there.
+
+## Finding text
+
+⌘F finds text on the page, and ⌥⌘F also replaces it, one by one or all at once.
+
+## Databases
+
+Click the name of a column to change the name, its icon and what else there is to it. To pick several entries,
+drag a frame over them from beside their names, in any view, or click them with Shift or ⌘ held. A right click then
+is for all of them, and Backspace moves them to the bin.
+
+`/view` in a page shows a view of a database that there is already. Changes there are made in the database itself.
 
 ## Equations
 
@@ -106,6 +129,12 @@ how much there is today, that of the tasks how many are left, and that of a data
 that are not done; Settings can leave the numbers out. Right-click one to give it another colour.
 
 Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
+
+## Colours
+
+Settings has the colours of text and tags, and the text and background of inline code. It also imports the
+colours of themes for the terminal [kitty](https://github.com/dexpota/kitty-themes), as `.conf` files: those of a dark
+one are used while Quire is dark, and those of a light one while it is light. Reset takes them out again.
 
 ## Templates
 

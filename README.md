@@ -22,7 +22,7 @@ scripts/bundle.sh
 A Mac can build all of them at once, with [Rust](https://rustup.rs) and `brew install container`:
 
 ```sh
-scripts/bundle.sh                # the Mac app, both programs for Windows, all four packages for Linux
+scripts/bundle.sh                # the Mac app, both programs and the installer for Windows, all four packages for Linux
 scripts/bundle.sh mac windows    # or only some
 ```
 

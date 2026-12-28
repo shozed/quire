@@ -376,7 +376,7 @@ impl Layer {
         // What the window can do besides is not for while this is there.
         let panel = stay!(
             div(), NewPage, NewSubpage, NewFromTemplate, NewDatabase, NewTab, OpenFolder, Import, QuickOpen, Back,
-            Forward, ShowCalendar, ShowTasks, ShowTrash, OpenMainMenu, TogglePane, Undo, Redo, FindInPage, FindNext,
+            Forward, ShowCalendar, ShowTasks, ShowTrash, OpenMainMenu, TogglePane, Undo, Redo, FindInPage, ReplaceInPage, FindNext,
             FindPrevious, NextTab, PreviousTab, MovePage, MoveToTrash, RevealInFiles, CopyPageLink, ToggleSplit, NextMisspelt,
         );
         let panel = panel

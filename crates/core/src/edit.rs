@@ -10,6 +10,10 @@ use crate::markdown;
 use crate::marks::{self, Mark, Role};
 use crate::text::{Color, RichText, Style};
 
+mod cell;
+
+pub use cell::ticked;
+
 /// Typing within this long of the last change is undone along with it.
 const PAUSE: Duration = Duration::from_millis(900);
 const HISTORY: usize = 200;
@@ -55,6 +59,14 @@ impl Selection {
     }
 }
 
+/// A place with the words looked for: in the text of a block, or in a cell of a table by row and column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub block: usize,
+    pub cell: Option<(usize, usize)>,
+    pub range: Range<usize>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Character,
@@ -96,6 +108,8 @@ pub struct Document {
     last: Option<(Change, Instant)>,
     /// Goes up with every change, so that a view can tell whether to save.
     revision: u64,
+    /// Whether it is the text of a cell, which can hold no blocks.
+    is_cell: bool,
 }
 
 impl Document {
@@ -113,6 +127,7 @@ impl Document {
             redo: Vec::new(),
             last: None,
             revision: 0,
+            is_cell: false,
         }
     }
 
@@ -453,6 +468,9 @@ impl Document {
     /// The text of the block first; with that selected already, the whole page.
     /// Selects whole blocks, from one to another, each with all that is in it.
     pub fn pick(&mut self, anchor: usize, head: usize) {
+        if self.is_cell {
+            return self.select_block(0);
+        }
         let last = self.blocks.len() - 1;
         let (anchor, head) = self.on_a_par(anchor.min(last), head.min(last));
         let ends = [anchor, head].map(|index| self.blocks[index].id);
@@ -477,7 +495,8 @@ impl Document {
         Some(self.span(anchor.min(head), anchor.max(head)))
     }
 
-    fn picked_ends(&self) -> Option<(usize, usize)> {
+    /// The first and the last of them, in the order they were taken.
+    pub fn picked_ends(&self) -> Option<(usize, usize)> {
         let picked = self.picked.filter(|picked| picked.selection == self.selection)?;
         self.index_of(picked.anchor).zip(self.index_of(picked.head))
     }
@@ -585,6 +604,9 @@ impl Document {
     /// Shift-Return: goes on in a new line of the same block.
     pub fn break_line(&mut self) {
         self.link_address(0);
+        if self.is_cell {
+            return self.break_cell();
+        }
         self.insert_plain("\n");
     }
 
@@ -652,8 +674,11 @@ impl Document {
 
     fn finish_mark(&mut self, typed: &str) {
         let Pos { block, at } = self.selection.head;
+        if self.is_cell && typed == " " && self.finish_item() {
+            return;
+        }
         let before = &self.blocks[block].text.as_str()[..at];
-        if self.blocks[block].kind == BlockKind::Paragraph || typed == " " {
+        if !self.is_cell && (self.blocks[block].kind == BlockKind::Paragraph || typed == " ") {
             let kind = match (before, &self.blocks[block].kind) {
                 ("---" | "—-", BlockKind::Paragraph) => Some(BlockKind::Divider),
                 ("```", BlockKind::Paragraph) => Some(BlockKind::Code {
@@ -705,8 +730,38 @@ impl Document {
         }
     }
 
+    /// The page that the block with the caret links to, if that is all there is in it.
+    pub fn lone_link(&self) -> Option<&str> {
+        let Pos { block, at } = self.selection.head;
+        let block = &self.blocks[block];
+        let text = block.text.as_str();
+        let whole = 0..text.trim_end().len();
+        if self.is_cell || block.kind != BlockKind::Paragraph || !self.selection.is_caret() || at < whole.end {
+            return None;
+        }
+        let link = block.text.style_of(0)?.1.link.as_deref()?;
+        let alone = block.text.all(whole, |style| style.link.as_deref() == Some(link));
+        link.strip_prefix("page:").filter(|id| alone && !id.contains('#'))
+    }
+
+    /// Makes a block of its own of the link to a page that is alone in its line, and goes on below.
+    pub fn set_apart(&mut self) {
+        let Some(id) = self.lone_link().map(str::to_owned) else {
+            return;
+        };
+        self.remember(Change::Other);
+        let block = &mut self.blocks[self.selection.head.block];
+        block.text = block.text.as_str().trim_end().into();
+        block.kind = BlockKind::Page { id };
+        self.settle();
+        self.enter();
+    }
+
     /// Return: splits the block, or steps out of a list from an empty item.
     pub fn enter(&mut self) {
+        if self.is_cell {
+            return self.break_line();
+        }
         // Whole blocks are not replaced by a new line. It goes on in the last of them.
         if self.picked().is_some() {
             return self.place(self.selection.end(), false);
@@ -817,6 +872,14 @@ impl Document {
         }
         if unit == Unit::Character && self.erase_mark(forward) {
             return;
+        }
+        if self.is_cell && !forward && unit == Unit::Character
+            && let Some(mark) = self.mark_before()
+        {
+            self.selection.anchor.at = mark.start;
+            self.remember(Change::Other);
+            self.remove_selected();
+            return self.settle();
         }
         let pos = self.selection.head;
         if !forward && pos.at == 0 {
@@ -995,6 +1058,63 @@ impl Document {
         }
     }
 
+    /// Where `query` is on the page, whatever the case of either, from the top on.
+    pub fn find(&self, query: &str) -> Vec<Found> {
+        let mut found = Vec::new();
+        for (block, own) in self.blocks.iter().enumerate() {
+            let own_text = find_in(own.text.as_str(), query).into_iter();
+            found.extend(own_text.map(|range| Found { block, cell: None, range }));
+            let BlockKind::Table(table) = &own.kind else {
+                continue;
+            };
+            for (row, cells) in table.rows.iter().enumerate() {
+                for (column, cell) in cells.iter().enumerate() {
+                    let in_cell = find_in(cell.as_str(), query).into_iter();
+                    found.extend(in_cell.map(|range| Found { block, cell: Some((row, column)), range }));
+                }
+            }
+        }
+        found
+    }
+
+    /// Puts `new` in place of what was found, all in one step. It is styled as what it replaces was.
+    pub fn replace_found(&mut self, found: &[Found], new: &str) {
+        // The title of a page that is linked to is not this page's to change.
+        let mut found: Vec<&Found> = found
+            .iter()
+            .filter(|found| {
+                let block = self.blocks.get(found.block);
+                block.is_some_and(|block| found.cell.is_some() || block.kind.has_text())
+            })
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        self.remember(Change::Other);
+        // From the end on, so that the places of the others stay right.
+        found.sort_by_key(|found| std::cmp::Reverse((found.block, found.cell, found.range.start)));
+        for Found { block, cell, range } in &found {
+            let block = &mut self.blocks[*block];
+            let text = match (cell, &mut block.kind) {
+                (None, _) => Some(&mut block.text),
+                (Some((row, column)), BlockKind::Table(table)) => {
+                    table.rows.get_mut(*row).and_then(|cells| cells.get_mut(*column))
+                }
+                _ => None,
+            };
+            if let Some(text) = text {
+                let style = text.style_of(range.start).map(|(_, style)| style.clone());
+                text.replace_with(range.clone(), &RichText::styled(new, style.unwrap_or_default()));
+            }
+        }
+        if let Some(first) = found.last() {
+            let at = if first.cell.is_some() { 0 } else { first.range.start + new.len() };
+            self.selection = Selection::caret(Pos::new(first.block, at));
+        }
+        self.pending = None;
+        self.settle();
+    }
+
     /// The link the caret is in, and the part of the block that it covers.
     pub fn link_at(&self, pos: Pos) -> Option<(Range<usize>, String)> {
         let text = &self.blocks.get(pos.block)?.text;
@@ -1035,6 +1155,9 @@ impl Document {
     }
 
     pub fn turn_into(&mut self, kind: BlockKind) {
+        if self.is_cell {
+            return self.turn_lines(&kind);
+        }
         self.remember(Change::Other);
         for index in self.selection.start().block..=self.selection.end().block {
             let block = &mut self.blocks[index];
@@ -1051,6 +1174,18 @@ impl Document {
 
     pub fn set_block_color(&mut self, color: Option<Color>, background: bool) {
         self.remember(Change::Other);
+        if self.is_cell {
+            // The file has no colours for cells, but for the text in them.
+            if !self.selection.is_caret() {
+                return self.restyle(|style| {
+                    *if background { &mut style.background } else { &mut style.color } = color;
+                });
+            }
+            let whole = 0..self.blocks[0].text.len();
+            return self.blocks[0].text.update(whole, |style| {
+                *if background { &mut style.background } else { &mut style.color } = color;
+            });
+        }
         for index in self.roots(self.selected_blocks()) {
             let block = &mut self.blocks[index];
             if background {
@@ -1063,6 +1198,9 @@ impl Document {
 
     /// Puts blocks after the one the caret is in, or in its place if it is an empty paragraph.
     pub fn insert_blocks(&mut self, mut new: Vec<Block>) {
+        if self.is_cell {
+            return;
+        }
         if new.is_empty() {
             return;
         }
@@ -1124,6 +1262,9 @@ impl Document {
 
     /// Goes to an empty line below everything, making one if there is none.
     pub fn start_below(&mut self) {
+        if self.is_cell {
+            return;
+        }
         let last = self.blocks.len() - 1;
         let block = &self.blocks[last];
         if block.kind == BlockKind::Paragraph && block.text.is_empty() && block.indent == 0 {
@@ -1148,6 +1289,9 @@ impl Document {
     }
 
     pub fn indent(&mut self, inward: bool) {
+        if self.is_cell {
+            return;
+        }
         let roots = self.roots(self.selected_blocks());
         let first = roots[0];
         let allowed = if inward {
@@ -1285,6 +1429,9 @@ impl Document {
     }
 
     pub fn duplicate(&mut self) {
+        if self.is_cell {
+            return;
+        }
         self.remember(Change::Other);
         let range = self.selected_blocks();
         let copies: Vec<Block> = self.blocks[range.clone()]
@@ -1306,6 +1453,9 @@ impl Document {
     }
 
     pub fn delete_blocks(&mut self) {
+        if self.is_cell {
+            return;
+        }
         self.remember(Change::Other);
         let range = self.selected_blocks();
         let start = range.start;
@@ -1386,6 +1536,9 @@ impl Document {
                 self.restyle(|style| style.link = Some(link.clone()));
             }
             return;
+        }
+        if self.is_cell {
+            return self.paste_in_cell(&source);
         }
         let mut new = markdown::read(&source);
         let inline = matches!(new.as_slice(), [only] if only.kind == BlockKind::Paragraph);
@@ -1571,6 +1724,40 @@ fn address_before(text: &str, end: usize) -> Option<(Range<usize>, String)> {
         return None;
     };
     Some((start..start + word.len(), link))
+}
+
+/// Where `query` is in `text`, whatever the case of either.
+fn find_in(text: &str, query: &str) -> Vec<Range<usize>> {
+    let query: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    let mut found = Vec::new();
+    let mut from = 0;
+    for (start, _) in text.char_indices() {
+        if start < from || query.is_empty() {
+            continue;
+        }
+        let mut wanted = query.iter();
+        let mut end = start;
+        let mut next = wanted.next();
+        for c in text[start..].chars() {
+            if next.is_none() {
+                break;
+            }
+            if !c.to_lowercase().all(|lower| {
+                let same = next == Some(&lower);
+                next = wanted.next();
+                same
+            }) {
+                end = start;
+                break;
+            }
+            end += c.len_utf8();
+        }
+        if next.is_none() && end > start {
+            found.push(start..end);
+            from = end;
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -2195,5 +2382,51 @@ mod tests {
         page.start_below();
         let below = page.blocks.last().unwrap();
         assert_eq!((below.indent, &below.kind), (0, &BlockKind::Paragraph));
+    }
+
+    #[test]
+    fn finding_minds_neither_case_nor_accents_width() {
+        assert_eq!(find_in("Écrire, écrire", "éCR"), [0..4, 9..13]);
+        assert_eq!(find_in("aaaa", "aa"), [0..2, 2..4]);
+        assert!(find_in("abc", "").is_empty());
+        assert!(find_in("ab", "abc").is_empty());
+    }
+
+    #[test]
+    fn what_was_found_is_replaced_in_one_step() {
+        let all = |new: &'static str| {
+            move |page: &mut Document| {
+                let found = page.find("cat");
+                page.replace_found(&found, new);
+            }
+        };
+        check("a **cat** and a Cat‸\n\n# Cats", all("dog"), "a **dog**‸ and a dog\n\n# dogs");
+        check("cat‸cat", all("cattle"), "cattle‸cattle");
+        check("‸none", all("dog"), "‸none");
+        check("cat‸cat", all(""), "‸");
+        let mut table = page("| cat | b |\n| --- | --- |\n| a | two cats |");
+        let found = table.find("CAT");
+        assert_eq!(found.iter().map(|found| found.cell).collect::<Vec<_>>(), [Some((0, 0)), Some((1, 1))]);
+        table.replace_found(&found, "dog");
+        assert_eq!(markdown::write(table.blocks()).trim_end(), "| dog | b |\n| --- | --- |\n| a | two dogs |");
+        // The title of a page is not to be changed from another one.
+        let mut link = Document::new(vec![Block::new(BlockKind::Page { id: "x".into() }, "Cat")]);
+        let found = link.find("cat");
+        link.replace_found(&found, "dog");
+        assert_eq!(link.blocks()[0].text.as_str(), "Cat");
+    }
+
+    #[test]
+    fn a_link_alone_in_its_line_becomes_a_page() {
+        let mut document = page("[Trip](page:x)‸");
+        document.insert_plain(" ");
+        assert_eq!(document.lone_link(), Some("x"));
+        document.set_apart();
+        let kinds: Vec<_> = document.blocks().iter().map(|block| block.kind.clone()).collect();
+        assert_eq!(kinds, [BlockKind::Page { id: "x".into() }, BlockKind::Paragraph]);
+        assert_eq!((document.blocks()[0].text.as_str(), document.selection.head), ("Trip", Pos::new(1, 0)));
+        for other in ["see [Trip](page:x)‸", "‸[Trip](page:x)", "- [Trip](page:x)‸", "[Trip](page:x#Day)‸", "[a](https://a.b)‸", "‸"] {
+            assert_eq!(page(other).lone_link(), None, "{other}");
+        }
     }
 }

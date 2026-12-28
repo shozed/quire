@@ -18,7 +18,7 @@ use native_theme_gpui::{ThemeSubscription, to_hsla};
 use quire_core::Color;
 use quire_core::icon::Symbol;
 
-use crate::prefs::{self, Appearance};
+use crate::prefs::{self, Appearance, Fill};
 use crate::glyphs;
 
 pub const BODY: Pixels = px(15.);
@@ -470,6 +470,15 @@ pub fn accent_text() -> Hsla {
 /// Behind chosen text. The text keeps its colours, so it must be seen through.
 pub fn selection() -> Hsla {
     accent().opacity(0.32)
+}
+
+/// Behind code within a line, if there is to be anything.
+pub fn code_fill() -> Option<Hsla> {
+    match prefs::get().code_fill {
+        Fill::Usual => Some(inset()),
+        Fill::Nothing => None,
+        Fill::Of(color) => Some(wash(color)),
+    }
 }
 
 /// Behind what the pointer is over.

@@ -51,7 +51,7 @@ const TOP: f32 = 2.;
 /// The length of the marker at the row that is open.
 const MARK: f32 = 16.;
 /// How long the marker takes to another row, in milliseconds.
-const GLIDE: u64 = 350;
+const GLIDE: u64 = 250;
 const LINEAR: &str = "0,0,1,1";
 
 pub enum PaneEvent {
@@ -109,6 +109,13 @@ impl Line {
     /// How far it is moved in.
     fn depth(&self) -> usize {
         self.path.len().saturating_sub(2)
+    }
+
+    /// Whether the marker is seen on its way from here to there. That is only between the outermost rows
+    /// that are listed together: to and from pages within others, it would be on the move all the time.
+    fn glides_to(&self, other: &Self) -> bool {
+        let around = |line: &Self| line.path.split_last().map(|(_, around)| around.to_vec());
+        self.depth() == 0 && around(self) == around(other)
     }
 }
 
@@ -312,6 +319,7 @@ impl Pane {
         if self.open != open {
             let from = self.turning.map_or(f32::from(self.open), |motion| motion.at(Instant::now()));
             self.open = open;
+            self.gliding = None;
             self.turning = Some(Motion::new(from, f32::from(open), if open { 200 } else { 100 }, "0,0.35,0.15,1"));
             cx.notify();
         }
@@ -964,11 +972,11 @@ impl Render for Pane {
         let bin = self.is_bin().then_some(self.selected.as_ref()).flatten();
         let marked = chosen.map(|row| &self.lines[row].id).or(bin).cloned();
         if self.marked != marked {
-            self.marked = marked;
-            self.gliding = rest.map(|rest| {
-                let small = Mark { top: rest.top + MARK / 2., length: 0., ..rest };
-                (self.seen.unwrap_or(small), Motion::new(0., 1., GLIDE, LINEAR))
-            });
+            let before = std::mem::replace(&mut self.marked, marked);
+            let before = self.lines.iter().find(|line| Some(&line.id) == before.as_ref());
+            let glides = before.zip(chosen).is_some_and(|(before, row)| before.glides_to(&self.lines[row]));
+            let from = self.seen.filter(|_| glides && self.turning.is_none());
+            self.gliding = from.map(|from| (from, Motion::new(0., 1., GLIDE, LINEAR)));
             if let Some(row) = chosen {
                 self.scroll.scroll_to_item(row);
             }

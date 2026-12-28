@@ -265,6 +265,7 @@ const OWN: &[(&str, Glyph)] = &[
     ("plus.square.on.square", g::COPY),
     ("questionmark.square.dashed", g::UNKNOWN),
     ("rectangle.3.group", g::VIEW_DASHBOARD),
+    ("rectangle.on.rectangle", g::NEW_WINDOW),
     ("rectangle.split.2x1", g::TWO_PAGE),
     ("scissors", g::CUT),
     ("sidebar.leading", g::OPEN_PANE),

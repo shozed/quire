@@ -273,6 +273,7 @@ const OWN: &[(&str, &str)] = &[
     ("plus.square.on.square", "copy-plus"),
     ("questionmark.square.dashed", "square-dashed"),
     ("rectangle.3.group", "kanban"),
+    ("rectangle.on.rectangle", "layers"),
     ("rectangle.split.2x1", "columns-2"),
     ("scissors", "scissors"),
     ("sidebar.leading", "panel-left"),

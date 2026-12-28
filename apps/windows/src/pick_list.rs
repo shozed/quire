@@ -7,7 +7,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Entity, IntoElement, MouseButton, RenderOnce, ScrollHandle, Window, div, prelude::*, px,
+    App, Bounds, Entity, IntoElement, MouseButton, Pixels, RenderOnce, ScrollHandle, Window, div, point,
+    prelude::*, px, size,
 };
 
 use crate::float::card;
@@ -21,6 +22,8 @@ const APART: f32 = 4.;
 pub enum Dress {
     /// As the menus of the window.
     Menu,
+    /// The same with room above it, which the caller fills.
+    Headed,
     /// With room for a field. The caller puts that over the top of it.
     Search {
         /// The symbol in front of the field.
@@ -57,6 +60,8 @@ const MENU: Sizes = Sizes {
     small: 12.,
 };
 
+const HEADED: Sizes = Sizes { head: 48., ..MENU };
+
 const SEARCH: Sizes = Sizes {
     head: 52.,
     inset: 6.,
@@ -72,11 +77,14 @@ const SEARCH: Sizes = Sizes {
 /// Where the field is in the head of a list to search in.
 pub const FIELD_LEFT: f32 = SEARCH.inset + SEARCH.pad + SEARCH.icon + SEARCH.gap;
 pub const HEAD: f32 = SEARCH.head;
+/// How high the room above a menu is.
+pub const ROOM: f32 = HEADED.head;
 
 impl Dress {
     fn sizes(self) -> &'static Sizes {
         match self {
             Self::Menu => &MENU,
+            Self::Headed => &HEADED,
             Self::Search { .. } => &SEARCH,
         }
     }
@@ -124,6 +132,14 @@ impl List {
         let sizes = self.dress.sizes();
         let end = self.spans().last().map(|(top, height)| top + height);
         end.unwrap_or(sizes.inset + sizes.row) + sizes.inset
+    }
+
+    /// Where a row is in all of it, if nothing is scrolled.
+    pub fn row_in(&self, within: Bounds<Pixels>, index: usize) -> Bounds<Pixels> {
+        let head = self.dress.sizes().head;
+        let (top, height) = self.spans().get(index).copied().unwrap_or_default();
+        let origin = within.origin + point(px(0.), px(head + top));
+        Bounds::new(origin, size(within.size.width, px(height)))
     }
 
     /// How high all of it is, if there is room for that.
@@ -184,6 +200,9 @@ impl RenderOnce for PickList {
         let sizes = list.dress.sizes();
         let head = match list.dress {
             Dress::Menu => None,
+            Dress::Headed => Some(
+                div().flex_none().h(px(sizes.head)).border_b_1().border_color(theme::separator()),
+            ),
             Dress::Search { symbol } => Some(
                 div()
                     .flex()

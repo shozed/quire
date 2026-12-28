@@ -49,10 +49,10 @@ func rim(_ sheet: CGImage, _ down: CGFloat) -> CGImage {
 
 let book = canvas(Int(side)) { context in
     let sheets: [(String, CGColor)] = [
-        ("back", CGColor(srgbRed: 0.35, green: 0.12, blue: 0, alpha: 0.35)),
-        ("middle", CGColor(srgbRed: 0.45, green: 0.15, blue: 0, alpha: 0.5)),
-        ("front", CGColor(srgbRed: 0.4, green: 0.25, blue: 0, alpha: 0.5)),
-        ("stitches", CGColor(srgbRed: 0, green: 0.15, blue: 0.1, alpha: 0.45)),
+        ("back", CGColor(srgbRed: 0, green: 0.15, blue: 0.1, alpha: 0.35)),
+        ("middle", CGColor(srgbRed: 0.1, green: 0.25, blue: 0, alpha: 0.5)),
+        ("front", CGColor(srgbRed: 0.4, green: 0.15, blue: 0, alpha: 0.5)),
+        ("stitches", CGColor(srgbRed: 0.4, green: 0.22, blue: 0, alpha: 0.45)),
     ]
     for (name, shadow) in sheets {
         let sheet = layer(name)
@@ -91,4 +91,34 @@ func ico(_ sizes: [Int]) -> Data {
 try png(256).write(to: apps.appending(path: "linux/assets/quire.png"))
 try png(256).write(to: apps.appending(path: "windows/assets/quire.png"))
 try ico([16, 20, 24, 32, 40, 48, 64, 128, 256]).write(to: apps.appending(path: "windows/assets/quire.ico"))
-print("made quire.png for Windows and Linux, and quire.ico")
+/// At the left of the installer for Windows, which only takes a bitmap without transparency.
+func side(_ width: Int, _ height: Int) -> Data {
+    let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    context.setFillColor(CGColor(srgbRed: 0.953, green: 0.961, blue: 0.957, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    let large = CGFloat(width) * 0.68
+    context.interpolationQuality = .high
+    context.draw(book, in: CGRect(
+        x: (CGFloat(width) - large) / 2, y: (CGFloat(height) - large) / 2, width: large, height: large))
+    let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+    let row = (width * 3 + 3) / 4 * 4
+    func little<T: FixedWidthInteger>(_ number: T) -> Data { withUnsafeBytes(of: number.littleEndian) { Data($0) } }
+    var file = Data("BM".utf8) + little(UInt32(54 + row * height)) + little(UInt32(0)) + little(UInt32(54))
+    file += little(UInt32(40)) + little(Int32(width)) + little(Int32(height)) + little(UInt16(1)) + little(UInt16(24))
+    file += little(UInt32(0)) + little(UInt32(row * height)) + Data(count: 16)
+    // From the lowest row up, and blue before green and red.
+    for y in (0..<height).reversed() {
+        var line = Data(capacity: row)
+        for x in 0..<width {
+            let pixel = pixels + y * context.bytesPerRow + x * 4
+            line += [pixel[2], pixel[1], pixel[0]]
+        }
+        file += line + Data(count: row - line.count)
+    }
+    return file
+}
+
+try side(328, 628).write(to: apps.appending(path: "windows/packaging/setup/side.bmp"))
+print("made quire.png for Windows and Linux, quire.ico, and the picture of the installer")

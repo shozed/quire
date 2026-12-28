@@ -1444,11 +1444,7 @@ pub(crate) fn merge(
     let foreign = database.is_none();
     let mut database = database.unwrap_or_else(|| Database {
         filter: Filter::default(),
-        properties: vec![Property {
-            id: "file:name".into(),
-            name: "Name".into(),
-            kind: PropertyKind::Title,
-        }],
+        properties: vec![Property::new("file:name", "Name", PropertyKind::Title)],
         views: Vec::new(),
         default_view: None,
         gathers,
@@ -1530,7 +1526,7 @@ pub(crate) fn merge(
             None => {
                 let name = database.free_name(name);
                 let id = free_id(&database, format!("formula:{name}"));
-                database.properties.push(Property { id, name, kind });
+                database.properties.push(Property::new(id, name, kind));
             }
         }
     }
@@ -1775,7 +1771,7 @@ pub(crate) fn add_field(database: &mut Database, field: FileField) -> String {
     }
     let id = free_id(database, format!("file:{}", field.key()));
     let name = database.free_name(field.label());
-    database.properties.push(Property { id: id.clone(), name, kind });
+    database.properties.push(Property::new(id.clone(), name, kind));
     id
 }
 
@@ -1814,7 +1810,7 @@ pub(crate) fn add_key(
         return None;
     }
     let id = free_id(database, format!("{FROM_NOTE}{name}"));
-    database.properties.push(Property { id: id.clone(), name: name.to_owned(), kind });
+    database.properties.push(Property::new(id.clone(), name, kind));
     Some(id)
 }
 
@@ -1915,11 +1911,7 @@ mod tests {
     fn with_rules(check: impl Fn(&Database, &Rules)) {
         let mut database = Database {
             filter: Filter::default(),
-            properties: vec![Property {
-                id: "title".into(),
-                name: "Name".into(),
-                kind: PropertyKind::Title,
-            }],
+            properties: vec![Property::new("title", "Name", PropertyKind::Title)],
             views: Vec::new(),
             default_view: None,
             gathers: false,

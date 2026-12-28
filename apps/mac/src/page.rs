@@ -20,7 +20,7 @@ use crate::bounce::Bounce;
 use crate::cover;
 use crate::editor::{Editor, EditorEvent};
 use crate::field::{Field, FieldEvent};
-use crate::icon_picker::{self, IconEvent, IconPicker};
+use crate::icon_picker::{self, IconEvent, IconPicker, Kinds};
 use crate::library::{Library, Reloaded};
 use crate::line::{Face, Look};
 use crate::menu::{Menu, menu_on};
@@ -239,6 +239,12 @@ impl PageView {
         }
     }
 
+    pub fn replace(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.open_replace(window, cx));
+        }
+    }
+
     pub fn next_misspelt(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| editor.next_misspelt(window, cx));
@@ -378,7 +384,7 @@ impl PageView {
             };
             page.update(cx, |page, cx| {
                 let kept = page.library.update(cx, |library, cx| {
-                    library.attempt("copy the picture", cx, |workspace| workspace.attach(&path))
+                    library.attempt("copy the picture", cx, |workspace| workspace.attach(&path, &page.id))
                 });
                 if kept.is_some() {
                     page.change_look(cx, |look| {
@@ -418,7 +424,7 @@ impl PageView {
         let current = node.and_then(|node| node.look.icon.clone());
         let page = cx.weak_entity();
         let place = self.icon_place.clone();
-        self.icons = icon_picker::open(&place, current, true, window, cx, move |event, window, cx| {
+        self.icons = icon_picker::open(&place, current, Kinds::All, window, cx, move |event, window, cx| {
             page.update(cx, |page, cx| page.icon_picked(event, window, cx)).ok();
         });
     }
@@ -935,6 +941,9 @@ impl Render for PageView {
                     .on_mouse_down(MouseButton::Left, cx.listener(|page, event, window, cx| {
                         if let Some(editor) = &page.editor {
                             editor.update(cx, |editor, cx| editor.press_beside(event, window, cx));
+                        }
+                        if let Some(records) = &page.records {
+                            records.update(cx, |records, cx| records.press_beside(event, window, cx));
                         }
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|page, _, window, cx| {

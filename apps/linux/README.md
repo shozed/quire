@@ -109,11 +109,31 @@ You choose the folder on first launch, and can change it with Choose Folder… (
 | `Page/` | What is inside that page |
 | `Name.base` | A database: its properties and views |
 | `Name/*.md` | The rows of that database, each a page |
-| `Attachments/` | Pictures and files |
+| `Attachments/` | Pictures and files, called by when they were added and the id of the page: `2026-12-28-140533_<id>.png` |
 | `.quire/` | The order of pages, favourites and the colours of their buttons, which pages are templates, and the bin |
 
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
+
+## Tables
+
+The cells of a table take the same formatting as other text, and `/` has what else fits there: lists, boxes to
+tick, links and equations. Tab goes to the next cell, Enter to the one below, and Shift+Enter breaks a line within
+one. Drag the line between two columns to share the room, and double-click it to have all as wide again. Rows and
+columns are added, moved and removed in the menu of a right click. Pictures, headings and databases do not go
+into a cell, as Markdown has no place for them there.
+
+## Finding text
+
+Ctrl+F finds text on the page, and Ctrl+H also replaces it, one by one or all at once.
+
+## Databases
+
+Click the name of a column to change the name, its icon and what else there is to it. To pick several entries,
+drag a frame over them from beside their names, in any view, or click them with Shift or Ctrl held. A right click then
+is for all of them, and Backspace moves them to the bin.
+
+`/view` in a page shows a view of a database that there is already. Changes there are made in the database itself.
 
 ## Equations
 
@@ -147,6 +167,12 @@ today, that of the tasks how many are left, and that of a database how many rows
 Settings can leave the numbers out. Right-click one to give it another colour.
 
 Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
+
+## Colours
+
+Settings has the colours of text and tags, and the text and background of inline code. It also imports the
+colours of themes for the terminal [kitty](https://github.com/dexpota/kitty-themes), as `.conf` files: those of a dark
+one are used while Quire is dark, and those of a light one while it is light. Reset takes them out again.
 
 ## Templates
 

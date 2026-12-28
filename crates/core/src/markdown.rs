@@ -427,6 +427,11 @@ fn lines_of(blocks: &[Block], index: usize) -> Vec<String> {
             if table.header_column {
                 extra.insert("header_column".into(), true.into());
             }
+            if !table.widths.is_empty() {
+                // As text, for which 33.3 is just that.
+                let widths = table.widths.iter().map(|width| width.to_string().parse::<f64>().unwrap_or(0.));
+                extra.insert("widths".into(), widths.collect::<Vec<f64>>().into());
+            }
             let mut rows = table.rows.iter().map(|row| {
                 let cells: Vec<_> = row
                     .iter()
@@ -961,7 +966,15 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
                 row.resize(width, RichText::new());
             }
             let flag = |key: &str| extra.get(key).and_then(Value::as_bool);
+            let widths = extra.get("widths").and_then(Value::as_array);
+            let widths: Vec<f32> = widths
+                .into_iter()
+                .flatten()
+                .filter_map(|share| share.as_f64().map(|share| share as f32).filter(|share| *share > 0.))
+                .collect();
             let table = Table {
+                // Someone may have added a column elsewhere, where nobody knows of these.
+                widths: if widths.len() == width { widths } else { Vec::new() },
                 rows,
                 header_row: flag("header_row").unwrap_or(true),
                 header_column: flag("header_column").unwrap_or(false),
@@ -1448,6 +1461,7 @@ mod tests {
         table.rows[0][0] = "a | b".into();
         table.rows[1][1] = RichText::styled("bold", style(|style| style.bold = true));
         table.header_column = true;
+        table.widths = vec![33.3, 66.7];
         round_trip(vec![
             Block::new(BlockKind::Heading { level: 1, toggle: None }, "Title"),
             Block::new(BlockKind::Heading { level: 2, toggle: Some(false) }, "Folded"),
