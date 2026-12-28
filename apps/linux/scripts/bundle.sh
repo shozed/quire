@@ -9,8 +9,9 @@ scripts/bundle.sh             makes dist/quire, to be put anywhere
 scripts/bundle.sh --install   installs it for you, in ~/.local
 scripts/bundle.sh --fedora    makes an RPM in dist
 scripts/bundle.sh --arch      makes a package for pacman in dist; anything after it goes to makepkg
+scripts/bundle.sh --debian    makes a package for apt in dist, for Debian, Ubuntu and those made from them
 
---fedora and --arch can be given together, and take the kinds of processor they are for. All that is asked
+--fedora, --arch and --debian can be given together, and take the kinds of processor they are for. All that is asked
 for at once is compiled only once:
 
   --x64     Intel and AMD
@@ -37,6 +38,7 @@ can_build() {
   case "$1" in
   fedora) command -v rpmbuild > /dev/null ;;
   arch) command -v makepkg > /dev/null ;;
+  debian) command -v dpkg-deb > /dev/null && command -v objdump > /dev/null ;;
   esac
 }
 
@@ -50,9 +52,14 @@ arch() {
   (cd packaging/arch && PKGDEST="$PWD/../../dist" BUILDDIR="${BUILDDIR:-/tmp/quire-makepkg}" makepkg -f "$@")
 }
 
+debian() {
+  cargo build --release --locked
+  scripts/debian.sh "${CARGO_TARGET_DIR:-target}/release/quire" "$(cpu_here)" dist
+}
+
 on_linux() {
   if [ "$(uname -s)" != Linux ]; then
-    echo "That only works on Linux. Here, --fedora and --arch make packages; see --help." >&2
+    echo "That only works on Linux. Here, --fedora, --arch and --debian make packages; see --help." >&2
     exit 1
   fi
 }
@@ -86,7 +93,7 @@ esac
 systems="" cpus=""
 while [ $# -gt 0 ]; do
   case "$1" in
-  --fedora | --arch) systems="$systems ${1#--}" ;;
+  --fedora | --arch | --debian) systems="$systems ${1#--}" ;;
   --x64 | --arm64) cpus="$cpus ${1#--}" ;;
   --help | -h)
     help

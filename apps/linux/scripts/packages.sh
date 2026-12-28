@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What scripts/bundle.sh has done in the container of scripts/container.sh: it compiles for all the kinds of
 # processor at once, and then makes all packages of what came out, such as
-#   scripts/packages.sh fedora:x64 fedora:arm64 arch:x64 arch:arm64
+#   scripts/packages.sh fedora:x64 fedora:arm64 arch:x64 arch:arm64 debian:x64 debian:arm64
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,6 +28,10 @@ fedora() {
     --define "_topdir $work/fedora-$1" --define "_rpmdir $work/done" --define '_binary_payload w19T0.zstdio' \
     --define "quire_version $version" --define "quire_program $work/quire-linux-$1" \
     --define '_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm' packaging/fedora/quire.spec
+}
+
+debian() {
+  scripts/debian.sh "$work/quire-linux-$1" "$1" "$work/done"
 }
 
 # makepkg does not want to be root. There is no pacman here, which it would only ask what is installed.

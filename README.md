@@ -7,7 +7,7 @@ each system, made with the controls of that system:
 | --- | --- |
 | [`apps/mac`](apps/mac) | For macOS |
 | [`apps/windows`](apps/windows) | For Windows |
-| [`apps/linux`](apps/linux) | For Linux, with packages for Arch and Fedora |
+| [`apps/linux`](apps/linux) | For Linux, with packages for Arch, Fedora, Debian and Ubuntu |
 | [`crates/core`](crates/core) | What all of them share: documents, Markdown, databases, formulas, files |
 | `scripts` | Builds and releases all of them at once, and has what all releases need: the key that updates are signed with, and Sparkle, which signs them |
 
@@ -22,7 +22,7 @@ scripts/bundle.sh
 A Mac can build all of them at once, with [Rust](https://rustup.rs) and `brew install container`:
 
 ```sh
-scripts/bundle.sh                # the Mac app, both programs and the installer for Windows, all four packages for Linux
+scripts/bundle.sh                # the Mac app, both programs and the installer for Windows, all six packages for Linux
 scripts/bundle.sh mac windows    # or only some
 ```
 

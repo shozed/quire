@@ -25,17 +25,24 @@ scripts/bundle.sh --arch -s             # makes a package in dist; -s installs w
 sudo pacman -U dist/quire-*-$(uname -m).pkg.tar.*
 ```
 
+On Debian 13, Ubuntu 24.04, Linux Mint 22 and later ones, with the packages installed that are listed further down:
+
+```sh
+scripts/bundle.sh --debian              # makes a package in dist
+sudo apt install ./dist/quire_*_$(dpkg --print-architecture).deb
+```
+
 On a Mac, or for another system or processor than the one you are on, the same script builds in a container:
 
 ```sh
 brew install container                  # on a Mac; Podman and Docker do as well
-scripts/bundle.sh --fedora --arch                 # both packages, for the processor of this computer
-scripts/bundle.sh --fedora --arch --x64           # for Intel and AMD
-scripts/bundle.sh --fedora --arch --x64 --arm64   # all four
+scripts/bundle.sh --fedora --arch --debian                 # all three packages, for the processor of this computer
+scripts/bundle.sh --fedora --arch --debian --x64           # for Intel and AMD
+scripts/bundle.sh --fedora --arch --debian --x64 --arm64   # all six
 ```
 
 The packages are in `dist`. The first time takes some minutes, as it fetches the tools and compiles everything;
-after that, all four take one or two. What is asked for at once is only compiled once for each processor, and
+after that, all six take one or two. What is asked for at once is only compiled once for each processor, and
 always at the full speed of this one. The tools are in the image `quire-build`, and what was compiled is in the
 volume of that name; `container volume delete quire-build` gives the room back. Half of the memory of the Mac
 goes to a build.
@@ -80,8 +87,8 @@ Some of it is done by other programs, which only have to be there for that:
 ## Release
 
 Quire looks once a day for a newer version in [the releases](https://github.com/shozed/quire/releases) of this
-repository, where the versions for the Mac and for Windows are as well. If it was installed as a package, the new one goes to dnf
-or pacman, once you have said so and given your password. Otherwise it is put in place when Quire is next quit.
+repository, where the versions for the Mac and for Windows are as well. If it was installed as a package, the new one goes to dnf,
+pacman or apt, once you have said so and given your password. Otherwise it is put in place when Quire is next quit.
 Settings has switches for that, and one to look each time Quire is opened too. Check for Updates… in the main
 menu looks at once. A Quire in a folder that you may not write to, or on an image-based Fedora, is not updated by
 itself.
@@ -89,11 +96,11 @@ itself.
 All systems are released at once by [`../../scripts/release.sh`](../../README.md#release). For Linux alone:
 
 1. Give `Cargo.toml` the next version, commit that and push `main`.
-2. Run `scripts/bundle.sh --fedora --arch --x64 --arm64`. It makes the four packages, and the programs alone.
+2. Run `scripts/bundle.sh --fedora --arch --debian --x64 --arm64`. It makes the six packages, and the programs alone.
 3. On the Mac that has the key of the updates in its Keychain, run
    `scripts/release.sh "- What is new, in Markdown"`. The text can be left out.
 
-The script signs all six and pushes them to GitHub, where a workflow makes the release, or adds the files to the
+The script signs all eight and pushes them to GitHub, where a workflow makes the release, or adds the files to the
 one that this version has already, as for the Mac. How the key is set up is said in the README of the Mac version.
 
 A file without its `.sig` beside it in the release is passed over by Quire, and one with a wrong signature is
@@ -194,7 +201,7 @@ two change places.
 ## Spelling
 
 Words are checked with the dictionaries of Hunspell that are installed for the languages of your system, and
-for English. They are packages of their own, such as `hunspell-de` on both Fedora and Arch Linux.
+for English. They are packages of their own, such as `hunspell-de` on Fedora and Arch Linux, and `hunspell-de-de` on Debian and Ubuntu.
 Words that you add are also known to other apps that check with Enchant. Right-click one
 with a red wave under it for corrections, or to ignore or learn it. Edit > Spelling goes to the next one (F7)
 and turns the marks off, as does Settings. Code, equations, links and addresses are left out.
@@ -257,5 +264,6 @@ What was there before is kept in `.quire/before Obsidian …`.
 - `src`: the app. `linux.rs` has what it asks of the desktop: reminders, `quire:` links, and the programs for PDFs.
   `theme.rs` has the look of the desktop, and `glyphs.rs` finds an icon for each of the symbols that pages from a
   Mac can have. `dictionaries.rs` reads those of Hunspell, and `updates.rs` brings new versions.
-- `packaging`: what makes packages for Arch Linux and Fedora, and the desktop file, by which `quire:` links open.
+- `packaging`: what makes packages for Arch Linux and Fedora, and the desktop file, by which `quire:` links open. Those for
+  Debian and Ubuntu are made by `scripts/debian.sh`.
 - `vendor/gpui-pre-wgpu`: the part of GPUI that draws, changed so that variable fonts can be bold.

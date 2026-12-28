@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Signs Quire for Linux and releases it on https://github.com/shozed/quire, where Quire finds the
 # update. For the Mac that has the key in its Keychain, once all of it has been made:
-#   scripts/bundle.sh --fedora --arch --x64 --arm64
+#   scripts/bundle.sh --fedora --arch --debian --x64 --arm64
 # It takes what is in dist of the version in Cargo.toml. Pass what is new, in Markdown, if anything is to be
 # said:
 #   scripts/release.sh "- Tabs can be pinned"
@@ -16,14 +16,16 @@ version=$(version_in .)
 
 # What each is in a release, where its name stays the same from one version to the next, and what it is here.
 names=() files=()
-for cpu in x64:x86_64 arm64:aarch64; do
-  name=quire-linux-${cpu%:*} cpu=${cpu#*:}
-  names+=("$name" "$name.rpm" "$name.pkg.tar.zst")
-  files+=("dist/$name" "dist/quire-$version-1.$cpu.rpm" "dist/quire-$version-1-$cpu.pkg.tar.zst")
+for cpu in x64:x86_64:amd64 arm64:aarch64:arm64; do
+  IFS=: read -r cpu other debian <<< "$cpu"
+  name=quire-linux-$cpu
+  names+=("$name" "$name.rpm" "$name.pkg.tar.zst" "$name.deb")
+  files+=("dist/$name" "dist/quire-$version-1.$other.rpm" "dist/quire-$version-1-$other.pkg.tar.zst"
+    "dist/quire_${version}_$debian.deb")
 done
 for file in "${files[@]}"; do
   if [ ! -f "$file" ]; then
-    echo "There is no $file. scripts/bundle.sh --fedora --arch --x64 --arm64 makes all of them." >&2
+    echo "There is no $file. scripts/bundle.sh --fedora --arch --debian --x64 --arm64 makes all of them." >&2
     exit 1
   fi
 done

@@ -62,6 +62,8 @@ impl Source {
 enum Kind {
     Rpm,
     Pacman,
+    /// Of Debian, Ubuntu and those made from them.
+    Deb,
     /// Only the program, in a folder of the person.
     Alone,
 }
@@ -77,6 +79,10 @@ impl Kind {
         if linux::said("pacman", &["-Qqo", path]).as_deref() == Some("quire") {
             return Some(Self::Pacman);
         }
+        // It says `quire: /usr/bin/quire`.
+        if linux::said("dpkg-query", &["-S", path]).is_some_and(|said| said.starts_with("quire:")) {
+            return linux::program("apt-get").map(|_| Self::Deb);
+        }
         let trial = own.with_file_name(format!(".quire-{}", quire_core::fresh_id()));
         let free = fs::write(&trial, "").is_ok();
         fs::remove_file(&trial).ok();
@@ -87,6 +93,7 @@ impl Kind {
         let end = match self {
             Self::Rpm => ".rpm",
             Self::Pacman => ".pkg.tar.zst",
+            Self::Deb => ".deb",
             Self::Alone => "",
         };
         format!("{FILE}{end}")
@@ -552,6 +559,8 @@ fn hand_over(package: &Path, kind: Kind) -> Result<bool, String> {
     let mut command = Command::new("pkexec");
     match kind {
         Kind::Pacman => command.args(["pacman", "-U", "--noconfirm"]),
+        // Another may be at it, such as what installs updates of the system by itself.
+        Kind::Deb => command.args(["apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=60"]),
         _ => command.args(["dnf", "install", "-y"]),
     };
     let done = command.arg(package).stdin(Stdio::null()).output();
