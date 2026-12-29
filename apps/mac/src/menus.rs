@@ -266,7 +266,7 @@ pub fn install() {
     };
     respell(&bar);
     raise_updates(&bar);
-    drop_help(&bar);
+    drop_unused(&bar);
     show_keys();
 }
 
@@ -297,11 +297,28 @@ fn raise_updates(bar: &NSMenu) {
     }
 }
 
-/// NativeGPUI has a row for a help book, which Quire has none of. Ours is instead of that.
-fn drop_help(bar: &NSMenu) {
+/// Takes out what NativeGPUI has rows for and Quire does not have: a help book, and windows as tabs of one
+/// another. The tabs and the help of Quire have rows of their own.
+fn drop_unused(bar: &NSMenu) {
+    let unused = [
+        sel!(showHelp:),
+        sel!(toggleTabBar:),
+        sel!(toggleTabOverview:),
+        sel!(selectNextTab:),
+        sel!(selectPreviousTab:),
+        sel!(moveTabToNewWindow:),
+        sel!(mergeAllWindows:),
+    ];
     for menu in bar.itemArray().iter().filter_map(|item| item.submenu()) {
-        for row in menu.itemArray().iter().filter(|row| row.action() == Some(sel!(showHelp:))) {
-            menu.removeItem(&row);
+        let mut parted = true;
+        for row in menu.itemArray() {
+            let is_line = row.isSeparatorItem();
+            // Nor a line right after another, with nothing left between the two.
+            if row.action().is_some_and(|action| unused.contains(&action)) || is_line && parted {
+                menu.removeItem(&row);
+            } else {
+                parted = is_line;
+            }
         }
     }
 }
@@ -324,17 +341,6 @@ fn find(menu: &NSMenu, names: &[(String, String)], found: &mut Vec<(String, Reta
     }
 }
 
-/// AppKit has rows of its own for the tabs that it would draw, which would keep the keys for those of ours.
-fn free(menu: &NSMenu) {
-    for row in menu.itemArray() {
-        if let Some(menu) = row.submenu() {
-            free(&menu);
-        } else if row.action().is_some_and(|act| act == sel!(selectNextTab:) || act == sel!(selectPreviousTab:)) {
-            row.setKeyEquivalent(&NSString::new());
-        }
-    }
-}
-
 /// Has the rows show the keys that do the same, which AppKit then also listens for.
 pub fn show_keys() {
     KEYED.with_borrow_mut(|keyed| {
@@ -342,7 +348,6 @@ pub fn show_keys() {
             && let Some(bar) = bar()
         {
             NAMES.with_borrow(|names| find(&bar, names, keyed));
-            free(&bar);
         }
         let all = &prefs::get().keybinds;
         for (id, row) in keyed {

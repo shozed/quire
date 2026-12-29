@@ -27,6 +27,7 @@ use quire_core::Color;
 use quire_core::kitty::Scheme;
 use quire_core::settings::Page;
 
+use crate::bounce::Bounce;
 use crate::icon_picker::{self, IconEvent, IconPicker, Kinds};
 use crate::keys::{CloseTab, CloseWindow, Escape, FindInPage};
 use crate::line::Face;
@@ -174,6 +175,7 @@ pub struct SettingsView {
     shortcuts: Entity<Shortcuts>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    bounce: Bounce,
     /// Whether the row that was looked for is still to be brought into sight.
     seeks: Rc<Cell<bool>>,
 }
@@ -248,6 +250,7 @@ pub fn open(pane: Option<Page>, cx: &mut App) {
                 shortcuts,
                 focus,
                 scroll: ScrollHandle::new(),
+                bounce: Bounce::default(),
                 seeks: Rc::default(),
             }
         })
@@ -373,6 +376,7 @@ impl SettingsView {
         self.shortcuts.update(cx, |shortcuts, cx| shortcuts.stop(cx));
         (self.pane, self.found) = (pane, found);
         self.scroll.set_offset(Default::default());
+        self.bounce = Bounce::default();
         self.seeks.set(found.is_some());
         if let Some(sidebar) = &self.sidebar {
             sidebar.show(pane);
@@ -813,7 +817,8 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stretch = self.bounce.stretch(self.scroll.bounds().size.height, window);
         // The sidebar and the title bar lie over what is drawn here.
         let covered = self.frame.metrics();
         native_root(
@@ -847,9 +852,14 @@ impl Render for SettingsView {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
+                        .on_scroll_wheel(cx.listener(|view, event, _, cx| {
+                            if view.bounce.wheel(event, &view.scroll) {
+                                cx.notify();
+                            }
+                        }))
                         .px(px(20.))
                         .pt(px(4.))
-                        .child(self.draw_pane(cx)),
+                        .child(div().relative().top(stretch).child(self.draw_pane(cx))),
                 )
                 .child(
                     div()

@@ -492,13 +492,19 @@ impl Editor {
 
     /// To be called after anything that may have changed the page or moved the caret.
     fn touched(&mut self, cx: &mut Context<Self>) {
+        self.changed(cx);
+        self.reveal = true;
+    }
+
+    /// The same for what the mouse changes somewhere on the page while the caret stays where it is. That
+    /// may be far away, and the page is not to run there.
+    fn changed(&mut self, cx: &mut Context<Self>) {
         self.selecting = false;
         self.keep_cell();
         let revision = self.whole().revision();
         let changed = std::mem::replace(&mut self.seen, revision) != revision;
         self.typed = changed.then_some(self.document.selection.head);
         self.schedule_save(cx);
-        self.reveal = true;
         self.wake(cx);
     }
 
@@ -2034,7 +2040,7 @@ impl Editor {
             if over {
                 self.leave_cell();
                 self.change_table(block, |table| table.rows[row][column] = text);
-                return self.touched(cx);
+                return self.changed(cx);
             }
         }
         window.focus(&self.focus, cx);
@@ -2420,7 +2426,7 @@ impl Editor {
                             editor.outside().change_block(id, |block| {
                                 block.kind = BlockKind::Code { language };
                             });
-                            editor.touched(cx);
+                            editor.changed(cx);
                         })),
                     )
                     .child(
@@ -2722,7 +2728,7 @@ impl Editor {
                         editor.outside().change_block(id, |block| {
                             block.kind = BlockKind::Todo { checked: !checked };
                         });
-                        editor.touched(cx);
+                        editor.changed(cx);
                     }))
                     .into_any_element()
             }
@@ -2743,7 +2749,7 @@ impl Editor {
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         if let Some(index) = editor.outside().index_of(id) {
                             editor.outside().set_open(index, !open);
-                            editor.touched(cx);
+                            editor.changed(cx);
                         }
                     }))
                     .into_any_element()
@@ -2808,7 +2814,7 @@ impl Editor {
                             editor.outside().change_block(id, |block| {
                                 block.kind = BlockKind::Callout { icon };
                             });
-                            editor.touched(cx);
+                            editor.changed(cx);
                         })),
                     )
                     .child(div().flex_1().min_w_0().child(self.text(index, focused, cx)))
@@ -3135,7 +3141,7 @@ impl Editor {
                                 BlockAct::Table(act) => {
                                     editor.leave_cell();
                                     editor.change_table(id, |table| change_table(table, *act, row, column));
-                                    editor.touched(cx);
+                                    editor.changed(cx);
                                 }
                                 act => editor.act(act.clone(), cx),
                             }),
@@ -3199,7 +3205,7 @@ impl Editor {
                     editor.leave_cell();
                     if event.click_count == 2 {
                         editor.change_table(id, |table| table.widths.clear());
-                        return editor.touched(cx);
+                        return editor.changed(cx);
                     }
                     let width = editor.frames.borrow().get(&id).map(|frame| frame.size.width);
                     if let (Some(width), Some(table)) = (width, editor.table(id).cloned()) {

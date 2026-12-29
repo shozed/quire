@@ -153,9 +153,10 @@ a database, the templates are in the menu beside New, and are left out of its vi
 
 ## Tabs
 
-⌘T opens a tab and ⌘W closes it; ⇧⌘W closes the window. ⌘-click a link or a page in the sidebar to
-open it in a tab behind this one. ⌃⇥ and ⌃⇧⇥ go through the tabs, ⌘1 to ⌘8 show one by its place, and
-⌘9 the last. Drag tabs to put them in order. They are there again when Quire is next opened.
+⌘T opens a tab and ⌘W closes it; ⇧⌘W closes the window. The toolbar shows the tabs once there are two.
+⌘-click a link or a page in the sidebar to open it in a tab behind this one. ⌃⇥ and ⌃⇧⇥ go through the
+tabs, ⌘1 to ⌘8 show one by its place, and ⌘9 the last. Drag tabs to put them in order. They are there
+again when Quire is next opened.
 
 View > Open Split View… (⇧⌘D) shows another page beside what the tab shows, and so does Open in Split View
 in the sidebar's menu. Drag the line between the two to share the room. A link opens on its own side, and

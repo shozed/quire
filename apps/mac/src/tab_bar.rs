@@ -1,4 +1,5 @@
-//! The tabs as the toolbar shows them: one capsule with all of them in it, as in Safari.
+//! The tabs as the toolbar shows them: one capsule with all of them in it, as in Safari. A single tab
+//! is not shown, and its room is a part of the title bar like any other.
 //!
 //! An AppKit view, since what GPUI draws is under the toolbar and its drags move the window.
 
@@ -265,6 +266,7 @@ define_class!(
                 .faces
                 .iter()
                 .enumerate()
+                .filter(|_| self.has_several())
                 .map(|(index, face)| {
                     let tab = TabElement::new(self, index);
                     unsafe { tab.setAccessibilityParent(Some(self.as_ref())) };
@@ -445,7 +447,6 @@ impl TabBar {
         this.addSubview(&canvas);
         this.addSubview(&pill);
         this.ivars().layers.set(Layers { track, shade, canvas, pill, front }).ok();
-        this.setAccessibilityElement(true);
         this.setAccessibilityRole(Some(unsafe { NSAccessibilityTabGroupRole }));
         this.setAccessibilityLabel(Some(&NSString::from_str("Tabs")));
         // Takes all the room the buttons leave it. The capsule finds its own place in that.
@@ -499,11 +500,13 @@ impl TabBar {
             let switches = old == new && before.open != shown.open;
             (same && (old != new || switches), switches)
         };
-        if !moves {
+        // The bar comes and goes at once: its glass cannot fade, and would be left hanging there.
+        let several = before.faces.len() > 1 && self.has_several();
+        if several && !moves {
             return;
         }
         self.ivars().motion.take();
-        if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+        if !several || NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
             return;
         }
         let link: Option<Retained<AnyObject>> =
@@ -564,9 +567,13 @@ impl TabBar {
         let Some(Layers { track, shade, canvas, pill, front }) = self.ivars().layers.get() else {
             return;
         };
-        track.setHidden(self.count() == 0);
-        pill.setHidden(self.count() == 0);
         let Scene { capsule, pill: slot, .. } = self.scene();
+        // Not the bar itself, which the toolbar would give no room, and which moves the window.
+        let hidden = !self.has_several();
+        track.setHidden(hidden);
+        canvas.setHidden(hidden);
+        pill.setHidden(hidden);
+        self.setAccessibilityElement(!hidden);
         if track.frame() != capsule {
             track.setFrame(capsule);
             shade.setFrame(rect(0., 0., capsule.size.width, capsule.size.height));
@@ -606,6 +613,11 @@ impl TabBar {
         self.ivars().shown.borrow().faces.len()
     }
 
+    /// Whether there is anything to choose between, and so to show.
+    fn has_several(&self) -> bool {
+        self.count() > 1
+    }
+
     fn place(&self, event: &NSEvent) -> NSPoint {
         self.convertPoint_fromView(event.locationInWindow(), None)
     }
@@ -629,7 +641,7 @@ impl TabBar {
     fn tab_at(&self, place: NSPoint) -> Option<usize> {
         let capsule = self.capsule();
         let count = self.count();
-        if count == 0 || !contains(capsule, place) {
+        if !self.has_several() || !contains(capsule, place) {
             return None;
         }
         let part = (place.x - capsule.origin.x - INSET) / (capsule.size.width - 2. * INSET);
@@ -638,7 +650,7 @@ impl TabBar {
 
     fn close_button(&self, slot: NSRect) -> Option<NSRect> {
         let middle = slot.origin.y + slot.size.height / 2.;
-        (self.count() > 1 && slot.size.width >= ROOMY)
+        (self.has_several() && slot.size.width >= ROOMY)
             .then(|| rect(slot.origin.x + 7., middle - CLOSE / 2., CLOSE, CLOSE))
     }
 
@@ -686,7 +698,6 @@ impl TabBar {
             };
             unsafe { item.setTarget(Some(self.as_ref())) };
             item.setTag(index as isize);
-            item.setEnabled(self.count() > 1);
             menu.addItem(&item);
         }
         menu

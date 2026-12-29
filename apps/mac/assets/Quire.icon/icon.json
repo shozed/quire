@@ -64,7 +64,7 @@
       ],
       "name" : "Front sheet",
       "shadow" : {
-        "kind" : "layer-color",
+        "kind" : "neutral",
         "opacity" : 0.5
       },
       "specular" : true,
@@ -91,7 +91,7 @@
       ],
       "name" : "Middle sheet",
       "shadow" : {
-        "kind" : "layer-color",
+        "kind" : "neutral",
         "opacity" : 0.5
       },
       "specular" : true,

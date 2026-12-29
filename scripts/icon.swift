@@ -9,7 +9,7 @@ let side: CGFloat = 1024
 /// The book is as wide as the canvas here, but for some room for its shadow.
 let zoom: CGFloat = 1.24
 /// The middle of the book in the Mac icon, from the top.
-let middle = CGPoint(x: 512, y: 508)
+let middle = CGPoint(x: 512, y: 506)
 
 func canvas(_ pixels: Int, _ draw: (CGContext) -> Void) -> CGImage {
     let context = CGContext(
@@ -49,10 +49,10 @@ func rim(_ sheet: CGImage, _ down: CGFloat) -> CGImage {
 
 let book = canvas(Int(side)) { context in
     let sheets: [(String, CGColor)] = [
-        ("back", CGColor(srgbRed: 0, green: 0.15, blue: 0.1, alpha: 0.35)),
-        ("middle", CGColor(srgbRed: 0.1, green: 0.25, blue: 0, alpha: 0.5)),
-        ("front", CGColor(srgbRed: 0.4, green: 0.15, blue: 0, alpha: 0.5)),
-        ("stitches", CGColor(srgbRed: 0.4, green: 0.22, blue: 0, alpha: 0.45)),
+        ("back", CGColor(srgbRed: 0, green: 0.08, blue: 0.25, alpha: 0.35)),
+        ("middle", CGColor(srgbRed: 0, green: 0.12, blue: 0.4, alpha: 0.5)),
+        ("front", CGColor(srgbRed: 0.05, green: 0.15, blue: 0.35, alpha: 0.4)),
+        ("stitches", CGColor(srgbRed: 0, green: 0.15, blue: 0.45, alpha: 0.3)),
     ]
     for (name, shadow) in sheets {
         let sheet = layer(name)
