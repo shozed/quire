@@ -50,6 +50,9 @@ const TEXT: Pixels = px(13.);
 const FIRST: usize = 100;
 const DAY: f32 = 34.;
 const TIMELINE_DAYS: i64 = 84;
+/// How wide a column of a board is, and how far apart two are.
+const COLUMN: f32 = 252.;
+const GAP: f32 = 10.;
 
 /// The days that a rule can name, whatever day it is.
 const DAYS: [(&str, &str); 7] = [
@@ -4362,6 +4365,7 @@ impl Records {
             return self.hint("Choose a property to group by in the view's options.");
         };
         let groups = data.group(&self.seen(cx), view, property, rows);
+        let wide = (COLUMN + GAP) * groups.len() as f32 - GAP;
         let columns = groups.iter().enumerate().map(|(place, group)| {
             let with = vec![(property.id.clone(), group.value.clone())];
             let new = with.clone();
@@ -4380,7 +4384,7 @@ impl Records {
             div()
                 .id(SharedString::from(format!("column-{place}")))
                 .flex_none()
-                .w(px(252.))
+                .w(px(COLUMN))
                 .flex()
                 .flex_col()
                 .gap(px(7.))
@@ -4441,9 +4445,11 @@ impl Records {
             .track_scroll(&self.across)
             .child(
                 div()
+                    // It scrolls as far as this is wide, and not as what is in there.
+                    .w(px(wide))
                     .flex()
                     .items_start()
-                    .gap(px(10.))
+                    .gap(px(GAP))
                     .children(columns.collect::<Vec<_>>()),
             )
             .into_any_element()

@@ -167,8 +167,9 @@ File > Export > PDF… asks for the paper, its orientation and the size of the t
 A calendar view can be shown in Apple Calendar: choose Show in Apple Calendar… in the view's options, and then
 whether it goes into a new calendar or one that there is already, whose own events stay as they are. That can be
 one of Google, but a new one there has to be made on its website first. Quire keeps it up to date while it is
-open. It goes one way, so what is changed there is put back when Quire next changes it. Which views are shown is
-remembered on this Mac.
+open. An event that is moved there, or made longer or shorter, changes the date of its page as well, and one that is
+renamed changes its title, also if Quire is only opened later. If the same was changed in Quire too, that counts. An
+event that is deleted there is put back. Which views are shown is remembered on this Mac.
 
 ## Spotlight
 

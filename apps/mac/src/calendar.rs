@@ -1,36 +1,46 @@
 //! Shows the rows of a database view in Apple Calendar, in a calendar made for it or in one that is
 //! there already, of any account that Apple Calendar has.
 //!
-//! It goes one way: that calendar follows the view, and what is changed there is put back. An event
-//! leads to its page by its address, which is also how it is known to be one of ours; others are
+//! That calendar follows the view, and when an event is moved or renamed there, its row follows that.
+//! What else is changed there is put back. To tell who changed something, the dates and titles that
+//! were last the same on both sides are remembered; if both have changed since, that of Quire counts.
+//! An event leads to its page by its address, which is also how it is known to be one of ours; others are
 //! never touched. Google keeps no addresses and has no calendars made from here, so in a calendar
 //! that was there already the notes of an event say it too. Which views are shown is remembered on
 //! this Mac and not in the folder, as two Macs that share it would otherwise both fill a calendar.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::ptr::NonNull;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone};
-use futures::channel::oneshot;
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Timelike};
+use block2::RcBlock;
+use futures::StreamExt;
+use futures::channel::{mpsc as signals, oneshot};
 use futures::executor::block_on;
 use gpui::{AsyncApp, Context, Task};
+use objc2::msg_send;
 use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_event_kit::{
-    EKCalendar, EKEntityType, EKEvent, EKEventStore, EKSourceType,
+    EKCalendar, EKEntityType, EKEvent, EKEventStore, EKEventStoreChangedNotification, EKSourceType,
     EKSpan,
 };
-use objc2_foundation::{NSArray, NSDate, NSError, NSString, NSURL};
-use quire_core::database::value_of;
+use objc2_foundation::{
+    NSArray, NSDate, NSError, NSNotification, NSNotificationCenter, NSOperationQueue, NSString, NSURL,
+};
+use quire_core::database::{PropertyKind, Value, value_of};
 use quire_core::date::{DateRange, Stamp};
-use quire_core::store::Workspace;
+use quire_core::store::{Workspace, file_of};
 use serde_json::{Value as Json, json};
 
 use crate::ask::{self, Trouble, sentence};
-use crate::library::Library;
+use crate::library::{Library, Reloaded};
 use crate::permissions::Permission;
 
 const LINK: &str = "quire://page/";
@@ -49,12 +59,115 @@ struct Entry {
     start: NaiveDateTime,
     /// For whole days, some time on the last of them.
     end: NaiveDateTime,
+    /// What the row has.
+    range: DateRange,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Content {
     title: String,
+    /// The property that the dates are from, if they can be changed.
+    property: Option<String>,
     entries: Vec<Entry>,
+}
+
+/// When an event is, as far as it matters who changed it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Span {
+    /// The first and the last day.
+    Days(NaiveDate, NaiveDate),
+    /// Minutes since 1970, so that nothing has moved when the Mac is in another time zone.
+    Times(i64, i64),
+}
+
+/// What an event was when it was last the same here and there.
+#[derive(Clone, Debug, PartialEq)]
+struct Shared {
+    span: Span,
+    title: String,
+}
+
+/// What is known to have been shared, by page.
+type Known = HashMap<String, Shared>;
+
+impl Shared {
+    fn parse(json: &Json) -> Option<Self> {
+        let text = |key: &str| json[key].as_str();
+        Some(Self { span: Span::parse(text("when")?)?, title: text("title")?.to_owned() })
+    }
+
+    fn json(&self) -> Json {
+        json!({ "when": self.span.to_string(), "title": self.title })
+    }
+}
+
+/// A title as both sides can have it, on one line and with nothing around it.
+fn clean(title: &str) -> String {
+    title.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+impl Span {
+    fn new(all_day: bool, start: &NSDate, end: &NSDate) -> Self {
+        if all_day {
+            return Self::Days(local(start).date(), last_day(local(start), local(end)));
+        }
+        let minute = |date: &NSDate| (date.timeIntervalSince1970() / 60.).floor() as i64;
+        Self::Times(minute(start), minute(end))
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let (start, end) = text.split_once('/')?;
+        match (start.parse(), end.parse()) {
+            (Ok(start), Ok(end)) => Some(Self::Times(start, end)),
+            _ => Some(Self::Days(start.parse().ok()?, end.parse().ok()?)),
+        }
+    }
+}
+
+impl fmt::Display for Span {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Days(start, end) => write!(f, "{start}/{end}"),
+            Self::Times(start, end) => write!(f, "{start}/{end}"),
+        }
+    }
+}
+
+/// The last of the whole days of an event, which may be said to end as the next one begins.
+fn last_day(start: NaiveDateTime, end: NaiveDateTime) -> NaiveDate {
+    let end = if end.time() == NaiveTime::MIN { end - TimeDelta::minutes(1) } else { end };
+    end.date().max(start.date())
+}
+
+/// What a row with `old` has once its event is at another time. What was left open stays so where it can.
+fn moved(old: DateRange, all_day: bool, start: NaiveDateTime, end: NaiveDateTime) -> DateRange {
+    if all_day {
+        let last = last_day(start, end);
+        return DateRange {
+            start: Stamp::day(start.date()),
+            end: (last > start.date()).then(|| Stamp::day(last)),
+        };
+    }
+    let stamp = |at: NaiveDateTime| {
+        let time = NaiveTime::from_hms_opt(at.hour(), at.minute(), 0);
+        Stamp { date: at.date(), time }
+    };
+    let start = stamp(start);
+    let end = match stamp(end) {
+        end if old.end.is_none() && Entry::new("", "", DateRange::on(start)).end == at(end) => None,
+        end if old.start.time.is_some() && old.end == Some(Stamp::day(end.date)) && end.time == day_end() => old.end,
+        end => Some(end),
+    };
+    DateRange { start, end }
+}
+
+fn at(stamp: Stamp) -> NaiveDateTime {
+    stamp.date.and_time(stamp.time.unwrap_or_default())
+}
+
+/// When something ends that is said to end on a day, but not at what time.
+fn day_end() -> Option<NaiveTime> {
+    NaiveTime::from_hms_opt(23, 59, 0)
 }
 
 impl Entry {
@@ -68,7 +181,7 @@ impl Entry {
                     None => start + TimeDelta::hours(1),
                     Some(Stamp { date, time: Some(time) }) => date.and_time(time),
                     Some(Stamp { date, time: None }) => {
-                        date.and_time(NaiveTime::from_hms_opt(23, 59, 0).unwrap_or_default())
+                        date.and_time(day_end().unwrap_or_default())
                     }
                 };
                 (start, end.max(start))
@@ -80,7 +193,16 @@ impl Entry {
             all_day: range.start.time.is_none(),
             start,
             end,
+            range,
         }
+    }
+
+    fn span(&self) -> Span {
+        Span::new(self.all_day, &moment(self.start), &moment(self.end))
+    }
+
+    fn shared(&self) -> Shared {
+        Shared { span: self.span(), title: clean(&self.title) }
     }
 }
 
@@ -93,7 +215,8 @@ fn content(workspace: &Workspace, database: &str, view: &str) -> Option<Content>
     let data = node.database.as_ref()?;
     let view = data.view(view)?;
     let mut entries = Vec::new();
-    if let Some(property) = data.date_property(view) {
+    let property = data.date_property(view);
+    if let Some(property) = property {
         for row in data.arrange(workspace, view, workspace.rows(database), Stamp::today().date) {
             if let Some(range) = value_of(workspace, data, row, property).date() {
                 let title = workspace.node(&row.id).map_or(row.title.as_str(), |node| node.title());
@@ -107,7 +230,9 @@ fn content(workspace: &Workspace, database: &str, view: &str) -> Option<Content>
         "Calendar" => format!("{NAME}{}", node.title()),
         name => format!("{NAME}{}: {name}", node.title()),
     };
-    Some(Content { title, entries })
+    // When a row was made or last changed is not for anyone to say.
+    let property = property.filter(|property| property.kind == PropertyKind::Date);
+    Some(Content { title, property: property.map(|property| property.id.clone()), entries })
 }
 
 /// The page that a link made here leads to.
@@ -142,6 +267,7 @@ struct Link {
     calendar: String,
     /// Whether it was made for the view, and so goes with it.
     made: bool,
+    known: Known,
 }
 
 type Key = (String, String);
@@ -162,6 +288,11 @@ pub struct Calendars {
     links: Vec<Link>,
     /// Views being turned on or off.
     pending: HashSet<Key>,
+    /// Views whose calendars are being brought up to date.
+    busy: HashSet<Key>,
+    /// Something may have changed in the calendars, so they are to be looked at even if nothing has here.
+    look: bool,
+    ear: Option<Ear>,
     /// What the calendars were last told to hold.
     sent: HashMap<Key, Content>,
     /// Databases that were there since the folder was opened.
@@ -170,6 +301,52 @@ pub struct Calendars {
     told: Option<Fault>,
     worker: Option<mpsc::Sender<Job>>,
     soon: Option<Task<()>>,
+}
+
+/// Hears of what changes in the calendars.
+struct Ear {
+    /// Only those hear of it who have one.
+    _store: Retained<EKEventStore>,
+    watch: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    _heard: Task<()>,
+}
+
+impl Ear {
+    fn new(cx: &mut Context<Library>) -> Self {
+        let (tell, mut told) = signals::unbounded();
+        let changed = RcBlock::new(move |_: NonNull<NSNotification>| {
+            tell.unbounded_send(()).ok();
+        });
+        let store = unsafe { EKEventStore::new() };
+        // SAFETY: The block is sent to the main queue, and so runs where it was made.
+        let watch = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(EKEventStoreChangedNotification),
+                Some(&store),
+                Some(&NSOperationQueue::mainQueue()),
+                &changed,
+            )
+        };
+        let heard = cx.spawn(async move |library, cx| {
+            while told.next().await.is_some() {
+                let looks = library.update(cx, |library, cx| {
+                    library.calendars.look = true;
+                    library.calendars_soon(cx);
+                });
+                if looks.is_err() {
+                    return;
+                }
+            }
+        });
+        Self { _store: store, watch, _heard: heard }
+    }
+}
+
+impl Drop for Ear {
+    fn drop(&mut self) {
+        // SAFETY: This is what `addObserverForName` gave back.
+        unsafe { NSNotificationCenter::defaultCenter().removeObserver(self.watch.as_ref()) };
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -193,6 +370,10 @@ impl Calendars {
                 calendar: text("calendar")?,
                 // There was no choice once.
                 made: link["made"].as_bool().unwrap_or(true),
+                // Nor were these remembered. Without them, what differs is put back.
+                known: link["known"].as_object().into_iter().flatten()
+                    .filter_map(|(page, shared)| Some((page.clone(), Shared::parse(shared)?)))
+                    .collect(),
             })
         });
         Self {
@@ -215,6 +396,8 @@ impl Calendars {
                 "view": link.view,
                 "calendar": link.calendar,
                 "made": link.made,
+                "known": link.known.iter().map(|(page, shared)| (page.clone(), shared.json()))
+                    .collect::<serde_json::Map<String, Json>>(),
             })
         }));
         if let Some(folder) = file.parent() {
@@ -281,11 +464,12 @@ impl Library {
                 .update(cx, |library, cx| {
                     library.calendars.pending.remove(&key);
                     match answer {
-                        Ok(Answer::Started(Target { id: calendar, made })) => {
+                        Ok(Answer::Started(Target { id: calendar, made }, known)) => {
                             let (database, view) = key.clone();
-                            library.calendars.links.push(Link { database, view, calendar, made });
+                            library.calendars.links.push(Link { database, view, calendar, made, known });
                             library.calendars.sent.insert(key, content);
                             library.calendars.told = None;
+                            library.calendars.ear.get_or_insert_with(|| Ear::new(cx));
                             library.save_calendars();
                         }
                         Ok(_) => {}
@@ -352,11 +536,13 @@ impl Library {
             cx.background_executor().timer(SOON).await;
             while library.update(cx, |library, cx| library.update_calendars(cx)).is_ok() {
                 cx.background_executor().timer(AGAIN).await;
+                library.update(cx, |library, _| library.calendars.look = true).ok();
             }
         }));
     }
 
     fn update_calendars(&mut self, cx: &mut Context<Self>) {
+        let look = std::mem::take(&mut self.calendars.look);
         for link in self.calendars.links.clone() {
             let key = link.key();
             if self.calendars.pending.contains(&key) {
@@ -373,35 +559,87 @@ impl Library {
                 }
                 continue;
             };
-            if self.calendars.sent.get(&key) == Some(&content) {
+            if !look && self.calendars.sent.get(&key) == Some(&content) {
+                continue;
+            }
+            // What is known to be shared has to be from after what is being done.
+            if !self.calendars.busy.insert(key.clone()) {
+                self.calendars.look = true;
                 continue;
             }
             self.calendars.sent.insert(key.clone(), content.clone());
-            let answer = self.calendars.ask(Work::Follow(link.target(), content));
+            let property = content.property.clone();
+            let answer = self.calendars.ask(Work::Follow(link.target(), content, link.known));
             cx.spawn(async move |library, cx| {
                 let answer = answer.await.unwrap_or_else(|_| Err("it gave no answer".into()));
                 library
-                    .update(cx, |library, cx| match answer {
-                        Ok(Answer::Gone) if library.calendars.shows(&key.0, &key.1) => {
-                            library.calendars.links.retain(|link| link.key() != key);
-                            library.calendars.sent.remove(&key);
-                            library.save_calendars();
-                            library.trouble = Some(Trouble::new(
-                                "A calendar that Quire filled is no longer in Apple Calendar.",
-                                "Its view is not shown there any more.",
-                            ));
-                            cx.notify();
+                    .update(cx, |library, cx| {
+                        library.calendars.busy.remove(&key);
+                        if library.calendars.look {
+                            library.calendars_soon(cx);
                         }
-                        Ok(_) => library.calendars.told = None,
-                        Err(error) => {
-                            library.calendars.sent.remove(&key);
-                            library.tell_calendar(error);
-                            cx.notify();
+                        match answer {
+                            Ok(Answer::Gone) if library.calendars.shows(&key.0, &key.1) => {
+                                library.calendars.links.retain(|link| link.key() != key);
+                                library.calendars.sent.remove(&key);
+                                library.save_calendars();
+                                library.trouble = Some(Trouble::new(
+                                    "A calendar that Quire filled is no longer in Apple Calendar.",
+                                    "Its view is not shown there any more.",
+                                ));
+                                cx.notify();
+                            }
+                            Ok(answer) => {
+                                library.calendars.told = None;
+                                library.calendars.ear.get_or_insert_with(|| Ear::new(cx));
+                                if let Answer::Followed(followed) = answer {
+                                    library.take_over(&key, property.as_deref(), followed, cx);
+                                }
+                            }
+                            Err(error) => {
+                                library.calendars.sent.remove(&key);
+                                library.tell_calendar(error);
+                                cx.notify();
+                            }
                         }
                     })
                     .ok();
             })
             .detach();
+        }
+    }
+}
+
+impl Library {
+    /// Gives rows the dates and titles that their events were given, and remembers what is now shared.
+    fn take_over(&mut self, key: &Key, property: Option<&str>, followed: Followed, cx: &mut Context<Self>) {
+        let (database, view) = key;
+        let Followed { mut known, changed } = followed;
+        let now = content(&self.workspace, database, view);
+        for Changed { was, range, title, shared } in changed {
+            // It may have been changed here in the meantime, which counts.
+            let still = now.as_ref().filter(|now| now.property.as_deref() == property);
+            if !still.is_some_and(|now| now.entries.contains(&was)) {
+                continue;
+            }
+            let page = was.page;
+            self.change(database, "take over what was changed in Apple Calendar", cx, |workspace| {
+                if let (Some(range), Some(property)) = (range, property) {
+                    workspace.set_value_in(database, &page, property, Value::Date(range))?;
+                }
+                title.as_ref().map_or(Ok(()), |title| workspace.rename(&page, title))
+            });
+            if title.is_some() {
+                // Pages that are open may be that one, or link to it.
+                cx.emit(Reloaded);
+            }
+            // If that failed, the event is put back, and it is not told again and again.
+            known.insert(page, shared);
+        }
+        let link = self.calendars.links.iter_mut().find(|link| link.key() == *key);
+        if let Some(link) = link.filter(|link| link.known != known) {
+            link.known = known;
+            self.save_calendars();
         }
     }
 }
@@ -417,7 +655,8 @@ enum Work {
     /// Tells where a view could go.
     Accounts,
     Start(Goal, Content),
-    Follow(Target, Content),
+    /// Along with what was shared last.
+    Follow(Target, Content, Known),
     Stop(Target),
 }
 
@@ -452,10 +691,29 @@ struct Account {
 
 enum Answer {
     Accounts(Vec<Account>),
-    Started(Target),
+    Started(Target, Known),
+    Followed(Followed),
     Done,
     /// Someone removed the calendar.
     Gone,
+}
+
+/// What came of bringing a calendar in line.
+#[derive(Default)]
+struct Followed {
+    known: Known,
+    /// What was changed there, which is left for the rows to follow.
+    changed: Vec<Changed>,
+}
+
+struct Changed {
+    /// What its row had then.
+    was: Entry,
+    /// What the row is to have, where that is something else.
+    range: Option<DateRange>,
+    title: Option<String>,
+    /// What is shared once it has.
+    shared: Shared,
 }
 
 /// Why there is no answer.
@@ -499,27 +757,26 @@ fn work(task: Work) -> Result<Answer, Fault> {
         Work::Accounts => Ok(Answer::Accounts(accounts(&store))),
         Work::Start(Goal::Into(id), content) => {
             let calendar = find(&id).ok_or("that calendar is no longer there")?;
-            follow(&store, &calendar, false, &content)?;
-            Ok(Answer::Started(Target { id, made: false }))
+            let followed = follow(&store, &calendar, false, &content, &Known::new())?;
+            Ok(Answer::Started(Target { id, made: false }, followed.known))
         }
         Work::Start(Goal::New(account), content) => {
             let calendar = make(&store, &account, &content.title)?;
             let id = unsafe { calendar.calendarIdentifier() }.to_string();
-            if let Err(error) = follow(&store, &calendar, true, &content) {
-                // An empty calendar that nobody knows of must not stay behind.
-                unsafe { store.reset() };
-                if let Some(calendar) = find(&id) {
-                    unsafe { store.removeCalendar_commit_error(&calendar, true) }.ok();
+            match follow(&store, &calendar, true, &content, &Known::new()) {
+                Ok(followed) => Ok(Answer::Started(Target { id, made: true }, followed.known)),
+                Err(error) => {
+                    // An empty calendar that nobody knows of must not stay behind.
+                    unsafe { store.reset() };
+                    if let Some(calendar) = find(&id) {
+                        unsafe { store.removeCalendar_commit_error(&calendar, true) }.ok();
+                    }
+                    Err(error.into())
                 }
-                return Err(error.into());
             }
-            Ok(Answer::Started(Target { id, made: true }))
         }
-        Work::Follow(Target { id, made }, content) => match find(&id) {
-            Some(calendar) => {
-                follow(&store, &calendar, made, &content)?;
-                Ok(Answer::Done)
-            }
+        Work::Follow(Target { id, made }, content, known) => match find(&id) {
+            Some(calendar) => Ok(Answer::Followed(follow(&store, &calendar, made, &content, &known)?)),
             None => Ok(Answer::Gone),
         },
         Work::Stop(Target { id, made }) => {
@@ -729,13 +986,16 @@ fn page_of_notes(notes: &str) -> Option<String> {
     page_of(&link[..end.unwrap_or(link.len())])
 }
 
-/// Brings a calendar in line with a view, touching only what differs.
+/// Brings a calendar in line with a view, touching only what differs. Events that were changed there since
+/// they last were as `known` are told and left alone.
 fn follow(
     store: &EKEventStore,
     calendar: &Retained<EKCalendar>,
     made: bool,
     content: &Content,
-) -> Result<(), String> {
+    known: &Known,
+) -> Result<Followed, String> {
+    let mut followed = Followed::default();
     if made && unsafe { calendar.title() }.to_string() != content.title {
         unsafe { calendar.setTitle(&NSString::from_str(&content.title)) };
         unsafe { store.saveCalendar_commit_error(calendar, false) }.map_err(say)?;
@@ -747,8 +1007,17 @@ fn follow(
         if entry.start.year() < FIRST_YEAR || entry.start.year() >= LAST_YEAR {
             continue;
         }
-        let event = ours.get_mut(&entry.page).and_then(Vec::pop);
+        let known = known.get(&entry.page);
+        let event = ours.get_mut(&entry.page).and_then(|events| pick(events, entry, known));
+        followed.known.insert(entry.page.clone(), entry.shared());
         if event.as_ref().is_some_and(|event| same(event, entry)) {
+            continue;
+        }
+        if let (Some(event), Some(known)) = (&event, known)
+            && let Some(changed) = changed_there(event, entry, known, content.property.is_some())
+        {
+            followed.known.insert(entry.page.clone(), known.clone());
+            followed.changed.push(changed);
             continue;
         }
         let event = event.unwrap_or_else(|| unsafe {
@@ -763,7 +1032,52 @@ fn follow(
     for event in ours.values().flatten() {
         unsafe { store.removeEvent_span_commit_error(event, EKSpan::FutureEvents, false) }.map_err(say)?;
     }
-    unsafe { store.commit() }.map_err(say)
+    unsafe { store.commit() }.map_err(say)?;
+    Ok(followed)
+}
+
+/// Takes the event of an entry out of all that lead to its page, as someone may have copied it.
+fn pick(events: &mut Vec<Retained<EKEvent>>, entry: &Entry, known: Option<&Shared>) -> Option<Retained<EKEvent>> {
+    let found = events.iter().position(|event| same(event, entry));
+    let found = found.or_else(|| events.iter().position(|event| Some(&shared_of(event)) == known));
+    match found {
+        Some(found) => Some(events.swap_remove(found)),
+        None => events.pop(),
+    }
+}
+
+fn title_of(event: &EKEvent) -> String {
+    // There is none if someone took it away, whatever the declaration says.
+    let title: Option<Retained<NSString>> = unsafe { msg_send![event, title] };
+    title.map(|title| clean(&title.to_string())).unwrap_or_default()
+}
+
+fn shared_of(event: &EKEvent) -> Shared {
+    let span = unsafe { Span::new(event.isAllDay(), &event.startDate(), &event.endDate()) };
+    Shared { span, title: title_of(event) }
+}
+
+/// What was changed of an event in the calendar, and not of its row as well. `known` is what they last
+/// shared, and `dated` whether the row can be given another date.
+fn changed_there(event: &EKEvent, entry: &Entry, known: &Shared, dated: bool) -> Option<Changed> {
+    let (here, there) = (entry.shared(), shared_of(event));
+    // One that repeats has no single date to take.
+    let moves = dated && here.span == known.span && there.span != known.span;
+    let range = (moves && !unsafe { event.hasRecurrenceRules() }).then(|| {
+        let (all_day, start, end) = unsafe { (event.isAllDay(), event.startDate(), event.endDate()) };
+        moved(entry.range, all_day, local(&start), local(&end))
+    });
+    // Files that are no notes keep their names, and so do rows whose event has none any more.
+    let renames = here.title == known.title && there.title != known.title && !there.title.is_empty();
+    let title = (renames && file_of(&entry.page).is_none()).then(|| there.title.clone());
+    if range.is_none() && title.is_none() {
+        return None;
+    }
+    let shared = Shared {
+        span: if range.is_some() { there.span } else { known.span },
+        title: title.clone().unwrap_or_else(|| known.title.clone()),
+    };
+    Some(Changed { was: entry.clone(), range, title, shared })
 }
 
 fn fill(event: &EKEvent, entry: &Entry, made: bool) {
@@ -781,9 +1095,8 @@ fn fill(event: &EKEvent, entry: &Entry, made: bool) {
 }
 
 fn same(event: &EKEvent, entry: &Entry) -> bool {
-    let (title, all_day, start, end) =
-        unsafe { (event.title(), event.isAllDay(), event.startDate(), event.endDate()) };
-    if title.to_string() != entry.title || all_day != entry.all_day {
+    let (all_day, start, end) = unsafe { (event.isAllDay(), event.startDate(), event.endDate()) };
+    if title_of(event) != clean(&entry.title) || all_day != entry.all_day {
         return false;
     }
     let near = |date: &NSDate, wanted: NaiveDateTime| {
@@ -916,6 +1229,119 @@ mod tests {
     }
 
     #[test]
+    fn what_is_shared_is_remembered() {
+        for text in ["2026-12-24", "2026-12-24/2027-01-02", "2026-12-24T18:00", "1969-12-24T18:00"] {
+            let shared = Entry::new("p", "“T”", range(text)).shared();
+            assert_eq!(Shared::parse(&shared.json()), Some(shared), "{text}");
+        }
+        assert_eq!(Span::parse("2026-12-24"), None);
+        assert_eq!(Span::parse("soon/later"), None);
+    }
+
+    #[test]
+    fn a_moved_event_gives_its_row_a_date() {
+        // What the row has, the event after it was moved, and what the row has then.
+        for (old, new, wanted) in [
+            ("2026-12-24", "2026-12-26", "2026-12-26"),
+            ("2026-12-24", "2026-12-24/2026-12-26", "2026-12-24/2026-12-26"),
+            ("2026-12-24/2026-12-26", "2026-12-26", "2026-12-26"),
+            // Without an end it goes on for an hour, and only has one once it goes on for longer.
+            ("2026-12-24T18:00", "2026-12-25T09:30", "2026-12-25T09:30"),
+            ("2026-12-24T18:00", "2026-12-24T18:00/2026-12-24T20:30", "2026-12-24T18:00/2026-12-24T20:30"),
+            ("2026-12-24T18:00/2026-12-24T20:00", "2026-12-24T18:00/2026-12-24T19:00", "2026-12-24T18:00/2026-12-24T19:00"),
+            ("2026-12-24T18:00/2026-12-25", "2026-12-24T19:00/2026-12-25", "2026-12-24T19:00/2026-12-25"),
+            ("2026-12-24T18:00/2026-12-25", "2026-12-24T18:00/2026-12-25T12:00", "2026-12-24T18:00/2026-12-25T12:00"),
+            // From a whole day to a time, and back.
+            ("2026-12-24", "2026-12-24T10:00", "2026-12-24T10:00"),
+            ("2026-12-24T18:00/2026-12-24T20:00", "2026-12-24", "2026-12-24"),
+        ] {
+            let store = unsafe { EKEventStore::new() };
+            let event = unsafe { EKEvent::eventWithEventStore(&store) };
+            let (entry, there) = (Entry::new("p", "T", range(old)), Entry::new("p", "T", range(new)));
+            let known = entry.shared();
+            fill(&event, &entry, true);
+            assert!(changed_there(&event, &entry, &known, true).is_none(), "{old}");
+            fill(&event, &there, true);
+            let changed = changed_there(&event, &entry, &known, true).unwrap();
+            assert_eq!((changed.range, &changed.title), (Some(range(wanted)), &None), "{old} to {new}");
+            // The row has it then, and there is nothing left to do.
+            assert_eq!(Entry::new("p", "T", range(wanted)).shared(), changed.shared, "{old} to {new}");
+            // Changed on both sides, or not to be changed here: that of the row counts.
+            let both = Entry::new("p", "T", range("2026-11-01"));
+            assert!(changed_there(&event, &both, &known, true).is_none());
+            assert!(changed_there(&event, &entry, &known, false).is_none());
+        }
+    }
+
+    #[test]
+    fn a_renamed_event_gives_its_row_a_title() {
+        let store = unsafe { EKEventStore::new() };
+        let event = unsafe { EKEvent::eventWithEventStore(&store) };
+        let entry = |title: &str, date: &str| Entry::new("p", title, range(date));
+        let milk = entry("Milk", "2026-12-24");
+        let known = milk.shared();
+        let name = |title: Option<&str>| unsafe {
+            event.setTitle(title.map(NSString::from_str).as_deref());
+        };
+        fill(&event, &milk, true);
+        name(Some(" Oat milk\n"));
+        let changed = changed_there(&event, &milk, &known, true).unwrap();
+        assert_eq!((changed.range, changed.title.as_deref()), (None, Some("Oat milk")));
+        assert_eq!(changed.shared, entry("Oat milk", "2026-12-24").shared());
+        // Nothing but room around it is no other title.
+        name(Some("Milk "));
+        assert!(same(&event, &milk));
+        // Without one, or with another one here as well, that of the row counts.
+        for none in [None, Some(""), Some("  ")] {
+            name(none);
+            assert!(!same(&event, &milk));
+            assert!(changed_there(&event, &milk, &known, true).is_none());
+        }
+        name(Some("Oat milk"));
+        assert!(changed_there(&event, &entry("Soy milk", "2026-12-24"), &known, true).is_none());
+        // A file that is no note keeps its name.
+        let file = Entry { page: "file:a.pdf".into(), ..milk.clone() };
+        assert!(changed_there(&event, &file, &known, true).is_none());
+        // Renamed there and moved here: each side has something to follow.
+        let changed = changed_there(&event, &entry("Milk", "2026-12-30"), &known, true).unwrap();
+        assert_eq!((changed.range, changed.title.as_deref()), (None, Some("Oat milk")));
+        assert_eq!(changed.shared.span, known.span);
+        // Both at once.
+        fill(&event, &entry("Oat milk", "2026-12-26"), true);
+        let changed = changed_there(&event, &milk, &known, true).unwrap();
+        assert_eq!((changed.range, changed.title.as_deref()), (Some(range("2026-12-26")), Some("Oat milk")));
+    }
+
+    #[test]
+    fn a_copy_of_an_event_does_not_move_its_row() {
+        let store = unsafe { EKEventStore::new() };
+        let event = |text: &str| {
+            let event = unsafe { EKEvent::eventWithEventStore(&store) };
+            fill(&event, &Entry::new("p", "T", range(text)), true);
+            event
+        };
+        let entry = Entry::new("p", "T", range("2026-12-24"));
+        let mut events = vec![event("2026-12-24"), event("2026-12-30")];
+        let picked = pick(&mut events, &entry, Some(&entry.shared())).unwrap();
+        assert!(same(&picked, &entry));
+        assert_eq!(events.len(), 1);
+        // The row was changed here: the one it had is the one to follow it.
+        let mut events = vec![event("2026-12-24"), event("2026-12-30")];
+        let changed = Entry::new("p", "T", range("2026-12-28"));
+        let picked = pick(&mut events, &changed, Some(&entry.shared())).unwrap();
+        assert_eq!(shared_of(&picked), entry.shared());
+    }
+
+    #[test]
+    fn a_whole_day_may_end_as_the_next_begins() {
+        let day = |text: &str| at(Stamp::parse(text).unwrap());
+        let last = |start, end| last_day(day(start), day(end)).to_string();
+        assert_eq!(last("2026-12-24", "2026-12-25"), "2026-12-24");
+        assert_eq!(last("2026-12-24", "2026-12-24"), "2026-12-24");
+        assert_eq!(last("2026-12-24", "2026-12-25T23:59"), "2026-12-25");
+    }
+
+    #[test]
     fn a_view_shows_its_dated_rows() {
         let folder = std::env::temp_dir().join(format!("quire-calendar-{}", quire_core::fresh_id()));
         let mut workspace = Workspace::open(&folder).unwrap();
@@ -941,6 +1367,7 @@ mod tests {
         assert_eq!(shown.title, "Quire – Exams");
         let titles: Vec<_> = shown.entries.iter().map(|entry| entry.title.as_str()).collect();
         assert_eq!(titles, ["Greek"]);
+        assert_eq!(shown.property.as_ref(), Some(&due));
         workspace.update_database(&exams, |database| database.views[1].name = "Term".into()).unwrap();
         assert_eq!(content(&workspace, &exams, &id).unwrap().title, "Quire – Exams: Term");
         assert_eq!(content(&workspace, &exams, "gone"), None);
