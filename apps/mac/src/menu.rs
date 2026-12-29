@@ -158,7 +158,10 @@ pub fn plain_menu_on(
     };
     native_context_menu(id, child).entries_at(move |_, window, cx| {
         let at = window.mouse_position();
-        let reached = place.borrow().as_ref().is_some_and(|place| place.is_hovered_at(at, window));
+        let reached = place
+            .borrow()
+            .as_ref()
+            .is_some_and(|place| place.is_hovered_at(at, window));
         // Without entries it does not open.
         if reached { entries(cx) } else { Vec::new() }
     })

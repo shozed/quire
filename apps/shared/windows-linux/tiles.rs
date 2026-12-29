@@ -1,17 +1,18 @@
 //! Large buttons in the pane of pages, two beside each other, as Reminders has them on the Mac.
 
 use gpui::{
-    AnyElement, Background, Bounds, Font, FontWeight, Hsla, IntoElement, Pixels, Rgba, Role, SharedString,
-    TextRun, Window, black, div, linear_color_stop, linear_gradient, point, prelude::*, px, size, white,
+    black, div, linear_color_stop, linear_gradient, point, prelude::*, px, size, white, AnyElement,
+    Background, Bounds, Font, FontWeight, Hsla, IntoElement, Pixels, Rgba, Role, SharedString,
+    TextRun, Window,
 };
-use quire_core::Color;
 use quire_core::date::Stamp;
 use quire_core::store::{Node, Overview, Workspace};
+use quire_core::Color;
 
 use crate::controls::hinted_below;
-use crate::ink::{Icon, icon_of};
-use quire_core::tabs::Place;
+use crate::ink::{icon_of, Icon};
 use crate::{agenda, prefs, theme};
+use quire_core::tabs::Place;
 
 const HEIGHT: f32 = 60.;
 /// Between two of them, and to the edges of the pane.
@@ -33,8 +34,14 @@ const COLORS: [Color; 4] = [Color::Orange, Color::Green, Color::Purple, Color::P
 fn turns<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<Color> {
     let mut taken: Vec<Color> = Vec::new();
     for id in ids {
-        let first = id.bytes().fold(0, |sum, byte| (sum * 31 + usize::from(byte)) % 65_521);
-        let mut from = COLORS.iter().cycle().skip(first % COLORS.len()).take(COLORS.len());
+        let first = id
+            .bytes()
+            .fold(0, |sum, byte| (sum * 31 + usize::from(byte)) % 65_521);
+        let mut from = COLORS
+            .iter()
+            .cycle()
+            .skip(first % COLORS.len())
+            .take(COLORS.len());
         let free = from.find(|color| !taken.contains(color));
         taken.push(*free.unwrap_or(&COLORS[first % COLORS.len()]));
     }
@@ -71,7 +78,10 @@ pub fn overviews(workspace: &Workspace) -> Vec<Tile> {
             },
             color: own.unwrap_or(usual),
             own,
-            count: prefs::get().tiles.counts.then(|| agenda::count(workspace, overview)),
+            count: prefs::get()
+                .tiles
+                .counts
+                .then(|| agenda::count(workspace, overview)),
             database: false,
         })
     };
@@ -118,13 +128,21 @@ pub fn height_of(count: usize) -> f32 {
 pub fn place(index: usize, width: f32) -> Bounds<Pixels> {
     let (row, column) = ((index / 2) as f32, (index % 2) as f32);
     let wide = (width - 2. * MARGIN - GAP) / 2.;
-    let origin = point(px(MARGIN + column * (wide + GAP)), px(AROUND + row * (HEIGHT + GAP)));
+    let origin = point(
+        px(MARGIN + column * (wide + GAP)),
+        px(AROUND + row * (HEIGHT + GAP)),
+    );
     Bounds::new(origin, size(px(wide), px(HEIGHT)))
 }
 
 fn blend(own: Rgba, part: f32, with: f32) -> Rgba {
     let mix = |own: f32| own + (with - own) * part;
-    Rgba { r: mix(own.r), g: mix(own.g), b: mix(own.b), a: own.a }
+    Rgba {
+        r: mix(own.r),
+        g: mix(own.g),
+        b: mix(own.b),
+        a: own.a,
+    }
 }
 
 /// A colour that white can be read on, lighter towards one corner as if there were a light above it.
@@ -136,7 +154,11 @@ fn shine(color: Hsla) -> Background {
         false => (own, 0.),
     };
     let shade = |share: f32| blend(own, (share - less).max(0.), 1.);
-    linear_gradient(145., linear_color_stop(shade(0.3), 0.), linear_color_stop(shade(0.08), 1.))
+    linear_gradient(
+        145.,
+        linear_color_stop(shade(0.3), 0.),
+        linear_color_stop(shade(0.08), 1.),
+    )
 }
 
 impl Tile {
@@ -145,7 +167,10 @@ impl Tile {
         let title = SharedString::from(self.title.replace('\n', " "));
         let run = TextRun {
             len: title.len(),
-            font: Font { weight: FontWeight::SEMIBOLD, ..window.text_style().font() },
+            font: Font {
+                weight: FontWeight::SEMIBOLD,
+                ..window.text_style().font()
+            },
             color: white(),
             background_color: None,
             underline: None,
@@ -164,7 +189,10 @@ impl Tile {
         click: impl Fn(&mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
         let count = self.count.map(|count| {
-            div().text_size(px(17.)).font_weight(FontWeight::BOLD).child(count.to_string())
+            div()
+                .text_size(px(17.))
+                .font_weight(FontWeight::BOLD)
+                .child(count.to_string())
         });
         let top = div()
             .flex()
@@ -212,7 +240,12 @@ impl Tile {
             .child(shade);
         // What is all there need not be said again.
         let face = if self.is_cut(width, window) {
-            hinted_below(format!("tile-hint-{}", self.id), self.title.clone().into(), place(0, width).size, face)
+            hinted_below(
+                format!("tile-hint-{}", self.id),
+                self.title.clone().into(),
+                place(0, width).size,
+                face,
+            )
         } else {
             face.into_any_element()
         };
@@ -223,7 +256,12 @@ impl Tile {
                 .rounded(theme::overlay_corner() + px(RING))
                 .bg(theme::label().opacity(0.2))
         });
-        div().relative().size_full().children(ring).child(face).into_any_element()
+        div()
+            .relative()
+            .size_full()
+            .children(ring)
+            .child(face)
+            .into_any_element()
     }
 }
 
@@ -231,7 +269,13 @@ impl Tile {
 pub fn grid(tiles: Vec<AnyElement>, width: f32) -> impl IntoElement {
     let tiles = tiles.into_iter().enumerate().map(|(index, tile)| {
         let Bounds { origin, size } = place(index, width);
-        div().absolute().left(origin.x).top(origin.y).w(size.width).h(size.height).child(tile)
+        div()
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .w(size.width)
+            .h(size.height)
+            .child(tile)
     });
     div().relative().size_full().children(tiles)
 }
@@ -244,7 +288,10 @@ mod tests {
     fn colours_differ_and_the_first_stay_when_the_last_goes() {
         let ids = ["a1", "b2", "c3", "d4", "e5", "f6", "g7"];
         let all = turns(ids);
-        assert!((0..COLORS.len()).all(|index| !all[..index].contains(&all[index])), "{all:?}");
+        assert!(
+            (0..COLORS.len()).all(|index| !all[..index].contains(&all[index])),
+            "{all:?}"
+        );
         assert_eq!(turns(ids[..3].iter().copied()), all[..3]);
         assert_eq!(turns(["a1"]), all[..1]);
         assert_eq!(turns(["c3"]), turns(["c3", "zz"])[..1]);

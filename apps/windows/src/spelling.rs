@@ -68,20 +68,37 @@ fn judge(text: &str, answers: &[Vec<Range<usize>>]) -> (usize, Vec<Range<usize>>
         .iter()
         .map(|words| {
             let words = words.iter().map(|word| found((word.start, word.end)));
-            words.filter(|word| !word.is_empty() && !is_right(&text[word.clone()])).collect()
+            words
+                .filter(|word| !word.is_empty() && !is_right(&text[word.clone()]))
+                .collect()
         })
         .collect();
     // The language that it fits best. Of several, that which comes first for the user.
-    let Some((own, words)) = wrong.iter().enumerate().min_by_key(|(_, words)| words.len()) else {
+    let Some((own, words)) = wrong
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, words)| words.len())
+    else {
         return (0, Vec::new());
     };
     if text.split_whitespace().count() >= FEW {
         return (own, words.clone());
     }
     let everywhere = |word: &Range<usize>| {
-        wrong.iter().all(|words| words.iter().any(|other| other.start < word.end && word.start < other.end))
+        wrong.iter().all(|words| {
+            words
+                .iter()
+                .any(|other| other.start < word.end && word.start < other.end)
+        })
     };
-    (own, words.iter().filter(|word| everywhere(word)).cloned().collect())
+    (
+        own,
+        words
+            .iter()
+            .filter(|word| everywhere(word))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// What is known of the spelling of the texts in a view.
@@ -93,8 +110,7 @@ impl<K> Default for Spelling<K> {
     }
 }
 
-impl<K: Eq + Hash> Spelling<K> {
-}
+impl<K: Eq + Hash> Spelling<K> {}
 
 /// What can be done about a word that is wrong.
 #[derive(Clone, Debug, PartialEq)]
@@ -105,8 +121,7 @@ pub enum Mend {
     Learn(String),
 }
 
-impl Mend {
-}
+impl Mend {}
 
 /// The rows that a menu starts with on a word that is wrong, as they are elsewhere in Windows.
 pub fn menu<T>(text: &RichText, word: Range<usize>, pick: impl Fn(Mend) -> T) -> Menu<T> {
@@ -149,17 +164,21 @@ mod dictionaries {
     type Answers = Vec<Vec<Range<usize>>>;
 
     /// A thread for those that can wait. It is there until the app ends.
-    static ASIDE: LazyLock<Sender<(Vec<String>, oneshot::Sender<Vec<Answers>>)>> = LazyLock::new(|| {
-        let (ask, asked) = mpsc::channel::<(Vec<String>, oneshot::Sender<Vec<Answers>>)>();
-        std::thread::spawn(move || {
-            // SAFETY: this thread is the app's own, and has not been set up yet.
-            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok();
-            for (texts, tell) in asked {
-                tell.send(texts.iter().map(|text| check(text)).collect()).ok();
-            }
+    static ASIDE: LazyLock<Sender<(Vec<String>, oneshot::Sender<Vec<Answers>>)>> =
+        LazyLock::new(|| {
+            let (ask, asked) = mpsc::channel::<(Vec<String>, oneshot::Sender<Vec<Answers>>)>();
+            std::thread::spawn(move || {
+                // SAFETY: this thread is the app's own, and has not been set up yet.
+                unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                    .ok()
+                    .ok();
+                for (texts, tell) in asked {
+                    tell.send(texts.iter().map(|text| check(text)).collect())
+                        .ok();
+                }
+            });
+            ask
         });
-        ask
-    });
 
     thread_local! {
         /// One for each language of the user's, in their order. They belong to their thread, and are not let
@@ -173,9 +192,14 @@ mod dictionaries {
     fn all() -> Result<Vec<ISpellChecker>> {
         // SAFETY: what is handed over lives until each call returns.
         unsafe {
-            let factory: ISpellCheckerFactory = CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER)?;
+            let factory: ISpellCheckerFactory =
+                CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER)?;
             let make = |tag: &HSTRING| {
-                factory.IsSupported(tag).ok()?.as_bool().then(|| factory.CreateSpellChecker(tag).ok())?
+                factory
+                    .IsSupported(tag)
+                    .ok()?
+                    .as_bool()
+                    .then(|| factory.CreateSpellChecker(tag).ok())?
             };
             let languages = GlobalizationPreferences::Languages()?;
             let own: Vec<_> = languages.into_iter().filter_map(|tag| make(&tag)).collect();
@@ -195,7 +219,11 @@ mod dictionaries {
     /// What each language has against a text.
     pub fn check(text: &str) -> Answers {
         let text = HSTRING::from(text);
-        OWN.with(|own| own.iter().map(|checker| wrong(checker, &text).unwrap_or_default()).collect())
+        OWN.with(|own| {
+            own.iter()
+                .map(|checker| wrong(checker, &text).unwrap_or_default())
+                .collect()
+        })
     }
 
     fn wrong(checker: &ISpellChecker, text: &HSTRING) -> Result<Vec<Range<usize>>> {
@@ -220,7 +248,11 @@ mod dictionaries {
 
     /// What a word could be in the language at this place.
     pub fn guesses(language: usize, word: &str) -> Vec<String> {
-        OWN.with(|own| own.get(language).and_then(|checker| suggest(checker, word).ok()).unwrap_or_default())
+        OWN.with(|own| {
+            own.get(language)
+                .and_then(|checker| suggest(checker, word).ok())
+                .unwrap_or_default()
+        })
     }
 
     fn suggest(checker: &ISpellChecker, word: &str) -> Result<Vec<String>> {
@@ -263,7 +295,8 @@ mod dictionaries {
 
     pub fn ask(texts: Vec<String>) -> oneshot::Receiver<Vec<Answers>> {
         let (tell, told) = oneshot::channel();
-        tell.send(texts.iter().map(|text| check(text)).collect()).ok();
+        tell.send(texts.iter().map(|text| check(text)).collect())
+            .ok();
         told
     }
 
@@ -286,7 +319,10 @@ mod tests {
     fn a_text_is_in_the_language_that_it_fits_best() {
         let long = "das ist ein ganzer Satz";
         let english = vec![0..3, 8..11, 12..18];
-        assert_eq!(judge(long, &[english.clone(), vec![19..23]]), (1, vec![19..23]));
+        assert_eq!(
+            judge(long, &[english.clone(), vec![19..23]]),
+            (1, vec![19..23])
+        );
         // Both fit as well, so it is in the first.
         assert_eq!(judge(long, &[vec![0..3], vec![19..23]]), (0, vec![0..3]));
         // Of a few words, those are wrong that are in no language.
@@ -301,7 +337,9 @@ mod tests {
     fn windows_knows_what_is_wrong() {
         // The tests have a thread each, which nobody has set up.
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().unwrap();
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .unwrap();
         let text = "the cat zzqwx on the mat";
         assert_eq!(judge(text, &dictionaries::check(text)).1, [8..13]);
         let told = dictionaries::ask(vec![text.into(), "the cat".into()]);
@@ -316,7 +354,10 @@ mod tests {
         let old = "teh cat sta on teh mat";
         let words = [0..3, 8..11, 15..18];
         // Typed in the middle, and all after it moves along.
-        assert_eq!(carry(old, &words, "teh cat stay on teh mat"), [0..3, 16..19]);
+        assert_eq!(
+            carry(old, &words, "teh cat stay on teh mat"),
+            [0..3, 16..19]
+        );
         assert_eq!(carry(old, &words, "teh cat sta on teh mat now"), words);
         assert_eq!(carry(old, &words, "cat sta on teh mat"), [4..7, 11..14]);
         assert!(carry(old, &words, "").is_empty());

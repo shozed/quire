@@ -10,8 +10,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSPrintInfo, NSPrintJobSavingURL,
-    NSPaperOrientation, NSPrintOperation, NSPrintSaveJob,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSApplication,
+    NSPaperOrientation, NSPrintInfo, NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob,
 };
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSCopying, NSObject, NSObjectProtocol, NSString, NSURL};
@@ -50,7 +50,9 @@ define_class!(
 
 impl Printed {
     fn new(told: oneshot::Sender<bool>, main: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(main).set_ivars(Told { told: Cell::new(Some(told)) });
+        let this = Self::alloc(main).set_ivars(Told {
+            told: Cell::new(Some(told)),
+        });
         // SAFETY: this is what `NSObject` starts with.
         unsafe { msg_send![super(this), init] }
     }
@@ -60,7 +62,10 @@ impl Printed {
 pub async fn write(html: &str, on: Sheet, to: &Path, cx: &AsyncApp) -> Result<(), String> {
     let main = MainThreadMarker::new().ok_or("this is not the main thread")?;
     let app = NSApplication::sharedApplication(main);
-    let window = app.mainWindow().or_else(|| app.keyWindow()).ok_or("there is no window")?;
+    let window = app
+        .mainWindow()
+        .or_else(|| app.keyWindow())
+        .ok_or("there is no window")?;
     let info = NSPrintInfo::sharedPrintInfo().copy();
     info.setPaperSize(on.paper().size());
     info.setOrientation(match on.landscape {
@@ -84,7 +89,9 @@ pub async fn write(html: &str, on: Sheet, to: &Path, cx: &AsyncApp) -> Result<()
     // SAFETY: all of this is on the main thread.
     let web = unsafe {
         let configuration = WKWebViewConfiguration::new(main);
-        configuration.defaultWebpagePreferences().setAllowsContentJavaScript(false);
+        configuration
+            .defaultWebpagePreferences()
+            .setAllowsContentJavaScript(false);
         WKWebView::initWithFrame_configuration(WKWebView::alloc(main), sheet, &configuration)
     };
     // Paper is white, also at night.
@@ -123,5 +130,9 @@ pub async fn write(html: &str, on: Sheet, to: &Path, cx: &AsyncApp) -> Result<()
     let success = done.await.unwrap_or(false);
     // They are needed up to here.
     drop((operation, web, printed));
-    if success && to.exists() { Ok(()) } else { Err("the PDF could not be written".into()) }
+    if success && to.exists() {
+        Ok(())
+    } else {
+        Err("the PDF could not be written".into())
+    }
 }

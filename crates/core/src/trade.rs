@@ -47,7 +47,12 @@ pub fn equations(workspace: &Workspace, id: &str) -> Vec<(String, bool)> {
 }
 
 /// `scale` is how much larger than usual all of it is.
-pub fn page_with(workspace: &Workspace, id: &str, scale: f64, equations: html::Equations) -> String {
+pub fn page_with(
+    workspace: &Workspace,
+    id: &str,
+    scale: f64,
+    equations: html::Equations,
+) -> String {
     let node = workspace.node(id);
     let title = html::escape(node.map_or("", |node| node.title()));
     let icon = node
@@ -62,7 +67,11 @@ pub fn page_with(workspace: &Workspace, id: &str, scale: f64, equations: html::E
         Typeface::Mono => "font-family:ui-monospace,Menlo,monospace;",
     };
     let zoom = if look.small_text { 0.88 * scale } else { scale };
-    let small = if zoom == 1. { String::new() } else { format!("zoom:{zoom:.3};") };
+    let small = if zoom == 1. {
+        String::new()
+    } else {
+        format!("zoom:{zoom:.3};")
+    };
     format!(
         "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n\
@@ -136,9 +145,7 @@ fn typed(kind: &PropertyKind, cell: &str) -> Value {
     }
     match kind {
         PropertyKind::Number { .. } => cell.parse().map_or(Value::Empty, Value::Number),
-        PropertyKind::Date => {
-            crate::date::DateRange::parse(cell).map_or(Value::Empty, Value::Date)
-        }
+        PropertyKind::Date => crate::date::DateRange::parse(cell).map_or(Value::Empty, Value::Date),
         PropertyKind::Checkbox => {
             Value::Checked(["yes", "true"].contains(&cell.to_lowercase().as_str()))
         }

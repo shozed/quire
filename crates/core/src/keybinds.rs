@@ -115,7 +115,9 @@ impl Key {
         let text = text.trim().to_lowercase();
         let mut key = Self::default();
         let mut rest = text.as_str();
-        while let Some((word, after)) = rest.split_once('-').filter(|(word, after)| !word.is_empty() && !after.is_empty())
+        while let Some((word, after)) = rest
+            .split_once('-')
+            .filter(|(word, after)| !word.is_empty() && !after.is_empty())
         {
             match word {
                 "mod" if system == System::Mac => key.command = true,
@@ -134,12 +136,17 @@ impl Key {
     /// Whether there is such a key. Those that are only held down are none.
     fn is_known(&self) -> bool {
         let mut letters = self.name.chars();
-        let single = letters.next().is_some_and(|letter| !letter.is_whitespace() && !letter.is_control());
+        let single = letters
+            .next()
+            .is_some_and(|letter| !letter.is_whitespace() && !letter.is_control());
         (single && letters.next().is_none()) || self.is_function() || self.named().is_some()
     }
 
     fn is_function(&self) -> bool {
-        let number = self.name.strip_prefix('f').and_then(|number| number.parse::<u8>().ok());
+        let number = self
+            .name
+            .strip_prefix('f')
+            .and_then(|number| number.parse::<u8>().ok());
         number.is_some_and(|number| (1..=24).contains(&number))
     }
 
@@ -157,7 +164,11 @@ impl Key {
             (self.alt, "alt-"),
             (self.shift, "shift-"),
         ];
-        let held: String = held.into_iter().filter(|(held, _)| *held).map(|(_, word)| word).collect();
+        let held: String = held
+            .into_iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, word)| word)
+            .collect();
         held + &self.name
     }
 
@@ -165,11 +176,25 @@ impl Key {
     pub fn shown(&self, system: System) -> String {
         let mac = system == System::Mac;
         let held = if mac {
-            [(self.control, "⌃"), (self.alt, "⌥"), (self.shift, "⇧"), (self.command, "⌘")]
+            [
+                (self.control, "⌃"),
+                (self.alt, "⌥"),
+                (self.shift, "⇧"),
+                (self.command, "⌘"),
+            ]
         } else {
-            [(self.command, "Super+"), (self.control, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+")]
+            [
+                (self.command, "Super+"),
+                (self.control, "Ctrl+"),
+                (self.alt, "Alt+"),
+                (self.shift, "Shift+"),
+            ]
         };
-        let held: String = held.into_iter().filter(|(held, _)| *held).map(|(_, word)| word).collect();
+        let held: String = held
+            .into_iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, word)| word)
+            .collect();
         held + &match self.named() {
             Some((_, name, sign)) => (if mac { *sign } else { *name }).to_owned(),
             None => self.name.to_uppercase(),
@@ -179,8 +204,17 @@ impl Key {
     /// What GPUI is to listen for: the key, and also how else a system may tell of it.
     pub fn bound(&self) -> Vec<String> {
         let write = |key: &Self| {
-            let held = [(key.control, "ctrl-"), (key.alt, "alt-"), (key.shift, "shift-"), (key.command, "cmd-")];
-            let held: String = held.into_iter().filter(|(held, _)| *held).map(|(_, word)| word).collect();
+            let held = [
+                (key.control, "ctrl-"),
+                (key.alt, "alt-"),
+                (key.shift, "shift-"),
+                (key.command, "cmd-"),
+            ];
+            let held: String = held
+                .into_iter()
+                .filter(|(held, _)| *held)
+                .map(|(_, word)| word)
+                .collect();
             held + &key.name
         };
         let mut all = vec![write(self)];
@@ -190,7 +224,11 @@ impl Key {
         } else if self.shift
             && let Some((_, shifted)) = SHIFTED.iter().find(|(name, _)| *name == self.name)
         {
-            all.push(write(&Self { shift: false, name: (*shifted).to_owned(), ..self.clone() }));
+            all.push(write(&Self {
+                shift: false,
+                name: (*shifted).to_owned(),
+                ..self.clone()
+            }));
         }
         all
     }
@@ -198,7 +236,11 @@ impl Key {
     /// With Shift and `/` instead of `?`.
     fn plain(&self) -> Self {
         match SHIFTED.iter().find(|(_, shifted)| *shifted == self.name) {
-            Some((name, _)) => Self { shift: true, name: (*name).to_owned(), ..self.clone() },
+            Some((name, _)) => Self {
+                shift: true,
+                name: (*name).to_owned(),
+                ..self.clone()
+            },
             None => self.clone(),
         }
     }
@@ -210,7 +252,9 @@ impl Key {
     /// Whether a command may have it.
     pub fn check(&self, system: System) -> Result<(), Refusal> {
         let among = |keys: &str| {
-            keys.split_whitespace().filter_map(|key| Self::parse(key, system)).any(|key| key.is_like(self))
+            keys.split_whitespace()
+                .filter_map(|key| Self::parse(key, system))
+                .any(|key| key.is_like(self))
         };
         let (text, own) = match system {
             System::Mac => (MAC_TEXT, MAC_OWN),
@@ -226,9 +270,17 @@ impl Key {
         let held = match system {
             // ⌥ alone is for the letters that are not on the keyboard.
             System::Mac => self.command || self.control || (self.alt && self.named().is_some()),
-            _ => self.control || self.alt || (self.shift && matches!(self.name.as_str(), "insert" | "delete")),
+            _ => {
+                self.control
+                    || self.alt
+                    || (self.shift && matches!(self.name.as_str(), "insert" | "delete"))
+            }
         };
-        if held || self.is_function() { Ok(()) } else { Err(Refusal::Typing) }
+        if held || self.is_function() {
+            Ok(())
+        } else {
+            Err(Refusal::Typing)
+        }
     }
 }
 
@@ -248,7 +300,8 @@ const MAC_OWN: &str = "cmd-q cmd-h cmd-alt-h cmd-m cmd-alt-m cmd-tab cmd-shift-t
     cmd-shift-3 cmd-shift-4 cmd-shift-5 ctrl-up ctrl-down ctrl-left ctrl-right";
 const WINDOWS_OWN: &str = "alt-f4 alt-tab alt-shift-tab alt-space alt-escape ctrl-escape ctrl-shift-escape \
     ctrl-alt-delete f10 shift-f10";
-const LINUX_OWN: &str = "alt-f4 alt-tab alt-shift-tab alt-space alt-escape ctrl-alt-delete shift-f10";
+const LINUX_OWN: &str =
+    "alt-f4 alt-tab alt-shift-tab alt-space alt-escape ctrl-alt-delete shift-f10";
 
 /// Something that keys can ask for.
 #[derive(Debug, PartialEq)]
@@ -274,7 +327,9 @@ impl Command {
     /// The keys that it has if nobody chooses others.
     pub fn usual(&self, system: System) -> Vec<Key> {
         let keys = self.keys[system as usize].unwrap_or_default();
-        keys.split_whitespace().filter_map(|key| Key::parse(key, system)).collect()
+        keys.split_whitespace()
+            .filter_map(|key| Key::parse(key, system))
+            .collect()
     }
 }
 
@@ -286,7 +341,12 @@ const fn command(
     mac: &'static str,
     others: &'static str,
 ) -> Command {
-    Command { id, group, title, keys: [Some(mac), Some(others), Some(others)] }
+    Command {
+        id,
+        group,
+        title,
+        keys: [Some(mac), Some(others), Some(others)],
+    }
 }
 
 const PAGES: &str = "Pages";
@@ -300,16 +360,40 @@ const BLOCKS: &str = "Blocks";
 /// In the order in which they are shown, those of a group together.
 static COMMANDS: [Command; 86] = [
     command(PAGES, "NewPage", "New Page", "mod-n", "mod-n"),
-    command(PAGES, "NewSubpage", "New Page Inside", "mod-shift-n", "mod-shift-n"),
-    command(PAGES, "NewFromTemplate", "New from Template", "mod-alt-n", "mod-alt-n"),
+    command(
+        PAGES,
+        "NewSubpage",
+        "New Page Inside",
+        "mod-shift-n",
+        "mod-shift-n",
+    ),
+    command(
+        PAGES,
+        "NewFromTemplate",
+        "New from Template",
+        "mod-alt-n",
+        "mod-alt-n",
+    ),
     command(PAGES, "NewDatabase", "New Database", "", ""),
     command(PAGES, "QuickOpen", "Quick Open", "mod-p", "mod-p"),
     command(PAGES, "OpenFolder", "Choose Folder", "mod-o", "mod-o"),
     command(PAGES, "Back", "Back", "mod-[", "alt-left"),
     command(PAGES, "Forward", "Forward", "mod-]", "alt-right"),
     command(PAGES, "MovePage", "Move Page", "mod-shift-p", "mod-shift-p"),
-    command(PAGES, "CopyPageLink", "Copy Link to Page", "mod-shift-l", "mod-shift-l"),
-    command(PAGES, "Reveal", "Show in Finder", "mod-shift-r", "mod-shift-r"),
+    command(
+        PAGES,
+        "CopyPageLink",
+        "Copy Link to Page",
+        "mod-shift-l",
+        "mod-shift-l",
+    ),
+    command(
+        PAGES,
+        "Reveal",
+        "Show in Finder",
+        "mod-shift-r",
+        "mod-shift-r",
+    ),
     command(PAGES, "DuplicatePage", "Duplicate Page", "", ""),
     command(PAGES, "MoveToTrash", "Move to Bin", "", ""),
     command(PAGES, "ToggleFavorite", "Add to Favourites", "", ""),
@@ -326,9 +410,27 @@ static COMMANDS: [Command; 86] = [
     command(PAGES, "ExportPdf", "Export as PDF", "", ""),
     command(TABS, "NewTab", "New Tab", "mod-t", "mod-t"),
     command(TABS, "CloseTab", "Close Tab", "mod-w", "mod-w mod-f4"),
-    command(TABS, "CloseWindow", "Close Window", "mod-shift-w", "mod-shift-w"),
-    command(TABS, "NextTab", "Next Tab", "ctrl-tab mod-}", "ctrl-tab ctrl-pagedown"),
-    command(TABS, "PreviousTab", "Previous Tab", "ctrl-shift-tab mod-{", "ctrl-shift-tab ctrl-pageup"),
+    command(
+        TABS,
+        "CloseWindow",
+        "Close Window",
+        "mod-shift-w",
+        "mod-shift-w",
+    ),
+    command(
+        TABS,
+        "NextTab",
+        "Next Tab",
+        "ctrl-tab mod-}",
+        "ctrl-tab ctrl-pagedown",
+    ),
+    command(
+        TABS,
+        "PreviousTab",
+        "Previous Tab",
+        "ctrl-shift-tab mod-{",
+        "ctrl-shift-tab ctrl-pageup",
+    ),
     command(TABS, "ShowTab1", "Show Tab 1", "mod-1", "mod-1"),
     command(TABS, "ShowTab2", "Show Tab 2", "mod-2", "mod-2"),
     command(TABS, "ShowTab3", "Show Tab 3", "mod-3", "mod-3"),
@@ -338,15 +440,41 @@ static COMMANDS: [Command; 86] = [
     command(TABS, "ShowTab7", "Show Tab 7", "mod-7", "mod-7"),
     command(TABS, "ShowTab8", "Show Tab 8", "mod-8", "mod-8"),
     command(TABS, "ShowTab9", "Show Last Tab", "mod-9", "mod-9"),
-    Command { id: "TogglePane", group: VIEW, title: "Sidebar", keys: [Some("ctrl-cmd-s"), Some("mod-\\"), Some("mod-\\ f9")] },
-    command(VIEW, "ToggleSplit", "Split View", "mod-shift-d", "mod-shift-d"),
+    Command {
+        id: "TogglePane",
+        group: VIEW,
+        title: "Sidebar",
+        keys: [Some("ctrl-cmd-s"), Some("mod-\\"), Some("mod-\\ f9")],
+    },
+    command(
+        VIEW,
+        "ToggleSplit",
+        "Split View",
+        "mod-shift-d",
+        "mod-shift-d",
+    ),
     command(VIEW, "ShowCalendar", "Show Calendar", "", ""),
     command(VIEW, "ShowTasks", "Show Tasks", "", ""),
     command(VIEW, "ShowTrash", "Show Bin", "", ""),
     command(VIEW, "OpenSettings", "Settings", "mod-,", "mod-,"),
-    Command { id: "OpenMainMenu", group: VIEW, title: "Main Menu", keys: [None, None, Some("f10")] },
-    Command { id: "ShowShortcuts", group: VIEW, title: "Keyboard Shortcuts", keys: [None, None, Some("mod-?")] },
-    Command { id: "OpenHelp", group: VIEW, title: "Quire Help", keys: [Some("mod-?"), None, None] },
+    Command {
+        id: "OpenMainMenu",
+        group: VIEW,
+        title: "Main Menu",
+        keys: [None, None, Some("f10")],
+    },
+    Command {
+        id: "ShowShortcuts",
+        group: VIEW,
+        title: "Keyboard Shortcuts",
+        keys: [None, None, Some("mod-?")],
+    },
+    Command {
+        id: "OpenHelp",
+        group: VIEW,
+        title: "Quire Help",
+        keys: [Some("mod-?"), None, None],
+    },
     command(VIEW, "AddGuide", "Add Welcome Guide", "", ""),
     command(VIEW, "CheckForUpdates", "Check for Updates", "", ""),
     command(VIEW, "OpenAbout", "About Quire", "", ""),
@@ -355,41 +483,109 @@ static COMMANDS: [Command; 86] = [
     command(EDIT, "Cut", "Cut", "mod-x", "mod-x shift-delete"),
     command(EDIT, "Copy", "Copy", "mod-c", "mod-c mod-insert"),
     command(EDIT, "Paste", "Paste", "mod-v", "mod-v shift-insert"),
-    command(EDIT, "PastePlain", "Paste as Plain Text", "mod-shift-v", "mod-shift-v"),
+    command(
+        EDIT,
+        "PastePlain",
+        "Paste as Plain Text",
+        "mod-shift-v",
+        "mod-shift-v",
+    ),
     command(EDIT, "SelectAll", "Select All", "mod-a", "mod-a"),
     command(FIND, "FindInPage", "Find", "mod-f", "mod-f"),
-    command(FIND, "ReplaceInPage", "Find and Replace", "mod-alt-f", "mod-h"),
+    command(
+        FIND,
+        "ReplaceInPage",
+        "Find and Replace",
+        "mod-alt-f",
+        "mod-h",
+    ),
     command(FIND, "FindNext", "Find Next", "mod-g", "f3 mod-g"),
-    command(FIND, "FindPrevious", "Find Previous", "mod-shift-g", "shift-f3 mod-shift-g"),
+    command(
+        FIND,
+        "FindPrevious",
+        "Find Previous",
+        "mod-shift-g",
+        "shift-f3 mod-shift-g",
+    ),
     command(FIND, "NextMisspelt", "Find Next Misspelling", "mod-;", "f7"),
-    command(FIND, "ToggleSpelling", "Check Spelling While Typing", "", ""),
+    command(
+        FIND,
+        "ToggleSpelling",
+        "Check Spelling While Typing",
+        "",
+        "",
+    ),
     command(FORMAT, "Bold", "Bold", "mod-b", "mod-b"),
     command(FORMAT, "Italic", "Italic", "mod-i", "mod-i"),
     command(FORMAT, "Underline", "Underline", "mod-u", "mod-u"),
-    command(FORMAT, "Strikethrough", "Strikethrough", "mod-shift-s", "mod-shift-s"),
+    command(
+        FORMAT,
+        "Strikethrough",
+        "Strikethrough",
+        "mod-shift-s",
+        "mod-shift-s",
+    ),
     command(FORMAT, "InlineCode", "Code", "mod-e", "mod-e"),
-    command(FORMAT, "InlineEquation", "Equation", "mod-shift-e", "mod-shift-e"),
+    command(
+        FORMAT,
+        "InlineEquation",
+        "Equation",
+        "mod-shift-e",
+        "mod-shift-e",
+    ),
     command(FORMAT, "AddLink", "Link", "mod-k", "mod-k"),
     command(BLOCKS, "PlainText", "Text", "mod-alt-0", "mod-alt-0"),
     command(BLOCKS, "Heading1", "Heading 1", "mod-alt-1", "mod-alt-1"),
     command(BLOCKS, "Heading2", "Heading 2", "mod-alt-2", "mod-alt-2"),
     command(BLOCKS, "Heading3", "Heading 3", "mod-alt-3", "mod-alt-3"),
     command(BLOCKS, "TodoList", "To-do List", "mod-alt-4", "mod-alt-4"),
-    command(BLOCKS, "BulletList", "Bulleted List", "mod-alt-5", "mod-alt-5"),
-    command(BLOCKS, "NumberedList", "Numbered List", "mod-alt-6", "mod-alt-6"),
-    command(BLOCKS, "ToggleList", "Toggle List", "mod-alt-7", "mod-alt-7"),
+    command(
+        BLOCKS,
+        "BulletList",
+        "Bulleted List",
+        "mod-alt-5",
+        "mod-alt-5",
+    ),
+    command(
+        BLOCKS,
+        "NumberedList",
+        "Numbered List",
+        "mod-alt-6",
+        "mod-alt-6",
+    ),
+    command(
+        BLOCKS,
+        "ToggleList",
+        "Toggle List",
+        "mod-alt-7",
+        "mod-alt-7",
+    ),
     command(BLOCKS, "CodeBlock", "Code Block", "mod-alt-8", "mod-alt-8"),
     command(BLOCKS, "QuoteBlock", "Quote", "", ""),
     command(BLOCKS, "CalloutBlock", "Callout", "", ""),
     command(BLOCKS, "ToggleDone", "Tick Off", "mod-enter", "mod-enter"),
     command(BLOCKS, "Duplicate", "Duplicate Block", "mod-d", "mod-d"),
-    command(BLOCKS, "MoveUp", "Move Block Up", "alt-shift-up", "alt-shift-up"),
-    command(BLOCKS, "MoveDown", "Move Block Down", "alt-shift-down", "alt-shift-down"),
+    command(
+        BLOCKS,
+        "MoveUp",
+        "Move Block Up",
+        "alt-shift-up",
+        "alt-shift-up",
+    ),
+    command(
+        BLOCKS,
+        "MoveDown",
+        "Move Block Down",
+        "alt-shift-down",
+        "alt-shift-down",
+    ),
 ];
 
 /// Those that there are on a system.
 pub fn commands(system: System) -> impl Iterator<Item = &'static Command> {
-    COMMANDS.iter().filter(move |command| command.keys[system as usize].is_some())
+    COMMANDS
+        .iter()
+        .filter(move |command| command.keys[system as usize].is_some())
 }
 
 fn find(id: &str, system: System) -> Option<&'static Command> {
@@ -420,13 +616,18 @@ pub struct Import {
 
 impl Keybinds {
     pub fn new(system: System) -> Self {
-        Self { system, own: BTreeMap::new() }
+        Self {
+            system,
+            own: BTreeMap::new(),
+        }
     }
 
     pub fn keys(&self, id: &str) -> Vec<Key> {
         match self.own.get(id) {
             Some(own) => own.clone(),
-            None => find(id, self.system).map(|command| command.usual(self.system)).unwrap_or_default(),
+            None => find(id, self.system)
+                .map(|command| command.usual(self.system))
+                .unwrap_or_default(),
         }
     }
 
@@ -437,7 +638,8 @@ impl Keybinds {
 
     /// What something is, with its keys if it has any: `New tab (Ctrl+T)`.
     pub fn hint(&self, text: &str, id: &str) -> String {
-        self.shown(id).map_or_else(|| text.to_owned(), |keys| format!("{text} ({keys})"))
+        self.shown(id)
+            .map_or_else(|| text.to_owned(), |keys| format!("{text} ({keys})"))
     }
 
     pub fn is_changed(&self, id: &str) -> bool {
@@ -451,11 +653,15 @@ impl Keybinds {
 
     /// Another command that has one of these keys, and which of them.
     pub fn clash(&self, id: &str, keys: &[Key]) -> Option<(&'static Command, Key)> {
-        commands(self.system).filter(|command| command.id != id).find_map(|command| {
-            let theirs = self.keys(command.id);
-            let key = keys.iter().find(|key| theirs.iter().any(|other| other.is_like(key)))?;
-            Some((command, key.clone()))
-        })
+        commands(self.system)
+            .filter(|command| command.id != id)
+            .find_map(|command| {
+                let theirs = self.keys(command.id);
+                let key = keys
+                    .iter()
+                    .find(|key| theirs.iter().any(|other| other.is_like(key)))?;
+                Some((command, key.clone()))
+            })
     }
 
     /// Gives a command these keys, and takes them from those that have them.
@@ -481,8 +687,17 @@ impl Keybinds {
 
     /// What differs, by command.
     pub fn write(&self) -> Json {
-        let keys = |keys: &Vec<Key>| keys.iter().map(|key| key.write(self.system)).collect::<Vec<_>>();
-        Json::Object(self.own.iter().map(|(id, own)| ((*id).to_owned(), json!(keys(own)))).collect::<Map<_, _>>())
+        let keys = |keys: &Vec<Key>| {
+            keys.iter()
+                .map(|key| key.write(self.system))
+                .collect::<Vec<_>>()
+        };
+        Json::Object(
+            self.own
+                .iter()
+                .map(|(id, own)| ((*id).to_owned(), json!(keys(own))))
+                .collect::<Map<_, _>>(),
+        )
     }
 
     pub fn read(json: &Json, system: System) -> Import {
@@ -536,13 +751,18 @@ impl Keybinds {
 
     /// For a file that can be read on another computer, whatever its system.
     pub fn export(&self) -> String {
-        format!("{:#}\n", json!({ "app": "Quire", "shortcuts": self.write() }))
+        format!(
+            "{:#}\n",
+            json!({ "app": "Quire", "shortcuts": self.write() })
+        )
     }
 
     /// Reads such a file. Nothing if it is none.
     pub fn import(text: &str, system: System) -> Option<Import> {
         let json: Json = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-        let shortcuts = json.get("shortcuts").filter(|shortcuts| shortcuts.is_object())?;
+        let shortcuts = json
+            .get("shortcuts")
+            .filter(|shortcuts| shortcuts.is_object())?;
         Some(Self::read(shortcuts, system))
     }
 }
@@ -575,11 +795,15 @@ pub struct Row {
     pub changed: bool,
 }
 
-pub const IMPORTS: &str = "Take your shortcuts to another computer. Importing replaces those you have changed.";
+pub const IMPORTS: &str =
+    "Take your shortcuts to another computer. Importing replaces those you have changed.";
 
 impl Chooser {
     pub fn listen(&mut self, id: &'static str) {
-        *self = Self { now: Some((id, State::Listening(None))), told: None };
+        *self = Self {
+            now: Some((id, State::Listening(None))),
+            told: None,
+        };
     }
 
     pub fn is_listening(&self) -> bool {
@@ -635,7 +859,11 @@ impl Chooser {
         let Some((other, key)) = all.clash(id, &keys) else {
             return Self::give(id, keys, all);
         };
-        let question = format!("{} is used for “{}”.", key.shown(all.system), other.title(all.system));
+        let question = format!(
+            "{} is used for “{}”.",
+            key.shown(all.system),
+            other.title(all.system)
+        );
         self.now = Some((id, State::Asking(keys, question)));
         None
     }
@@ -653,7 +881,9 @@ impl Chooser {
         self.told = Some(match &read {
             None => format!("“{name}” has no shortcuts from Quire."),
             Some(Import { skipped: 0, .. }) => format!("The shortcuts in “{name}” are now yours."),
-            Some(Import { skipped: 1, .. }) => format!("Imported “{name}”, but for one shortcut that cannot be used here."),
+            Some(Import { skipped: 1, .. }) => {
+                format!("Imported “{name}”, but for one shortcut that cannot be used here.")
+            }
             Some(Import { skipped, .. }) => {
                 format!("Imported “{name}”, but for {skipped} shortcuts that cannot be used here.")
             }
@@ -671,19 +901,33 @@ impl Chooser {
     }
 
     pub fn row(&self, id: &str, all: &Keybinds) -> Row {
-        let state = self.now.as_ref().filter(|(own, _)| *own == id).map(|(_, state)| state);
+        let state = self
+            .now
+            .as_ref()
+            .filter(|(own, _)| *own == id)
+            .map(|(_, state)| state);
         let (listening, note, asks) = match state {
             Some(State::Listening(note)) => (true, note.clone(), false),
             Some(State::Asking(_, question)) => (false, Some(question.clone()), true),
             None => (false, None, false),
         };
-        let keys: Vec<String> = all.keys(id).iter().map(|key| key.shown(all.system)).collect();
+        let keys: Vec<String> = all
+            .keys(id)
+            .iter()
+            .map(|key| key.shown(all.system))
+            .collect();
         let keys = match (listening, keys.is_empty()) {
             (true, _) => "Press keys…".to_owned(),
             (_, true) => "None".to_owned(),
             _ => keys.join(" or "),
         };
-        Row { keys, listening, note, asks, changed: all.is_changed(id) }
+        Row {
+            keys,
+            listening,
+            note,
+            asks,
+            changed: all.is_changed(id),
+        }
     }
 }
 
@@ -703,16 +947,29 @@ mod tests {
             let mut seen: Vec<(&str, Key)> = Vec::new();
             for command in commands(system) {
                 let keys = command.keys[system as usize].unwrap();
-                assert_eq!(command.usual(system).len(), keys.split_whitespace().count(), "{}", command.id);
+                assert_eq!(
+                    command.usual(system).len(),
+                    keys.split_whitespace().count(),
+                    "{}",
+                    command.id
+                );
                 for key in command.usual(system) {
                     let other = seen.iter().find(|(_, other)| other.is_like(&key));
                     assert_eq!(other, None, "{} on {system:?}", command.id);
-                    assert_ne!(key.check(system), Err(Refusal::System), "{} on {system:?}", command.id);
+                    assert_ne!(
+                        key.check(system),
+                        Err(Refusal::System),
+                        "{} on {system:?}",
+                        command.id
+                    );
                     seen.push((command.id, key));
                 }
             }
             for keys in [MAC_TEXT, OTHER_TEXT, MAC_OWN, WINDOWS_OWN, LINUX_OWN] {
-                assert!(keys.split_whitespace().all(|key| Key::parse(key, system).is_some()));
+                assert!(
+                    keys.split_whitespace()
+                        .all(|key| Key::parse(key, system).is_some())
+                );
             }
         }
         let mut groups: Vec<&str> = COMMANDS.iter().map(|command| command.group).collect();
@@ -727,9 +984,15 @@ mod tests {
     #[test]
     fn keys_are_shown_as_each_system_does() {
         let shown = |text: &str| ALL.map(|system| key(text, system).shown(system));
-        assert_eq!(shown("mod-shift-n"), ["⇧⌘N", "Ctrl+Shift+N", "Ctrl+Shift+N"]);
+        assert_eq!(
+            shown("mod-shift-n"),
+            ["⇧⌘N", "Ctrl+Shift+N", "Ctrl+Shift+N"]
+        );
         assert_eq!(shown("mod-alt-0"), ["⌥⌘0", "Ctrl+Alt+0", "Ctrl+Alt+0"]);
-        assert_eq!(shown("alt-shift-up"), ["⌥⇧↑", "Alt+Shift+Up", "Alt+Shift+Up"]);
+        assert_eq!(
+            shown("alt-shift-up"),
+            ["⌥⇧↑", "Alt+Shift+Up", "Alt+Shift+Up"]
+        );
         assert_eq!(shown("ctrl-tab"), ["⌃⇥", "Ctrl+Tab", "Ctrl+Tab"]);
         assert_eq!(shown("shift-f3"), ["⇧F3", "Shift+F3", "Shift+F3"]);
         assert_eq!(shown("mod--"), ["⌘-", "Ctrl+-", "Ctrl+-"]);
@@ -738,11 +1001,29 @@ mod tests {
     #[test]
     fn what_is_written_is_read_again() {
         for system in ALL {
-            for text in ["mod-shift-n", "ctrl-alt-pageup", "mod--", "mod-shift--", "f12", "mod-ö", "alt-shift-up"] {
+            for text in [
+                "mod-shift-n",
+                "ctrl-alt-pageup",
+                "mod--",
+                "mod-shift--",
+                "f12",
+                "mod-ö",
+                "alt-shift-up",
+            ] {
                 let key = key(text, system);
                 assert_eq!(Key::parse(&key.write(system), system), Some(key));
             }
-            for none in ["", "mod-", "shift", "hyper-a", "f25", "f0", "mod-shift-", "ab", "mod- "] {
+            for none in [
+                "",
+                "mod-",
+                "shift",
+                "hyper-a",
+                "f25",
+                "f0",
+                "mod-shift-",
+                "ab",
+                "mod- ",
+            ] {
                 assert_eq!(Key::parse(none, system), None, "{none}");
             }
         }
@@ -753,8 +1034,14 @@ mod tests {
 
     #[test]
     fn both_ways_to_tell_of_a_sign_are_listened_for() {
-        assert_eq!(key("mod-?", System::Linux).bound(), ["ctrl-?", "ctrl-shift-/"]);
-        assert_eq!(key("mod-shift-]", System::Mac).bound(), ["shift-cmd-]", "cmd-}"]);
+        assert_eq!(
+            key("mod-?", System::Linux).bound(),
+            ["ctrl-?", "ctrl-shift-/"]
+        );
+        assert_eq!(
+            key("mod-shift-]", System::Mac).bound(),
+            ["shift-cmd-]", "cmd-}"]
+        );
         assert_eq!(key("mod-n", System::Mac).bound(), ["cmd-n"]);
         assert_eq!(key("mod-shift-n", System::Mac).bound(), ["shift-cmd-n"]);
     }
@@ -788,12 +1075,19 @@ mod tests {
         let mut all = Keybinds::new(system);
         let bold = key("mod-b", system);
         assert_eq!(all.clash("Bold", &[bold.clone()]), None);
-        assert_eq!(all.clash("Italic", &[bold.clone()]).map(|(command, _)| command.id), Some("Bold"));
+        assert_eq!(
+            all.clash("Italic", &[bold.clone()])
+                .map(|(command, _)| command.id),
+            Some("Bold")
+        );
         // Some systems tell of the same key in another way.
         let help = all.clash("Italic", &[key("cmd-shift-/", system)]);
         assert_eq!(help.map(|(command, _)| command.id), Some("OpenHelp"));
         all.give("Italic", vec![bold.clone()]);
-        assert_eq!((all.shown("Italic").as_deref(), all.shown("Bold")), (Some("⌘B"), None));
+        assert_eq!(
+            (all.shown("Italic").as_deref(), all.shown("Bold")),
+            (Some("⌘B"), None)
+        );
         assert_eq!(all.changes(), 2);
         // Back to what is usual, for both.
         all.give("Bold", vec![bold]);
@@ -814,15 +1108,30 @@ mod tests {
         mac.give("Duplicate", vec![]);
         mac.give("QuoteBlock", vec![key("cmd-h", System::Linux)]);
         let file = mac.export();
-        assert_eq!(Keybinds::import(&file, System::Mac), Some(Import { keybinds: Keybinds::read(&mac.write(), System::Mac).keybinds, skipped: 1 }));
+        assert_eq!(
+            Keybinds::import(&file, System::Mac),
+            Some(Import {
+                keybinds: Keybinds::read(&mac.write(), System::Mac).keybinds,
+                skipped: 1
+            })
+        );
         let there = Keybinds::import(&file, System::Linux).unwrap();
         // There, that is what replaces.
         assert_eq!(there.skipped, 0);
-        assert_eq!(there.keybinds.shown("Bold").as_deref(), Some("Ctrl+Shift+B"));
-        assert_eq!(there.keybinds.shown("QuoteBlock").as_deref(), Some("Ctrl+H"));
+        assert_eq!(
+            there.keybinds.shown("Bold").as_deref(),
+            Some("Ctrl+Shift+B")
+        );
+        assert_eq!(
+            there.keybinds.shown("QuoteBlock").as_deref(),
+            Some("Ctrl+H")
+        );
         assert_eq!(there.keybinds.shown("ReplaceInPage"), None);
         assert_eq!(there.keybinds.keys("Duplicate"), []);
-        assert_eq!(Keybinds::read(&there.keybinds.write(), System::Linux).keybinds, there.keybinds);
+        assert_eq!(
+            Keybinds::read(&there.keybinds.write(), System::Linux).keybinds,
+            there.keybinds
+        );
     }
 
     #[test]
@@ -840,7 +1149,10 @@ mod tests {
         for none in ["", "{}", "[]", "hello", r#"{"shortcuts": 1}"#] {
             assert_eq!(Keybinds::import(none, System::Windows), None);
         }
-        assert_eq!(Keybinds::read(&Json::Null, System::Windows).keybinds, Keybinds::new(System::Windows));
+        assert_eq!(
+            Keybinds::read(&Json::Null, System::Windows).keybinds,
+            Keybinds::new(System::Windows)
+        );
     }
 
     #[test]
@@ -853,23 +1165,55 @@ mod tests {
         assert_eq!(row(&chooser, &all, "NextTab").keys, "⌃⇥ or ⌘}");
         chooser.listen("QuoteBlock");
         let there = row(&chooser, &all, "QuoteBlock");
-        assert!(there.listening && there.keys == "Press keys…" && !row(&chooser, &all, "Bold").listening);
+        assert!(
+            there.listening
+                && there.keys == "Press keys…"
+                && !row(&chooser, &all, "Bold").listening
+        );
         // Not yet, and not that one.
-        assert_eq!(chooser.press(Key { shift: true, name: "shift".into(), ..Key::default() }, &all), None);
+        assert_eq!(
+            chooser.press(
+                Key {
+                    shift: true,
+                    name: "shift".into(),
+                    ..Key::default()
+                },
+                &all
+            ),
+            None
+        );
         assert_eq!(chooser.press(key("q", system), &all), None);
         let note = row(&chooser, &all, "QuoteBlock").note;
-        assert_eq!(note.as_deref(), Some("Q is for typing. Hold ⌘ or ⌃ as well."));
+        assert_eq!(
+            note.as_deref(),
+            Some("Q is for typing. Hold ⌘ or ⌃ as well.")
+        );
         assert!(chooser.is_listening());
         all = chooser.press(key("cmd-j", system), &all).unwrap();
         assert!(!chooser.is_listening());
-        assert_eq!(row(&chooser, &all, "QuoteBlock"), Row { keys: "⌘J".into(), listening: false, note: None, asks: false, changed: true });
+        assert_eq!(
+            row(&chooser, &all, "QuoteBlock"),
+            Row {
+                keys: "⌘J".into(),
+                listening: false,
+                note: None,
+                asks: false,
+                changed: true
+            }
+        );
         // One that is in use is only taken if it is meant.
         chooser.listen("QuoteBlock");
         assert_eq!(chooser.press(key("cmd-b", system), &all), None);
         let there = row(&chooser, &all, "QuoteBlock");
-        assert_eq!((there.note.as_deref(), there.asks), (Some("⌘B is used for “Bold”."), true));
+        assert_eq!(
+            (there.note.as_deref(), there.asks),
+            (Some("⌘B is used for “Bold”."), true)
+        );
         all = chooser.agree(&all).unwrap();
-        assert_eq!((all.shown("QuoteBlock").as_deref(), all.shown("Bold")), (Some("⌘B"), None));
+        assert_eq!(
+            (all.shown("QuoteBlock").as_deref(), all.shown("Bold")),
+            (Some("⌘B"), None)
+        );
         // And so is what goes back to where it was.
         assert_eq!(chooser.reset("Bold", &all), None);
         assert!(row(&chooser, &all, "Bold").asks);

@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, Keystroke, actions};
+use gpui::{
+    actions, Action, App, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, Keystroke,
+};
 use quire_core::keybinds::Key;
 use quire_core::system::MAC;
 
@@ -253,8 +255,16 @@ fn commands() -> Vec<(Places, Box<dyn Action>)> {
             ShowCalendar ShowTasks ShowTrash OpenSettings AddGuide CheckForUpdates OpenAbout
             FindNext FindPrevious NextMisspelt ToggleSpelling;
     };
-    all.extend(if MAC { all! { TEXT: Undo Redo; ALL: OpenHelp; } } else { all! { ALL: Undo Redo TogglePane; } });
-    all.extend(if cfg!(windows) { all! { SHELL: FindInPage ReplaceInPage; } } else { all! { ALL: FindInPage ReplaceInPage; } });
+    all.extend(if MAC {
+        all! { TEXT: Undo Redo; ALL: OpenHelp; }
+    } else {
+        all! { ALL: Undo Redo TogglePane; }
+    });
+    all.extend(if cfg!(windows) {
+        all! { SHELL: FindInPage ReplaceInPage; }
+    } else {
+        all! { ALL: FindInPage ReplaceInPage; }
+    });
     if LINUX {
         all.extend(all! { ALL: OpenMainMenu ShowShortcuts; });
     }
@@ -267,7 +277,12 @@ pub fn id_of(action: &dyn Action) -> String {
     if let Some(ShowTab(number)) = action.as_any().downcast_ref() {
         return format!("ShowTab{number}");
     }
-    action.name().rsplit("::").next().unwrap_or_default().to_owned()
+    action
+        .name()
+        .rsplit("::")
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The keys of a command as people know them. Nothing if it has none.
@@ -298,13 +313,24 @@ pub fn bind(cx: &mut App) {
     let mut bindings: Vec<KeyBinding> = {
         let there = cx.key_bindings();
         let there = there.borrow();
-        there.bindings().filter(|binding| binding.meta() != Some(OWN)).cloned().collect()
+        there
+            .bindings()
+            .filter(|binding| binding.meta() != Some(OWN))
+            .cloned()
+            .collect()
     };
     let mut own = fixed();
     for (places, action) in commands() {
-        for keys in all.keybinds.keys(&id_of(&*action)).iter().flat_map(Key::bound) {
+        for keys in all
+            .keybinds
+            .keys(&id_of(&*action))
+            .iter()
+            .flat_map(Key::bound)
+        {
             for place in places.iter() {
-                let place = place.and_then(|place| KeyBindingContextPredicate::parse(place).ok()).map(Rc::new);
+                let place = place
+                    .and_then(|place| KeyBindingContextPredicate::parse(place).ok())
+                    .map(Rc::new);
                 own.extend(system::binding(&keys, action.boxed_clone(), place, cx));
             }
         }
@@ -324,8 +350,13 @@ mod tests {
 
     #[test]
     fn all_commands_are_known_by_the_same_name() {
-        let mut here: Vec<String> = commands().iter().map(|(_, action)| id_of(&**action)).collect();
-        let mut there: Vec<String> = keybinds::commands(System::HERE).map(|command| command.id.to_owned()).collect();
+        let mut here: Vec<String> = commands()
+            .iter()
+            .map(|(_, action)| id_of(&**action))
+            .collect();
+        let mut there: Vec<String> = keybinds::commands(System::HERE)
+            .map(|command| command.id.to_owned())
+            .collect();
         there.retain(|id| !MAC || !ELSEWHERE.contains(&id.as_str()));
         here.sort();
         there.sort();

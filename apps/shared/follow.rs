@@ -1,7 +1,8 @@
 //! Following the pointer while it is held, also when it leaves what it was pressed on.
 
 use gpui::{
-    Context, DispatchPhase, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Styled, Window, canvas,
+    canvas, Context, DispatchPhase, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Styled,
+    Window,
 };
 
 /// Goes in what `view` draws for as long as the pointer is held. Elements hear of the pointer only while

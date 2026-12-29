@@ -76,7 +76,11 @@ fn height(row: Found) -> f64 {
 
 /// What the sidebar shows for what was typed: all pages for nothing.
 fn rows_for(typed: &str) -> Vec<Found> {
-    if typed.trim().is_empty() { Page::ALL.map(Found::Page).into() } else { find(typed, true) }
+    if typed.trim().is_empty() {
+        Page::ALL.map(Found::Page).into()
+    } else {
+        find(typed, true)
+    }
 }
 
 /// The row an arrow leads to. It stops at the ends.

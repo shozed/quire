@@ -1,6 +1,6 @@
 //! What a page does when it is scrolled past its top or bottom, which is nothing. On the Mac it gives way.
 
-use gpui::{App, Pixels, ScrollHandle, Window, px};
+use gpui::{px, App, Pixels, ScrollHandle, Window};
 
 #[derive(Default)]
 pub struct Bounce {}

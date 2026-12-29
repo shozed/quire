@@ -1,6 +1,8 @@
 //! What the window does in the same way in all three apps: going from page to page, its tabs, and what is
 //! beside them. The rest of it is in the `shell.rs` of each.
 
+use quire_core::tabs::Tab;
+
 use super::*;
 
 impl Shell {

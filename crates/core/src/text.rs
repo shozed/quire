@@ -238,7 +238,10 @@ impl RichText {
         for (run, style) in self.slice(range.clone()).ranges() {
             let mut style = style.clone();
             change(&mut style);
-            middle.push_str(&self.text[range.start + run.start..range.start + run.end], style);
+            middle.push_str(
+                &self.text[range.start + run.start..range.start + run.end],
+                style,
+            );
         }
         self.replace_with(range, &middle);
     }
@@ -270,9 +273,16 @@ mod tests {
     }
 
     fn covers(text: &RichText) {
-        assert_eq!(text.runs().iter().map(|run| run.len).sum::<usize>(), text.len());
+        assert_eq!(
+            text.runs().iter().map(|run| run.len).sum::<usize>(),
+            text.len()
+        );
         assert!(text.runs().iter().all(|run| run.len > 0));
-        assert!(text.runs().windows(2).all(|pair| pair[0].style != pair[1].style));
+        assert!(
+            text.runs()
+                .windows(2)
+                .all(|pair| pair[0].style != pair[1].style)
+        );
     }
 
     #[test]

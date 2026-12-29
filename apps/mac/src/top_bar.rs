@@ -20,9 +20,7 @@ use objc2_app_kit::{
     NSWorkspace,
 };
 use objc2_core_graphics::{CGColor, CGImage};
-use objc2_foundation::{
-    NSArray, NSNumber, NSPoint, NSRect, NSString, ns_string,
-};
+use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSString, ns_string};
 use objc2_quartz_core::{CAGradientLayer, CALayer, CATransaction};
 
 use crate::theme;
@@ -49,7 +47,9 @@ pub fn top_bar(index: u64, text_under: bool) -> impl IntoElement {
         move |bounds, _, window, cx| {
             let mask = window.content_mask().bounds;
             let host = NativeHost::get(window, cx);
-            let bar = host.place(KEY + index, Layer::Above, bounds, mask, |mtm, _| TopBar::new(mtm));
+            let bar = host.place(KEY + index, Layer::Above, bounds, mask, |mtm, _| {
+                TopBar::new(mtm)
+            });
             bar.fit(theme::paper());
             bar.ivars().text_under.set(text_under);
             bar.show();
@@ -111,15 +111,20 @@ fn eased(along: f64) -> f64 {
 
 /// How much of the page's colour there is so far `up`, where 0 is the bottom of the bar and 1 the top.
 fn tint(up: f64, dark: bool) -> f64 {
-    if dark { DARK * eased(up / DARK_FULL) } else { LIGHT * eased(up) }
+    if dark {
+        DARK * eased(up / DARK_FULL)
+    } else {
+        LIGHT * eased(up)
+    }
 }
 
 /// A layer that blurs what is under it, the more the further up. AppKit has only blurs that are the
 /// same all over, so this is the one from Core Animation that they are made of. Should it be gone one
 /// day, there is just the tint.
 fn blur() -> Option<Retained<CALayer>> {
-    let filter: Option<Retained<AnyObject>> =
-        unsafe { msg_send![AnyClass::get(c"CAFilter")?, filterWithType: ns_string!("variableBlur")] };
+    let filter: Option<Retained<AnyObject>> = unsafe {
+        msg_send![AnyClass::get(c"CAFilter")?, filterWithType: ns_string!("variableBlur")]
+    };
     let filter = filter?;
     let mask = fading()?;
     let set = |key: &NSString, value: &AnyObject| {
@@ -168,7 +173,8 @@ impl TopBar {
         veil.setWantsLayer(true);
         veil.setAlphaValue(0.);
         veil.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         let (blur, tint) = (blur(), CAGradientLayer::new());
         // From the bottom to the top.
@@ -224,8 +230,13 @@ impl TopBar {
             let Rgba { r, g, b, .. } = paper.into();
             let colors = (0..=STEPS).map(|step| {
                 let up = step as f64 / STEPS as f64;
-                let alpha = if solid { eased(up / DARK_FULL) } else { tint(up, paper.l < 0.5) };
-                let color = NSColor::colorWithSRGBRed_green_blue_alpha(r.into(), g.into(), b.into(), alpha);
+                let alpha = if solid {
+                    eased(up / DARK_FULL)
+                } else {
+                    tint(up, paper.l < 0.5)
+                };
+                let color =
+                    NSColor::colorWithSRGBRed_green_blue_alpha(r.into(), g.into(), b.into(), alpha);
                 let color: Retained<CGColor> = color.CGColor().into();
                 // Any object will do for the array.
                 unsafe { Retained::cast_unchecked::<AnyObject>(color) }
@@ -245,7 +256,9 @@ impl TopBar {
         }
         NSAnimationContext::beginGrouping();
         NSAnimationContext::currentContext().setDuration(FADE);
-        own.veil.animator().setAlphaValue(if shown { 1. } else { 0. });
+        own.veil
+            .animator()
+            .setAlphaValue(if shown { 1. } else { 0. });
         NSAnimationContext::endGrouping();
     }
 }
@@ -257,11 +270,25 @@ mod tests {
     #[test]
     fn has_as_much_of_the_page_as_an_iphone() {
         // Measured from pictures of one, at these heights.
-        for (up, dark) in [(0.12, 0.04), (0.24, 0.15), (0.35, 0.30), (0.47, 0.44), (1., 0.6)] {
-            assert!((tint(up, true) - dark).abs() < 0.03, "{up}: {}", tint(up, true));
+        for (up, dark) in [
+            (0.12, 0.04),
+            (0.24, 0.15),
+            (0.35, 0.30),
+            (0.47, 0.44),
+            (1., 0.6),
+        ] {
+            assert!(
+                (tint(up, true) - dark).abs() < 0.03,
+                "{up}: {}",
+                tint(up, true)
+            );
         }
         for (up, light) in [(0.2, 0.03), (0.31, 0.06), (0.41, 0.13), (1., 0.34)] {
-            assert!((tint(up, false) - light).abs() < 0.03, "{up}: {}", tint(up, false));
+            assert!(
+                (tint(up, false) - light).abs() < 0.03,
+                "{up}: {}",
+                tint(up, false)
+            );
         }
     }
 }

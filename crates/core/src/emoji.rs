@@ -64,7 +64,9 @@ const MOST: usize = 100;
 
 /// What an emoji is called, without a capital letter unless it is a name.
 fn name(emoji: &'static emojis::Emoji) -> &'static str {
-    let name = BRITISH.iter().find(|(american, _)| *american == emoji.name());
+    let name = BRITISH
+        .iter()
+        .find(|(american, _)| *american == emoji.name());
     name.map_or(emoji.name(), |(_, british)| british)
 }
 
@@ -90,9 +92,14 @@ pub fn find(typed: &str) -> Vec<&'static str> {
     }
     let mut found: Vec<(usize, &'static str)> = emojis::iter()
         .filter_map(|emoji| {
-            let also = ALSO.iter().find(|(icon, _)| emojis::get(icon) == Some(emoji));
+            let also = ALSO
+                .iter()
+                .find(|(icon, _)| emojis::get(icon) == Some(emoji));
             let also = also.map_or("", |(_, also)| also);
-            let names = emoji.shortcodes().chain([emoji.name(), name(emoji), also]).collect::<Vec<_>>();
+            let names = emoji
+                .shortcodes()
+                .chain([emoji.name(), name(emoji), also])
+                .collect::<Vec<_>>();
             let names = names.join(" ").to_lowercase();
             // How many of the words are only the beginning of one there.
             let mut part = 0;
@@ -112,7 +119,8 @@ pub fn find(typed: &str) -> Vec<&'static str> {
 }
 
 pub fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty())
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
 }
 
 #[cfg(test)]
@@ -129,7 +137,10 @@ mod tests {
             assert!(find(text).is_empty(), "{text}");
         }
         for text in ["g", "1", "goal", "ab"] {
-            assert!(find(text).iter().all(|icon| emojis::get(icon).is_some()), "{text}");
+            assert!(
+                find(text).iter().all(|icon| emojis::get(icon).is_some()),
+                "{text}"
+            );
         }
     }
 
@@ -142,7 +153,10 @@ mod tests {
 
     #[test]
     fn any_emoji_can_be_pasted() {
-        for icon in ICONS.split_whitespace().chain(ALSO.iter().map(|(icon, _)| *icon)) {
+        for icon in ICONS
+            .split_whitespace()
+            .chain(ALSO.iter().map(|(icon, _)| *icon))
+        {
             assert_eq!(find(icon).len(), 1, "{icon}");
         }
         for icon in ["👩🏽‍💻", "🇩🇪", "👍🏿", "1️⃣", "🏳️‍🌈"] {
@@ -158,7 +172,10 @@ mod tests {
         assert_eq!(title("✈️"), "Aeroplane");
         assert_eq!(super::title("doc.text"), None);
         for (american, _) in BRITISH {
-            assert!(emojis::iter().any(|emoji| emoji.name() == *american), "{american}");
+            assert!(
+                emojis::iter().any(|emoji| emoji.name() == *american),
+                "{american}"
+            );
         }
     }
 }

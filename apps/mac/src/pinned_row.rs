@@ -7,10 +7,11 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSControlTextEditingDelegate, NSImage, NSImageScaling, NSImageView,
-    NSLineBreakMode, NSSplitViewController, NSSplitViewItemAccessoryViewController, NSTableCellView,
-    NSTableColumn, NSTableColumnResizingOptions, NSTableView, NSTableViewColumnAutoresizingStyle,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextField, NSView, NSWindow,
+    NSAutoresizingMaskOptions, NSColor, NSControlTextEditingDelegate, NSImage, NSImageScaling,
+    NSImageView, NSLineBreakMode, NSSplitViewController, NSSplitViewItemAccessoryViewController,
+    NSTableCellView, NSTableColumn, NSTableColumnResizingOptions, NSTableView,
+    NSTableViewColumnAutoresizingStyle, NSTableViewDataSource, NSTableViewDelegate,
+    NSTableViewStyle, NSTextField, NSView, NSWindow,
 };
 use objc2_foundation::{NSIndexSet, NSInteger, NSRect, NSString};
 
@@ -116,12 +117,14 @@ fn left_of_rows(window: &NSWindow) -> Option<f64> {
     let is_group = |row| {
         let item = outline.itemAtRow(row)?;
         let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*outline, delegate] };
-        let group: bool = unsafe { msg_send![&*delegate?, outlineView: &*outline, isGroupItem: &*item] };
+        let group: bool =
+            unsafe { msg_send![&*delegate?, outlineView: &*outline, isGroupItem: &*item] };
         Some(group)
     };
     let rows = (0..outline.numberOfRows()).filter(|row| is_group(*row) == Some(false));
     // Those in others are further in, and so are rows of large buttons.
-    rows.map(|row| outline.frameOfCellAtColumn_row(0, row).origin.x).min_by(f64::total_cmp)
+    rows.map(|row| outline.frameOfCellAtColumn_row(0, row).origin.x)
+        .min_by(f64::total_cmp)
 }
 
 #[derive(Clone)]
@@ -140,7 +143,10 @@ impl PinnedRow {
         told: impl Fn() + 'static,
     ) -> Option<Self> {
         let main = MainThreadMarker::from(window);
-        let split = window.contentViewController()?.downcast::<NSSplitViewController>().ok()?;
+        let split = window
+            .contentViewController()?
+            .downcast::<NSSplitViewController>()
+            .ok()?;
         let sidebar = split.splitViewItems().firstObject()?;
         let rows = nesting::outline(window)?;
 
@@ -181,16 +187,23 @@ impl PinnedRow {
         list.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         frame.addSubview(&list);
         frame.setTranslatesAutoresizingMaskIntoConstraints(false);
-        frame.heightAnchor().constraintEqualToConstant(high).setActive(true);
+        frame
+            .heightAnchor()
+            .constraintEqualToConstant(high)
+            .setActive(true);
         let below = NSSplitViewItemAccessoryViewController::new(main);
         below.setView(&frame);
         sidebar.addBottomAlignedAccessoryViewController(&below);
-        Some(Self { list, _source: source })
+        Some(Self {
+            list,
+            _source: source,
+        })
     }
 
     pub fn select(&self, on: bool) {
         if on {
-            self.list.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(0), false);
+            self.list
+                .selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(0), false);
         } else {
             unsafe { self.list.deselectAll(None) };
         }
@@ -206,7 +219,8 @@ impl PinnedRow {
             let (room, row) = (around.bounds().size, self.list.rectOfRow(0));
             let high = self.list.frame().size.height;
             let bottom = room.height + row.origin.y - high;
-            self.list.setFrame(rect(-SIDE, bottom, room.width + 2. * SIDE, high));
+            self.list
+                .setFrame(rect(-SIDE, bottom, room.width + 2. * SIDE, high));
         }
         self.list.sizeLastColumnToFit();
         if let Some(cell) = self.list.viewAtColumn_row_makeIfNecessary(0, 0, false) {

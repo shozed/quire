@@ -66,20 +66,39 @@ fn judge(text: &str, answers: &[Vec<Range<usize>>]) -> (usize, Vec<Range<usize>>
     let wrong: Vec<Vec<Range<usize>>> = answers
         .iter()
         .map(|words| {
-            words.iter().filter(|word| !is_right(&text[(*word).clone()])).cloned().collect()
+            words
+                .iter()
+                .filter(|word| !is_right(&text[(*word).clone()]))
+                .cloned()
+                .collect()
         })
         .collect();
     // The language that it fits best. Of several, that which comes first for the user.
-    let Some((own, words)) = wrong.iter().enumerate().min_by_key(|(_, words)| words.len()) else {
+    let Some((own, words)) = wrong
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, words)| words.len())
+    else {
         return (0, Vec::new());
     };
     if text.split_whitespace().count() >= FEW {
         return (own, words.clone());
     }
     let everywhere = |word: &Range<usize>| {
-        wrong.iter().all(|words| words.iter().any(|other| other.start < word.end && word.start < other.end))
+        wrong.iter().all(|words| {
+            words
+                .iter()
+                .any(|other| other.start < word.end && word.start < other.end)
+        })
     };
-    (own, words.iter().filter(|word| everywhere(word)).cloned().collect())
+    (
+        own,
+        words
+            .iter()
+            .filter(|word| everywhere(word))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// What is known of the spelling of the texts in a view.
@@ -91,8 +110,7 @@ impl<K> Default for Spelling<K> {
     }
 }
 
-impl<K: Eq + Hash> Spelling<K> {
-}
+impl<K: Eq + Hash> Spelling<K> {}
 
 /// What can be done about a word that is wrong.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,8 +121,7 @@ pub enum Mend {
     Learn(String),
 }
 
-impl Mend {
-}
+impl Mend {}
 
 /// The rows that a menu starts with on a word that is wrong.
 pub fn menu<T>(text: &RichText, word: Range<usize>, pick: impl Fn(Mend) -> T) -> Menu<T> {
@@ -133,7 +150,10 @@ mod tests {
     fn a_text_is_in_the_language_that_it_fits_best() {
         let long = "das ist ein ganzer Satz";
         let english = vec![0..3, 8..11, 12..18];
-        assert_eq!(judge(long, &[english.clone(), vec![19..23]]), (1, vec![19..23]));
+        assert_eq!(
+            judge(long, &[english.clone(), vec![19..23]]),
+            (1, vec![19..23])
+        );
         // Both fit as well, so it is in the first.
         assert_eq!(judge(long, &[vec![0..3], vec![19..23]]), (0, vec![0..3]));
         // Of a few words, those are wrong that are in no language.
@@ -147,7 +167,10 @@ mod tests {
         let old = "teh cat sta on teh mat";
         let words = [0..3, 8..11, 15..18];
         // Typed in the middle, and all after it moves along.
-        assert_eq!(carry(old, &words, "teh cat stay on teh mat"), [0..3, 16..19]);
+        assert_eq!(
+            carry(old, &words, "teh cat stay on teh mat"),
+            [0..3, 16..19]
+        );
         assert_eq!(carry(old, &words, "teh cat sta on teh mat now"), words);
         assert_eq!(carry(old, &words, "cat sta on teh mat"), [4..7, 11..14]);
         assert!(carry(old, &words, "").is_empty());

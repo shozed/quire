@@ -38,7 +38,11 @@ fn file() -> Option<PathBuf> {
 }
 
 fn frame(json: &Json) -> Option<[f32; 4]> {
-    let sides: Vec<f32> = json.as_array()?.iter().filter_map(|side| Some(side.as_f64()? as f32)).collect();
+    let sides: Vec<f32> = json
+        .as_array()?
+        .iter()
+        .filter_map(|side| Some(side.as_f64()? as f32))
+        .collect();
     sides.try_into().ok()
 }
 
@@ -47,8 +51,13 @@ impl Session {
         // Where that was when the app was still called Sheaf, which it was on the Mac only.
         let old = file().filter(|_| cfg!(target_os = "macos"));
         let old = old.and_then(|file| Some(file.parent()?.with_file_name("Sheaf").join(FILE)));
-        let read = [file(), old].into_iter().flatten().find_map(|file| fs::read_to_string(file).ok());
-        read.and_then(|text| serde_json::from_str(&text).ok()).map(|json| Self::read(&json)).unwrap_or_default()
+        let read = [file(), old]
+            .into_iter()
+            .flatten()
+            .find_map(|file| fs::read_to_string(file).ok());
+        read.and_then(|text| serde_json::from_str(&text).ok())
+            .map(|json| Self::read(&json))
+            .unwrap_or_default()
     }
 
     fn read(json: &Json) -> Self {
@@ -132,7 +141,10 @@ mod tests {
     #[test]
     fn nonsense_is_passed_over() {
         let json = json!({"folder": 3, "tabs": ["a", 1], "tab": -1, "frame": [1, 2], "page": null});
-        let read = Session { tabs: vec!["a".into()], ..Session::default() };
+        let read = Session {
+            tabs: vec!["a".into()],
+            ..Session::default()
+        };
         assert_eq!(Session::read(&json), read);
         assert_eq!(Session::read(&Json::Null), Session::default());
     }

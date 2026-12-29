@@ -59,8 +59,15 @@ impl Page {
     /// The one before or after it. It stops at the ends.
     pub fn beside(self, down: bool, about: bool) -> Self {
         let all = Self::all(about);
-        let here = all.iter().position(|page| *page == self).unwrap_or_default();
-        let there = if down { here + 1 } else { here.saturating_sub(1) };
+        let here = all
+            .iter()
+            .position(|page| *page == self)
+            .unwrap_or_default();
+        let there = if down {
+            here + 1
+        } else {
+            here.saturating_sub(1)
+        };
         all[there.min(all.len() - 1)]
     }
 }
@@ -81,19 +88,51 @@ fn settings(system: System) -> Vec<Setting> {
         System::Linux => linux,
     };
     let mut all = vec![
-        (General, of("Look", "Theme", "Theme"), "appearance look light dark mode theme system"),
+        (
+            General,
+            of("Look", "Theme", "Theme"),
+            "appearance look light dark mode theme system",
+        ),
         (General, "Icon of New Pages", "emoji symbol default"),
-        (General, "Icon of New Database Entries", "emoji symbol default rows pages"),
-        (General, "Check Spelling", "spellcheck writing typing errors mistakes misspelled dictionary"),
+        (
+            General,
+            "Icon of New Database Entries",
+            "emoji symbol default rows pages",
+        ),
+        (
+            General,
+            "Check Spelling",
+            "spellcheck writing typing errors mistakes misspelled dictionary",
+        ),
         (General, "Check for Updates", "new release upgrade latest"),
         (General, "Check Automatically", "updates upgrade"),
-        (General, "Check When Opened", "updates upgrade launch start opening"),
+        (
+            General,
+            "Check When Opened",
+            "updates upgrade launch start opening",
+        ),
         (General, "Install Automatically", "updates upgrade download"),
         (Sidebar, "Calendar and Tasks", "large big buttons tiles"),
         (Sidebar, "Favourites", "large big buttons tiles favorites"),
-        (Sidebar, "Numbers on Buttons", "large big tiles counts badges"),
-        (Fonts, "System Font", of("typeface sans san francisco", "typeface sans segoe", "typeface sans")),
-        (Fonts, "Serif Font", of("typeface new york", "typeface cambria", "typeface")),
+        (
+            Sidebar,
+            "Numbers on Buttons",
+            "large big tiles counts badges",
+        ),
+        (
+            Fonts,
+            "System Font",
+            of(
+                "typeface sans san francisco",
+                "typeface sans segoe",
+                "typeface sans",
+            ),
+        ),
+        (
+            Fonts,
+            "Serif Font",
+            of("typeface new york", "typeface cambria", "typeface"),
+        ),
         (
             Fonts,
             "Mono Font",
@@ -111,25 +150,49 @@ fn settings(system: System) -> Vec<Setting> {
         (Colors, "Inline Code", "color text red"),
         (Colors, "Inline Code Background", "color fill none"),
         (Colors, "Kitty Themes", "color scheme import terminal conf"),
-        (Shortcuts, "Reset Shortcuts", "usual default keybinds keybindings keyboard keys hotkeys"),
-        (Shortcuts, "Import and Export Shortcuts", "file share keybinds keybindings keyboard keys hotkeys"),
+        (
+            Shortcuts,
+            "Reset Shortcuts",
+            "usual default keybinds keybindings keyboard keys hotkeys",
+        ),
+        (
+            Shortcuts,
+            "Import and Export Shortcuts",
+            "file share keybinds keybindings keyboard keys hotkeys",
+        ),
     ];
     all.extend(keybinds::commands(system).map(|command| (Shortcuts, command.title(system), KEYS)));
     all.push((Permissions, "Notifications", "reminders alerts remind"));
     if system == System::Mac {
         all.push((Permissions, "Calendars", "apple calendar events"));
     }
-    all.push((About, "ben", "made by maker author developer credits website shoze"));
+    all.push((
+        About,
+        "ben",
+        "made by maker author developer credits website shoze",
+    ));
     all.push((About, "GPUI", "made with github zed open source"));
     match system {
         System::Mac => all.extend([
             (About, "NativeGPUI", "made with github open source"),
             (About, "Sparkle", "made with github open source updates"),
         ]),
-        System::Windows => all.push((About, "gpui-winui", "made with github open source winui controls")),
+        System::Windows => all.push((
+            About,
+            "gpui-winui",
+            "made with github open source winui controls",
+        )),
         System::Linux => all.extend([
-            (About, "gpui-component", "made with github open source controls widgets"),
-            (About, "native-theme", "made with github open source look desktop"),
+            (
+                About,
+                "gpui-component",
+                "made with github open source controls widgets",
+            ),
+            (
+                About,
+                "native-theme",
+                "made with github open source look desktop",
+            ),
         ]),
     }
     all.extend(["Alex", "Ben", "Laura", "Luiggi"].map(|name| (About, name, TESTER)));
@@ -182,7 +245,10 @@ pub fn find(typed: &str, about: bool) -> Vec<Found> {
 fn find_on(typed: &str, about: bool, system: System) -> Vec<Found> {
     fn words(text: &str) -> Vec<String> {
         let words = text.split(|letter: char| !letter.is_alphanumeric());
-        words.filter(|word| !word.is_empty()).map(str::to_lowercase).collect()
+        words
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
     }
     if typed.trim().is_empty() {
         return Vec::new();
@@ -190,10 +256,17 @@ fn find_on(typed: &str, about: bool, system: System) -> Vec<Found> {
     let sought = words(typed);
     let has = |texts: &[&str]| {
         let there: Vec<String> = texts.iter().flat_map(|text| words(text)).collect();
-        !sought.is_empty() && sought.iter().all(|word| there.iter().any(|other| other.starts_with(word)))
+        !sought.is_empty()
+            && sought
+                .iter()
+                .all(|word| there.iter().any(|other| other.starts_with(word)))
     };
     let there = Page::all(about);
-    let pages = there.iter().copied().filter(|page| has(&[page.title(), page.words()])).map(Found::Page);
+    let pages = there
+        .iter()
+        .copied()
+        .filter(|page| has(&[page.title(), page.words()]))
+        .map(Found::Page);
     let (mut named, mut others) = (Vec::new(), Vec::new());
     let all = settings(system);
     for page in there {
@@ -224,7 +297,10 @@ mod tests {
             Some(page) => format!("{} · {}", found.title(), page.title()),
             None => found.title().to_owned(),
         };
-        find_on(typed, true, system).into_iter().map(title).collect()
+        find_on(typed, true, system)
+            .into_iter()
+            .map(title)
+            .collect()
     }
 
     #[test]
@@ -237,12 +313,21 @@ mod tests {
     #[test]
     fn pages_come_first_and_then_what_has_it_in_its_name() {
         for system in ALL {
-            let fonts = ["Fonts", "System Font · Fonts", "Serif Font · Fonts", "Mono Font · Fonts"];
+            let fonts = [
+                "Fonts",
+                "System Font · Fonts",
+                "Serif Font · Fonts",
+                "Mono Font · Fonts",
+            ];
             assert_eq!(titles("font", system)[..4], fonts);
             assert_eq!(titles("Sidebar", system)[0], "Sidebar");
             assert_eq!(titles("big num", system), ["Numbers on Buttons · Sidebar"]);
         }
-        let calendar = ["Calendar and Tasks · Sidebar", "Show Calendar · Shortcuts", "Calendars · Permissions"];
+        let calendar = [
+            "Calendar and Tasks · Sidebar",
+            "Show Calendar · Shortcuts",
+            "Calendars · Permissions",
+        ];
         assert_eq!(titles("calendar", System::Mac), calendar);
         assert_eq!(titles("calendar", System::Linux), calendar[..2]);
     }
@@ -250,10 +335,21 @@ mod tests {
     #[test]
     fn other_words_and_american_spelling_find_it_too() {
         for system in ALL {
-            let look = if system == System::Mac { "Look · General" } else { "Theme · General" };
-            assert_eq!(titles("dark", system), [look, "Text and Tag Colours · Colours"]);
+            let look = if system == System::Mac {
+                "Look · General"
+            } else {
+                "Theme · General"
+            };
+            assert_eq!(
+                titles("dark", system),
+                [look, "Text and Tag Colours · Colours"]
+            );
             assert_eq!(titles("favorites", system), ["Favourites · Sidebar"]);
-            let colors = ["Colours", "Text and Tag Colours · Colours", "Inline Code · Colours"];
+            let colors = [
+                "Colours",
+                "Text and Tag Colours · Colours",
+                "Inline Code · Colours",
+            ];
             let others = ["Inline Code Background · Colours", "Kitty Themes · Colours"];
             assert_eq!(titles("color", system), [&colors[..], &others[..]].concat());
             assert_eq!(titles("version", system), ["About"]);
@@ -268,12 +364,24 @@ mod tests {
         for system in ALL {
             assert_eq!(titles("keybinds", system)[0], "Shortcuts");
             assert_eq!(titles("bold", system), ["Bold · Shortcuts"]);
-            assert_eq!(titles("export short", system)[0], "Import and Export Shortcuts · Shortcuts");
+            assert_eq!(
+                titles("export short", system)[0],
+                "Import and Export Shortcuts · Shortcuts"
+            );
             // Two rows are above the commands.
-            assert_eq!(find_on("new page inside", true, system)[0].goal(), Some((Page::Shortcuts, Some(3))));
+            assert_eq!(
+                find_on("new page inside", true, system)[0].goal(),
+                Some((Page::Shortcuts, Some(3)))
+            );
         }
-        assert_eq!(titles("finder", System::Mac), ["Show in Finder · Shortcuts"]);
-        assert_eq!(titles("explorer", System::Windows), ["Show in File Explorer · Shortcuts"]);
+        assert_eq!(
+            titles("finder", System::Mac),
+            ["Show in Finder · Shortcuts"]
+        );
+        assert_eq!(
+            titles("explorer", System::Windows),
+            ["Show in File Explorer · Shortcuts"]
+        );
     }
 
     #[test]
@@ -284,7 +392,10 @@ mod tests {
             assert_eq!(goal("inline", system), Some((Page::Colors, Some(1))));
             assert_eq!(goal("spellcheck", system), Some((Page::General, Some(3))));
         }
-        assert_eq!(goal("testers", System::Windows), Some((Page::About, Some(3))));
+        assert_eq!(
+            goal("testers", System::Windows),
+            Some((Page::About, Some(3)))
+        );
         assert_eq!(goal("testers", System::Linux), Some((Page::About, Some(4))));
         assert_eq!(goal("testers", System::Mac), Some((Page::About, Some(4))));
         assert_eq!(Found::Page(Page::Fonts).goal(), Some((Page::Fonts, None)));

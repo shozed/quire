@@ -30,8 +30,10 @@ pub fn wanted(link: &str) -> Option<&str> {
 
 pub(crate) fn is_picture(path: &str) -> bool {
     let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
-    ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "heic", "tiff"]
-        .contains(&extension.as_str())
+    [
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "heic", "tiff",
+    ]
+    .contains(&extension.as_str())
 }
 
 #[derive(Clone, Debug)]
@@ -94,8 +96,15 @@ impl Places {
                 rest = outer;
                 from = folder(&from).to_owned();
             }
-            let path = if from.is_empty() { rest.to_owned() } else { format!("{from}/{rest}") };
-            return found.into_iter().find(|entry| entry.lower == path).map(|entry| (entry, true));
+            let path = if from.is_empty() {
+                rest.to_owned()
+            } else {
+                format!("{from}/{rest}")
+            };
+            return found
+                .into_iter()
+                .find(|entry| entry.lower == path)
+                .map(|entry| (entry, true));
         }
         let absolute = wanted.strip_prefix('/').map(str::to_owned);
         let path = absolute.clone().unwrap_or(wanted);
@@ -108,9 +117,16 @@ impl Places {
         let near = |entry: &&Entry| entry.lower.starts_with(&from);
         // Those in the same folder first, then the one with the shortest path.
         let rank = |entry: &&Entry| (!near(entry), entry.path.encode_utf16().count());
-        let found = found.into_iter().filter(|entry| entry.lower.ends_with(&path));
-        let best = found.clone().min_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.path.cmp(&b.path)))?;
-        Some((best, found.filter(|entry| rank(entry) == rank(&best)).count() == 1))
+        let found = found
+            .into_iter()
+            .filter(|entry| entry.lower.ends_with(&path));
+        let best = found
+            .clone()
+            .min_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.path.cmp(&b.path)))?;
+        Some((
+            best,
+            found.filter(|entry| rank(entry) == rank(&best)).count() == 1,
+        ))
     }
 
     /// The shortest text that leads to `path`, or `None` if no link in brackets can.
@@ -120,12 +136,13 @@ impl Places {
         }
         let bare = path.strip_suffix(".md").unwrap_or(path);
         let leads = |text: &str| {
-            self.search(text, from).is_none_or(|(entry, sure)| sure && entry.path == path)
+            self.search(text, from)
+                .is_none_or(|(entry, sure)| sure && entry.path == path)
         };
-        [last(bare), bare].into_iter().find(|text| leads(text)).map_or_else(
-            || Some(path.to_owned()),
-            |text| Some(text.to_owned()),
-        )
+        [last(bare), bare]
+            .into_iter()
+            .find(|text| leads(text))
+            .map_or_else(|| Some(path.to_owned()), |text| Some(text.to_owned()))
     }
 }
 
@@ -160,7 +177,10 @@ struct Wiki<'a> {
 /// The link in double brackets that starts `source`, and what follows it.
 fn wiki(source: &str) -> Option<(Wiki<'_>, &str)> {
     let embed = source.starts_with('!');
-    let rest = source.strip_prefix('!').unwrap_or(source).strip_prefix("[[")?;
+    let rest = source
+        .strip_prefix('!')
+        .unwrap_or(source)
+        .strip_prefix("[[")?;
     let (inner, tail) = rest.split_once("]]")?;
     if inner.trim().is_empty() || inner.contains("[[") {
         return None;
@@ -175,14 +195,21 @@ fn wiki(source: &str) -> Option<(Wiki<'_>, &str)> {
         Some((path, heading)) => (path, Some(heading)),
         None => (target, None),
     };
-    let wiki = Wiki { embed, path, heading, label };
+    let wiki = Wiki {
+        embed,
+        path,
+        heading,
+        label,
+    };
     Some((wiki, tail))
 }
 
 /// Says which view of a database is shown where its name does not. Obsidian leaves it out of the page.
 fn mark_view(id: &str) -> String {
     // Two dashes could end the comment.
-    let mark = serde_json::json!({ "view": id }).to_string().replace("--", "-\\u002d");
+    let mark = serde_json::json!({ "view": id })
+        .to_string()
+        .replace("--", "-\\u002d");
     format!(" <!--{mark}-->")
 }
 
@@ -228,13 +255,18 @@ impl Context<'_> {
         };
         match found {
             Some((Some(id), _)) => {
-                let title = (self.target)(&id).map(|target| target.title).unwrap_or_default();
+                let title = (self.target)(&id)
+                    .map(|target| target.title)
+                    .unwrap_or_default();
                 let heading = match (link.heading, link.embed) {
                     (None, false) => String::new(),
                     (heading, _) => format!("#{mark}{}", heading.unwrap_or_default()),
                 };
                 let shown = label(&with_heading(&title, link.heading));
-                return format!("[{shown}]({})", write_target(&format!("page:{id}{heading}")));
+                return format!(
+                    "[{shown}]({})",
+                    write_target(&format!("page:{id}{heading}"))
+                );
             }
             Some((None, path)) if link.embed && is_picture(&path) => {
                 let label = match link.label {
@@ -258,9 +290,16 @@ impl Context<'_> {
         {
             return format!("[{}](date:{})", label(""), link.path);
         }
-        let heading = link.heading.map(|heading| format!("#{heading}")).unwrap_or_default();
+        let heading = link
+            .heading
+            .map(|heading| format!("#{heading}"))
+            .unwrap_or_default();
         let whole = format!("{}{heading}", link.path);
-        format!("[{}]({})", label(&whole), write_target(&format!("wiki:{mark}{whole}")))
+        format!(
+            "[{}]({})",
+            label(&whole),
+            write_target(&format!("wiki:{mark}{whole}"))
+        )
     }
 
     /// `[label](target)` from a file, if it leads to a page or needs another path.
@@ -310,14 +349,18 @@ impl Context<'_> {
             (Some(id), true) => {
                 let target = (self.target)(id)?;
                 let views = target.views?;
-                let named = link.heading.and_then(|name| views.iter().find(|(_, view)| view == name));
+                let named = link
+                    .heading
+                    .and_then(|name| views.iter().find(|(_, view)| view == name));
                 let own = marked.and_then(|own| views.iter().find(|(id, _)| *id == own));
                 // Someone may have put another name there since, and left the mark as it was.
                 let own = own.filter(|(_, own)| named.is_none_or(|(_, name)| name == own));
                 let view = own.or(named).map(|(id, _)| id.clone());
                 let view = serde_json::Value::from(view);
                 let title = plain(&target.title);
-                Some(format!("[{title}](page:{id}) <!--{{\"database\":{view}}}-->"))
+                Some(format!(
+                    "[{title}](page:{id}) <!--{{\"database\":{view}}}-->"
+                ))
             }
             (Some(id), false) => {
                 let target = (self.target)(id)?;
@@ -329,7 +372,10 @@ impl Context<'_> {
             }
             (None, true) if !is_picture(&entry.path) && link.heading.is_none() => {
                 let name = plain(link.label.unwrap_or(last(&entry.path)));
-                Some(format!("[{name}]({}){FILE_MARK}", write_target(&entry.path)))
+                Some(format!(
+                    "[{name}]({}){FILE_MARK}",
+                    write_target(&entry.path)
+                ))
             }
             _ => None,
         }
@@ -365,7 +411,9 @@ impl Context<'_> {
             None => ("", heading),
         };
         let page = (self.target)(id)?;
-        let after = heading.map(|heading| format!("#{heading}")).unwrap_or_default();
+        let after = heading
+            .map(|heading| format!("#{heading}"))
+            .unwrap_or_default();
         if id == self.own && heading.is_some() {
             let Some(text) = text else {
                 return Some(format!("{mark}[{label}]({})", encode(&after)));
@@ -374,11 +422,19 @@ impl Context<'_> {
             return Some(bracket(mark, &after, (!usual).then_some(text.as_str())));
         }
         let (Some(name), Some(text)) = (self.places.name(&page.path, self.from), text) else {
-            return Some(format!("{mark}[{label}]({}{})", encode(&page.path), encode(&after)));
+            return Some(format!(
+                "{mark}[{label}]({}{})",
+                encode(&page.path),
+                encode(&after)
+            ));
         };
         // A title that cannot be the name of a file is put beside it.
         let usual = text == with_heading(&name, heading);
-        Some(bracket(mark, &format!("{name}{after}"), (!usual).then_some(text.as_str())))
+        Some(bracket(
+            mark,
+            &format!("{name}{after}"),
+            (!usual).then_some(text.as_str()),
+        ))
     }
 
     fn give_line(&self, line: &str) -> Option<String> {
@@ -403,16 +459,28 @@ impl Context<'_> {
             let page = (self.target)(target.strip_prefix("page:")?)?;
             let name = self.places.name(&page.path, self.from)?;
             let views = page.views?;
-            let Some((view, called)) =
-                view.as_str().and_then(|view| views.iter().find(|(id, _)| id == view))
+            let Some((view, called)) = view
+                .as_str()
+                .and_then(|view| views.iter().find(|(id, _)| id == view))
             else {
                 return Some(format!("![[{name}]]"));
             };
             let fits = !called.is_empty() && !called.contains(['#', '^', '[', ']', '|']);
-            let heading = if fits { format!("#{called}") } else { String::new() };
+            let heading = if fits {
+                format!("#{called}")
+            } else {
+                String::new()
+            };
             // By its name alone, the first of those that are called the same would be found.
-            let first = views.iter().find(|(_, name)| name == called).is_some_and(|(id, _)| id == view);
-            let mark = if fits && first { String::new() } else { mark_view(view) };
+            let first = views
+                .iter()
+                .find(|(_, name)| name == called)
+                .is_some_and(|(id, _)| id == view);
+            let mark = if fits && first {
+                String::new()
+            } else {
+                mark_view(view)
+            };
             return Some(format!("![[{name}{heading}]]{mark}"));
         }
         let path = read_target(target);
@@ -532,13 +600,24 @@ pub(crate) fn each_seen(source: &str, mut act: impl FnMut(Seen)) {
                 let (picture, _, target, used) = ordinary(rest)?;
                 let path = percent_decode(target);
                 let path = path.split('#').next().unwrap_or_default().to_owned();
-                (if target.contains(':') { String::new() } else { path }, picture, used)
+                (
+                    if target.contains(':') {
+                        String::new()
+                    } else {
+                        path
+                    },
+                    picture,
+                    used,
+                )
             };
             seen.push((target, embed));
             Some((String::from("]"), used))
         });
         for (target, embed) in &seen {
-            act(Seen::Link { target, embed: *embed });
+            act(Seen::Link {
+                target,
+                embed: *embed,
+            });
         }
         act(Seen::Text(&without_code(&rest)));
         String::new()
@@ -553,7 +632,8 @@ fn without_code(line: &str) -> String {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         let ticks = rest.bytes().take_while(|&byte| byte == b'`').count();
-        let end = markdown::closing_ticks(&rest[ticks..], ticks).map_or(ticks, |end| end + 2 * ticks);
+        let end =
+            markdown::closing_ticks(&rest[ticks..], ticks).map_or(ticks, |end| end + 2 * ticks);
         out.push('`');
         rest = &rest[end..];
     }
@@ -582,9 +662,18 @@ fn read_line(line: &str, context: &Context, memo: &mut Memo) -> String {
         } else {
             let (picture, label, target, used) = ordinary(rest)?;
             let old = || rest[..used].to_owned();
-            (context.take_plain(picture, label, target).unwrap_or_else(old), used)
+            (
+                context
+                    .take_plain(picture, label, target)
+                    .unwrap_or_else(old),
+                used,
+            )
         };
-        let new = if table && new != rest[..used] { new.replace('|', "\\|") } else { new };
+        let new = if table && new != rest[..used] {
+            new.replace('|', "\\|")
+        } else {
+            new
+        };
         if new != rest[..used] {
             memo.insert(new.clone(), rest[..used].to_owned());
         }
@@ -649,7 +738,11 @@ pub(crate) fn relabel(body: &str, id: &str, old: &str, new: &str) -> String {
             let heading = heading.map(|heading| heading.strip_prefix('!').unwrap_or(heading));
             let heading = heading.filter(|heading| !heading.is_empty());
             let same = page_of(&link) == Some(id) && label == plain(&with_heading(old, heading));
-            let label = if same { plain(&with_heading(new, heading)) } else { label.to_owned() };
+            let label = if same {
+                plain(&with_heading(new, heading))
+            } else {
+                label.to_owned()
+            };
             Some((format!("[{label}]({target})"), used))
         })
     })
@@ -700,8 +793,15 @@ mod tests {
             "c" => ("C#", "C#.md", None),
             _ => return None,
         };
-        let views = [("w1", "Table"), ("w2", "By Status"), ("w3", "Table"), ("w--4", "A#B")];
-        let views = views.map(|(id, name)| (id.to_owned(), name.to_owned())).to_vec();
+        let views = [
+            ("w1", "Table"),
+            ("w2", "By Status"),
+            ("w3", "Table"),
+            ("w--4", "A#B"),
+        ];
+        let views = views
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .to_vec();
         Some(Target {
             title: title.into(),
             path: path.into(),
@@ -713,18 +813,30 @@ mod tests {
     #[test]
     fn a_name_that_two_pages_answer_to_equally_is_not_used() {
         let mut places = Places::default();
-        for path in ["A/x/Tasks.md", "A/y/Tasks.md", "Ä/x/Tasks 2.md", "Far/away/Tasks 2.md"] {
+        for path in [
+            "A/x/Tasks.md",
+            "A/y/Tasks.md",
+            "Ä/x/Tasks 2.md",
+            "Far/away/Tasks 2.md",
+        ] {
             places.add(path.into(), Some(path.into()));
         }
-        assert_eq!(places.name("A/y/Tasks.md", "A").as_deref(), Some("A/y/Tasks"));
-        assert_eq!(places.name("Ä/x/Tasks 2.md", "A").as_deref(), Some("Tasks 2"));
+        assert_eq!(
+            places.name("A/y/Tasks.md", "A").as_deref(),
+            Some("A/y/Tasks")
+        );
+        assert_eq!(
+            places.name("Ä/x/Tasks 2.md", "A").as_deref(),
+            Some("Tasks 2")
+        );
         assert_eq!(places.name("A/y/Tasks.md", "A/y").as_deref(), Some("Tasks"));
     }
 
     #[test]
     fn links_lead_where_obsidian_takes_them() {
         let places = places();
-        let find = |link: &str, from: &str| places.find(link, from).map(|entry| entry.path.as_str());
+        let find =
+            |link: &str, from: &str| places.find(link, from).map(|entry| entry.path.as_str());
         assert_eq!(find("plans", ""), Some("Plans.md"));
         assert_eq!(find("Plans.md", ""), Some("Plans.md"));
         assert_eq!(find("Tasks", ""), None);
@@ -737,13 +849,21 @@ mod tests {
         assert_eq!(find("../Work/Notes", "Plans"), Some("Work/Notes.md"));
         assert_eq!(find("/Notes", ""), None);
         assert_eq!(places.name("Work/Notes.md", "").as_deref(), Some("Notes"));
-        assert_eq!(places.name("Work/Notes.md", "Plans").as_deref(), Some("Work/Notes"));
+        assert_eq!(
+            places.name("Work/Notes.md", "Plans").as_deref(),
+            Some("Work/Notes")
+        );
         assert_eq!(places.name("C#.md", ""), None);
     }
 
     fn there_and_back(own: &str, from: &str, source: &str) -> String {
         let places = places();
-        let context = Context { places: &places, own, from, target: &target };
+        let context = Context {
+            places: &places,
+            own,
+            from,
+            target: &target,
+        };
         let (body, memo) = read(source, &context);
         assert_eq!(write(&body, &memo, &context), source, "through {body}");
         // Without the memory of how it was, it may look different but must mean the same.
@@ -764,19 +884,37 @@ mod tests {
             ("![[Plans#^x-1]]", "[Plans > ^x-1](page:p#!^x-1)"),
             ("[[Nowhere/Yet|soon]]", "[soon](wiki:Nowhere/Yet)"),
             ("![[Nowhere]]", "[Nowhere](wiki:!Nowhere)"),
-            ("[[2026-12-22|22 December 2026]]", "[22 December 2026](date:2026-12-22)"),
+            (
+                "[[2026-12-22|22 December 2026]]",
+                "[22 December 2026](date:2026-12-22)",
+            ),
             ("![[pic one.png]]", "![](Attachments/pic%20one.png)"),
             ("![[pic one.png|300]]", "![|300](Attachments/pic%20one.png)"),
-            ("![[pic one.png|cap|300]]", "![cap|300](Attachments/pic%20one.png)"),
+            (
+                "![[pic one.png|cap|300]]",
+                "![cap|300](Attachments/pic%20one.png)",
+            ),
             ("![x](pic%20one.png)", "![x](Attachments/pic%20one.png)"),
-            ("![x](Attachments/pic%20one.png)", "![x](Attachments/pic%20one.png)"),
-            ("![[doc.pdf]]", "[doc.pdf](Attachments/doc.pdf) <!--{\"file\":true}-->"),
+            (
+                "![x](Attachments/pic%20one.png)",
+                "![x](Attachments/pic%20one.png)",
+            ),
+            (
+                "![[doc.pdf]]",
+                "[doc.pdf](Attachments/doc.pdf) <!--{\"file\":true}-->",
+            ),
             ("[[doc.pdf|it]]", "[it](Attachments/doc.pdf)"),
             ("[**bold**](Plans.md#Top)", "[**bold**](page:p#Top)"),
             ("[there](#A%20b)", "[there](page:t#A%20b)"),
-            ("[web](https://example.com/Plans)", "[web](https://example.com/Plans)"),
+            (
+                "[web](https://example.com/Plans)",
+                "[web](https://example.com/Plans)",
+            ),
             ("`[[Plans]]` and \\[[Plans]]", "`[[Plans]]` and \\[[Plans]]"),
-            ("```\n[[Plans]]\n```\n[[Plans]]", "```\n[[Plans]]\n```\n[Plans](page:p)"),
+            (
+                "```\n[[Plans]]\n```\n[[Plans]]",
+                "```\n[[Plans]]\n```\n[Plans](page:p)",
+            ),
             ("| a | [[Plans\\|b]] |", "| a | [b](page:p) |"),
             ("- [ ] call [[Trip]] ^id", "- [ ] call [Trip](page:t) ^id"),
             ("[[C#]]", "[C#](wiki:C#)"),
@@ -785,7 +923,10 @@ mod tests {
                 "![[Tasks.base#By Status]]",
                 "[Tasks](page:d) <!--{\"database\":\"w2\"}-->",
             ),
-            ("![[Tasks.base]]", "[Tasks](page:d) <!--{\"database\":null}-->"),
+            (
+                "![[Tasks.base]]",
+                "[Tasks](page:d) <!--{\"database\":null}-->",
+            ),
             // The second of two that are called the same, and one whose name cannot be in a link.
             (
                 "![[Tasks.base#Table]] <!--{\"view\":\"w3\"}-->",
@@ -795,7 +936,10 @@ mod tests {
                 "![[Tasks.base]] <!--{\"view\":\"w-\\u002d4\"}-->",
                 "[Tasks](page:d) <!--{\"database\":\"w--4\"}-->",
             ),
-            ("![[Tasks.base#Table]]", "[Tasks](page:d) <!--{\"database\":\"w1\"}-->"),
+            (
+                "![[Tasks.base#Table]]",
+                "[Tasks](page:d) <!--{\"database\":\"w1\"}-->",
+            ),
             ("in [[Tasks.base|Tasks]]", "in [Tasks](page:d)"),
         ] {
             let body = if source.starts_with("[[#") {
@@ -809,7 +953,12 @@ mod tests {
                         views: None,
                     })
                 };
-                let context = Context { places: &places, own: "w", from: "", target: &own };
+                let context = Context {
+                    places: &places,
+                    own: "w",
+                    from: "",
+                    target: &own,
+                };
                 let (body, _) = read(source, &context);
                 assert_eq!(write(&body, &Memo::new(), &context), source);
                 body
@@ -829,23 +978,40 @@ mod tests {
     #[test]
     fn a_mark_gives_way_to_the_name_of_another_view() {
         let places = places();
-        let context = Context { places: &places, own: "t", from: "", target: &target };
+        let context = Context {
+            places: &places,
+            own: "t",
+            from: "",
+            target: &target,
+        };
         for (source, wanted) in [
             ("![[Tasks.base#By Status]] <!--{\"view\":\"w3\"}-->", "w2"),
             ("![[Tasks.base#Renamed]] <!--{\"view\":\"w3\"}-->", "w3"),
             ("![[Tasks.base#Table]] <!--{\"view\":\"gone\"}-->", "w1"),
         ] {
             let (body, _) = read(source, &context);
-            assert_eq!(body, format!("[Tasks](page:d) <!--{{\"database\":\"{wanted}\"}}-->"), "{source}");
+            assert_eq!(
+                body,
+                format!("[Tasks](page:d) <!--{{\"database\":\"{wanted}\"}}-->"),
+                "{source}"
+            );
         }
     }
 
     #[test]
     fn new_links_are_as_short_as_can_be() {
         let places = places();
-        let context = Context { places: &places, own: "p", from: "Plans", target: &target };
+        let context = Context {
+            places: &places,
+            own: "p",
+            from: "Plans",
+            target: &target,
+        };
         let put = |body: &str| write(body, &Memo::new(), &context);
-        assert_eq!(put("[Notes](page:n1) [Notes](page:n3)"), "[[Notes]] [[Work/Notes|Notes]]");
+        assert_eq!(
+            put("[Notes](page:n1) [Notes](page:n3)"),
+            "[[Notes]] [[Work/Notes|Notes]]"
+        );
         assert_eq!(put("[a/b](page:ab)"), "[[a-b|a/b]]");
         assert_eq!(put("[C#](page:c)"), "[C#](C%23.md)");
         assert_eq!(put("[**x**](page:t#A b)"), "[**x**](Plans/Trip.md#A%20b)");

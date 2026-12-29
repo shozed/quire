@@ -11,7 +11,11 @@ pub struct Row {
 
 impl Row {
     pub fn new(id: impl Into<String>, inner: impl IntoIterator<Item = Row>) -> Self {
-        Self { id: id.into(), inner: inner.into_iter().collect(), database: false }
+        Self {
+            id: id.into(),
+            inner: inner.into_iter().collect(),
+            database: false,
+        }
     }
 }
 
@@ -32,7 +36,8 @@ pub enum Answer {
 impl Sidebar {
     pub fn row(&self, path: &[usize]) -> Option<&Row> {
         let (first, rest) = path.split_first()?;
-        rest.iter().try_fold(self.rows.get(*first)?, |row, index| row.inner.get(*index))
+        rest.iter()
+            .try_fold(self.rows.get(*first)?, |row, index| row.inner.get(*index))
     }
 
     /// Where a page is among the pages.
@@ -60,16 +65,16 @@ impl Sidebar {
             return Answer::Never;
         };
         // The calendar and the tasks stay where they are, and so do the favourites and the bin.
-        let Some((_, parent)) = from.split_last().filter(|_| from[0] == pages && from.len() > 1)
+        let Some((_, parent)) = from
+            .split_last()
+            .filter(|_| from[0] == pages && from.len() > 1)
         else {
             return Answer::Never;
         };
         let is_database = |path| self.row(path).is_some_and(|row| row.database);
         match onto {
             // Above the group, by the calendar and the tasks, that is before all pages.
-            [] if index.is_some_and(|index| index <= pages) => {
-                Answer::Into(vec![pages], Some(0))
-            }
+            [] if index.is_some_and(|index| index <= pages) => Answer::Into(vec![pages], Some(0)),
             [] => Answer::Into(vec![pages], Some(self.rows[pages].inner.len())),
             [group, ..] if *group != pages => Answer::Never,
             _ if onto.starts_with(from) => Answer::Never,
@@ -117,9 +122,19 @@ mod tests {
             assert_eq!(sidebar.answer(&a, own, None), Answer::Never);
         }
         // Databases go into pages, and only pages into databases.
-        let base = |id: &str, inner| Row { database: true, ..Row::new(id, inner) };
+        let base = |id: &str, inner| Row {
+            database: true,
+            ..Row::new(id, inner)
+        };
         let sidebar = Sidebar {
-            rows: vec![Row::new("pages", [page("a"), base("b", vec![base("c", vec![])]), base("d", vec![])])],
+            rows: vec![Row::new(
+                "pages",
+                [
+                    page("a"),
+                    base("b", vec![base("c", vec![])]),
+                    base("d", vec![]),
+                ],
+            )],
             pages: "pages".into(),
         };
         let (a, b, c, d) = ([0, 0], [0, 1], [0, 1, 0], [0, 2]);
@@ -153,7 +168,11 @@ mod tests {
     fn what_is_in_no_group_stays_there() {
         let page = |id: &str| Row::new(id, []);
         let sidebar = Sidebar {
-            rows: vec![page("calendar"), page("tasks"), Row::new("pages", [page("a"), page("b")])],
+            rows: vec![
+                page("calendar"),
+                page("tasks"),
+                Row::new("pages", [page("a"), page("b")]),
+            ],
             pages: "pages".into(),
         };
         let b = [2, 1];
@@ -161,7 +180,13 @@ mod tests {
         assert_eq!(sidebar.answer(&[0], &b, None), Answer::Never);
         assert_eq!(sidebar.answer(&b, &[1], None), Answer::Never);
         // Between the two, the nearest place for a page is before all others.
-        assert_eq!(sidebar.answer(&b, &[], Some(1)), Answer::Into(vec![2], Some(0)));
-        assert_eq!(sidebar.answer(&b, &[], None), Answer::Into(vec![2], Some(2)));
+        assert_eq!(
+            sidebar.answer(&b, &[], Some(1)),
+            Answer::Into(vec![2], Some(0))
+        );
+        assert_eq!(
+            sidebar.answer(&b, &[], None),
+            Answer::Into(vec![2], Some(2))
+        );
     }
 }

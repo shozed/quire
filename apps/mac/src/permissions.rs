@@ -93,7 +93,8 @@ impl Permission {
                 None => Access::Refused,
             },
             Self::Calendars => {
-                match unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Event) } {
+                match unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Event) }
+                {
                     EKAuthorizationStatus::NotDetermined => Access::Open,
                     EKAuthorizationStatus::FullAccess => Access::Allowed,
                     // Only to add events is not enough, as they are kept up to date.
@@ -201,7 +202,10 @@ impl Permissions {
                 permissions.look(cx);
             }
         });
-        let permissions = Self { access: Default::default(), _back: back };
+        let permissions = Self {
+            access: Default::default(),
+            _back: back,
+        };
         permissions.look(cx);
         permissions
     }
@@ -231,7 +235,11 @@ impl Permissions {
                 .update(cx, |permissions, cx| {
                     // Without a word from the person, the system may still say no and count it as not
                     // asked. System Settings is what is left then.
-                    let access = if allowed { Access::Allowed } else { Access::Refused };
+                    let access = if allowed {
+                        Access::Allowed
+                    } else {
+                        Access::Refused
+                    };
                     permissions.access[permission as usize] = Some(access);
                     cx.notify();
                 })
@@ -244,29 +252,35 @@ impl Permissions {
 /// A row for each, with what there is to do about it.
 pub fn rows(permissions: &Entity<Permissions>, cx: &App) -> Vec<AnyElement> {
     let access = permissions.read(cx).access;
-    let rows = Permission::ALL.into_iter().zip(access).map(|(permission, access)| {
-        let text = div()
-            .flex_1()
-            .min_w_0()
-            .child(permission.title())
-            .child(
-                div().text_size(px(12.)).text_color(theme::secondary()).child(permission.reason()),
+    let rows = Permission::ALL
+        .into_iter()
+        .zip(access)
+        .map(|(permission, access)| {
+            let text = div().flex_1().min_w_0().child(permission.title()).child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::secondary())
+                    .child(permission.reason()),
             );
-        let symbol = theme::symbol(permission.symbol(), px(16.), SystemColor::SecondaryLabel);
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .min_h(px(52.))
-            .child(div().flex().justify_center().w(px(22.)).child(symbol))
-            .child(text)
-            .children(access.map(|access| control(permission, access, permissions)))
-            .into_any_element()
-    });
+            let symbol = theme::symbol(permission.symbol(), px(16.), SystemColor::SecondaryLabel);
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .min_h(px(52.))
+                .child(div().flex().justify_center().w(px(22.)).child(symbol))
+                .child(text)
+                .children(access.map(|access| control(permission, access, permissions)))
+                .into_any_element()
+        });
     rows.collect()
 }
 
-fn control(permission: Permission, access: Access, permissions: &Entity<Permissions>) -> AnyElement {
+fn control(
+    permission: Permission,
+    access: Access,
+    permissions: &Entity<Permissions>,
+) -> AnyElement {
     match access {
         Access::Open => {
             let permissions = permissions.clone();
@@ -284,7 +298,11 @@ fn control(permission: Permission, access: Access, permissions: &Entity<Permissi
             .items_center()
             .gap(px(5.))
             .text_color(theme::secondary())
-            .child(theme::symbol("checkmark.circle.fill", px(14.), SystemColor::SystemGreen))
+            .child(theme::symbol(
+                "checkmark.circle.fill",
+                px(14.),
+                SystemColor::SystemGreen,
+            ))
             .child("Allowed")
             .into_any_element(),
     }

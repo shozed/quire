@@ -44,7 +44,9 @@ pub fn name(emoji: &str) -> String {
 pub fn install() {
     SYMBOL.get_or_init(|| {
         let find = sel!(imageWithSystemSymbolName:accessibilityDescription:);
-        let method = NSImage::class().class_method(find).expect("AppKit has had symbols since 11");
+        let method = NSImage::class()
+            .class_method(find)
+            .expect("AppKit has had symbols since 11");
         // SAFETY: Both are of the type that AppKit declares for this method.
         unsafe {
             let own = std::mem::transmute::<Imp, Find>(method.implementation());
@@ -118,8 +120,14 @@ mod tests {
         assert!(!wave.isTemplate(), "or it would be drawn in one colour");
         assert!(wave.size().width > SIZE);
         assert!(find("trash").unwrap().isTemplate());
-        assert!(!find("symbol:trash:blue").unwrap().isTemplate(), "or it would be blended");
-        assert!(!find("symbol:trash").unwrap().isTemplate(), "or it would be in the accent colour");
+        assert!(
+            !find("symbol:trash:blue").unwrap().isTemplate(),
+            "or it would be blended"
+        );
+        assert!(
+            !find("symbol:trash").unwrap().isTemplate(),
+            "or it would be in the accent colour"
+        );
         assert!(find("symbol:no.such.symbol:blue").is_none());
         assert!(find("no.such.symbol").is_none());
     }

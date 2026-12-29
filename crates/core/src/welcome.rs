@@ -22,7 +22,11 @@ const PAGES: [(&str, &str, &str); 8] = [
     ("Pages and Links", "🔗", include_str!("welcome/pages.md")),
     ("Databases", "🗂️", include_str!("welcome/databases.md")),
     ("Dates and Tasks", "📅", include_str!("welcome/dates.md")),
-    ("Files and Other Apps", "📁", include_str!("welcome/files.md")),
+    (
+        "Files and Other Apps",
+        "📁",
+        include_str!("welcome/files.md"),
+    ),
     ("Making It Yours", "🎨", include_str!("welcome/yours.md")),
     ("Keyboard Shortcuts", "⌨️", include_str!("welcome/keys.md")),
 ];
@@ -68,14 +72,18 @@ impl Guide<'_> {
     fn fill_in(&self, text: &str) -> String {
         let mut out = String::new();
         for line in text.lines() {
-            let line = match line.strip_prefix("{{only ").and_then(|rest| rest.split_once("}}")) {
+            let line = match line
+                .strip_prefix("{{only ")
+                .and_then(|rest| rest.split_once("}}"))
+            {
                 Some((system, line)) if system == self.system.name() => line,
                 Some(_) => continue,
                 None => line,
             };
             let mut rest = line;
-            while let Some((before, (inside, after))) =
-                rest.split_once("{{").and_then(|(before, rest)| Some((before, rest.split_once("}}")?)))
+            while let Some((before, (inside, after))) = rest
+                .split_once("{{")
+                .and_then(|(before, rest)| Some((before, rest.split_once("}}")?)))
             {
                 out.push_str(before);
                 out.push_str(&self.piece(inside));
@@ -88,7 +96,11 @@ impl Guide<'_> {
     }
 
     fn piece(&self, inside: &str) -> String {
-        let block = |kind, title: &str| markdown::write(&[Block::new(kind, title)]).trim_end().to_owned();
+        let block = |kind, title: &str| {
+            markdown::write(&[Block::new(kind, title)])
+                .trim_end()
+                .to_owned()
+        };
         let page = |title: &str| self.pages.get(title).cloned().unwrap_or_default();
         if inside == "settings" {
             return self.settings.to_owned();
@@ -98,7 +110,13 @@ impl Guide<'_> {
             return format!("[{title}](page:{})", page(title));
         } else if let Some(name) = inside.strip_prefix("view ") {
             let view = self.views.get(name).cloned();
-            return block(BlockKind::Database { id: self.tasks.clone(), view }, "Tasks");
+            return block(
+                BlockKind::Database {
+                    id: self.tasks.clone(),
+                    view,
+                },
+                "Tasks",
+            );
         }
         let ways: Vec<&str> = inside.split('|').collect();
         let way = match self.system {
@@ -137,14 +155,28 @@ fn write(workspace: &mut Workspace, system: System, settings: &str, start: &str)
         pages.insert(title, workspace.add_page(Some(start), title)?);
     }
     let tasks = add_tasks(workspace, start)?;
-    let views = workspace.database(&tasks).into_iter().flat_map(|database| &database.views);
-    let views = views.map(|view| (view.name.clone(), view.id.clone())).collect();
-    let guide = Guide { system, settings, pages, tasks, views };
+    let views = workspace
+        .database(&tasks)
+        .into_iter()
+        .flat_map(|database| &database.views);
+    let views = views
+        .map(|view| (view.name.clone(), view.id.clone()))
+        .collect();
+    let guide = Guide {
+        system,
+        settings,
+        pages,
+        tasks,
+        views,
+    };
     for (title, icon, text) in PAGES {
         let page = &guide.pages[title];
         let mut blocks = markdown::read(&guide.fill_in(text));
         // Somewhere to go on writing below a database.
-        if blocks.last().is_some_and(|last| matches!(last.kind, BlockKind::Database { .. })) {
+        if blocks
+            .last()
+            .is_some_and(|last| matches!(last.kind, BlockKind::Database { .. }))
+        {
             blocks.push(Block::default());
         }
         workspace.save_blocks(page, &blocks)?;
@@ -158,7 +190,9 @@ fn add_tasks(workspace: &mut Workspace, page: &str) -> io::Result<String> {
     let (mut status, mut due, mut area) = Default::default();
     workspace.update_database(&tasks, |database| {
         let title = database.title().map(|title| title.id.clone());
-        database.properties.retain(|property| Some(&property.id) == title.as_ref());
+        database
+            .properties
+            .retain(|property| Some(&property.id) == title.as_ref());
         database.views.clear();
         status = database.add_property("Status", PropertyKind::new_status());
         due = database.add_property("Due", PropertyKind::Date);
@@ -209,7 +243,8 @@ mod tests {
     use super::*;
 
     fn filled(system: System, name: &str) -> (std::path::PathBuf, Workspace, String) {
-        let folder = std::env::temp_dir().join(format!("quire-welcome-{name}-{}", crate::fresh_id()));
+        let folder =
+            std::env::temp_dir().join(format!("quire-welcome-{name}-{}", crate::fresh_id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut workspace = Workspace::open(&folder).unwrap();
         let start = fill_for(&mut workspace, system, "Settings").unwrap();
@@ -228,12 +263,19 @@ mod tests {
             assert_eq!(workspace.children(Some(&start)).count(), PAGES.len());
             let mut whole = String::new();
             for (title, icon, _) in PAGES {
-                let node = workspace.nodes().find(|node| node.title() == title).unwrap();
+                let node = workspace
+                    .nodes()
+                    .find(|node| node.title() == title)
+                    .unwrap();
                 assert_eq!(node.look.icon.as_deref(), Some(icon));
                 whole += &workspace.markdown(&node.row.id).unwrap();
                 for block in workspace.blocks(&node.row.id) {
                     if let BlockKind::Page { id } | BlockKind::Database { id, .. } = &block.kind {
-                        assert!(workspace.node(id).is_some(), "{title}: {}", block.text.as_str());
+                        assert!(
+                            workspace.node(id).is_some(),
+                            "{title}: {}",
+                            block.text.as_str()
+                        );
                     }
                     if let BlockKind::Database { view, .. } = &block.kind {
                         assert!(view.is_some(), "{title}");
@@ -241,7 +283,10 @@ mod tests {
                 }
             }
             assert!(whole.contains(new) && !whole.contains(other), "{system:?}");
-            assert!(!whole.contains("{{") && !whole.contains("}}") && !whole.contains("(page:"), "{system:?}");
+            assert!(
+                !whole.contains("{{") && !whole.contains("}}") && !whole.contains("(page:"),
+                "{system:?}"
+            );
             assert_eq!(whole.contains("Apple Calendar"), system == System::Mac);
             assert_eq!(whole.contains("File Explorer"), system == System::Windows);
             assert_eq!(whole.contains("shows them all"), system == System::Linux);
@@ -281,16 +326,23 @@ mod tests {
 
     #[test]
     fn the_guide_leaves_what_is_there_alone() {
-        let folder = std::env::temp_dir().join(format!("quire-welcome-beside-{}", crate::fresh_id()));
+        let folder =
+            std::env::temp_dir().join(format!("quire-welcome-beside-{}", crate::fresh_id()));
         // Pages of the same names, in the same places and elsewhere, and other files.
         for (path, text) in [
             ("Getting Started.md", "My own start, see [[Plans]].\n"),
             ("Getting Started/Writing.md", "What I write.\n"),
             ("getting started 2.md", "In small letters.\n"),
             ("Tasks.md", "- [ ] Mine\n"),
-            ("Plans.md", "Off to [[Getting Started]], [[Tasks]] and [[Dates and Tasks]].\n"),
+            (
+                "Plans.md",
+                "Off to [[Getting Started]], [[Tasks]] and [[Dates and Tasks]].\n",
+            ),
             // Further down than that of the guide, which the link would lead to if it stayed as it is.
-            ("A Long Way/Down There/In a Corner/Dates and Tasks.md", "Mine as well.\n"),
+            (
+                "A Long Way/Down There/In a Corner/Dates and Tasks.md",
+                "Mine as well.\n",
+            ),
             ("Pages/Databases.md", "Mine too.\n"),
             ("Pages/notes.txt", "No page."),
             ("Attachments/a.png", "No picture."),
@@ -304,8 +356,15 @@ mod tests {
         assert!(is_there(&workspace));
         let mine: Vec<String> = workspace.nodes().map(|node| node.row.id.clone()).collect();
         let led = |workspace: &Workspace| {
-            let plans = workspace.nodes().find(|node| node.title() == "Plans").unwrap();
-            workspace.blocks(&plans.row.id).iter().map(|block| format!("{:?}", block.text)).collect::<String>()
+            let plans = workspace
+                .nodes()
+                .find(|node| node.title() == "Plans")
+                .unwrap();
+            workspace
+                .blocks(&plans.row.id)
+                .iter()
+                .map(|block| format!("{:?}", block.text))
+                .collect::<String>()
         };
         let links = led(&workspace);
         let start = fill_for(&mut workspace, System::HERE, "Settings").unwrap();
@@ -322,7 +381,10 @@ mod tests {
             }
         }
         let plans = String::from_utf8(after[&folder.join("Plans.md")].clone()).unwrap();
-        assert!(plans.contains("[[A Long Way/Down There/In a Corner/Dates and Tasks"), "{plans}");
+        assert!(
+            plans.contains("[[A Long Way/Down There/In a Corner/Dates and Tasks"),
+            "{plans}"
+        );
         assert!(!before.contains_key(&guide) && after.contains_key(&guide));
         // And it goes again as it came.
         workspace.move_to_trash(&start).unwrap();
@@ -338,7 +400,9 @@ mod tests {
             for piece in text.split("{{").skip(1) {
                 let inside = piece.split_once("}}").expect(title).0;
                 let known = match inside.split_once(' ') {
-                    Some(("page" | "link", other)) => PAGES.iter().any(|(title, ..)| *title == other),
+                    Some(("page" | "link", other)) => {
+                        PAGES.iter().any(|(title, ..)| *title == other)
+                    }
                     Some(("view", name)) => ["All Tasks", "Board", "Calendar"].contains(&name),
                     Some(("only", name)) => ["mac", "windows", "linux"].contains(&name),
                     _ => inside == "settings" || matches!(inside.split('|').count(), 2 | 3),

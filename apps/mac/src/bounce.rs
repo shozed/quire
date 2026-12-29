@@ -6,7 +6,9 @@
 
 use std::time::Instant;
 
-use gpui::{App, InteractiveElement, Pixels, ScrollHandle, ScrollWheelEvent, TouchPhase, Window, point, px};
+use gpui::{
+    App, InteractiveElement, Pixels, ScrollHandle, ScrollWheelEvent, TouchPhase, Window, point, px,
+};
 
 /// How much of the way the fingers go past the edge the page goes with them, to begin with.
 const GIVE: f32 = 0.0745;
@@ -121,7 +123,9 @@ impl Bounce {
 
     /// Where the page is after `turn`, which is never past its ends.
     fn follow(&mut self, turn: &Turn) -> f32 {
-        let apart = self.last.map_or(PAUSE, |last| (turn.now - last).as_secs_f32());
+        let apart = self
+            .last
+            .map_or(PAUSE, |last| (turn.now - last).as_secs_f32());
         self.last = Some(turn.now);
         if apart >= PAUSE {
             self.speed = 0.;
@@ -134,7 +138,11 @@ impl Bounce {
         if turn.delta != 0. {
             // Events come at uneven times, and two at once would be endlessly fast.
             let speed = turn.delta / apart.clamp(0.004, 0.02);
-            self.speed = if speed * self.speed > 0. { (speed + self.speed) / 2. } else { speed };
+            self.speed = if speed * self.speed > 0. {
+                (speed + self.speed) / 2.
+            } else {
+                speed
+            };
             // Fingers that only rest on the trackpad do not stop it.
             if let Some(spring) = self.spring.filter(|_| self.held) {
                 self.pull = pulled(spring.at(turn.now), turn.height);
@@ -197,7 +205,11 @@ mod tests {
 
     impl Page {
         fn at(offset: f32) -> Self {
-            Self { bounce: Bounce::default(), offset, now: Instant::now() }
+            Self {
+                bounce: Bounce::default(),
+                offset,
+                now: Instant::now(),
+            }
         }
 
         fn turn(&mut self, phase: TouchPhase, delta: f32) {

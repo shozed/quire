@@ -42,8 +42,12 @@ pub(super) fn is_exempt(text: &RichText, word: &Range<usize>) -> bool {
         within && (style.code || style.math || style.link.is_some())
     });
     let all = text.as_str();
-    let start = all[..word.start].rfind(char::is_whitespace).map_or(0, |at| at + 1);
-    let end = all[word.end..].find(char::is_whitespace).map_or(all.len(), |at| word.end + at);
+    let start = all[..word.start]
+        .rfind(char::is_whitespace)
+        .map_or(0, |at| at + 1);
+    let end = all[word.end..]
+        .find(char::is_whitespace)
+        .map_or(all.len(), |at| word.end + at);
     let around = all.get(start..end).unwrap_or_default();
     styled || around.contains("://") || around.contains('@') || around.starts_with("www.")
 }
@@ -51,8 +55,12 @@ pub(super) fn is_exempt(text: &RichText, word: &Range<usize>) -> bool {
 /// What is left of the words of a text after it has been changed: those before and after the change.
 pub(super) fn carry(old: &str, words: &[Range<usize>], new: &str) -> Vec<Range<usize>> {
     let same = |(a, b): &(char, char)| a == b;
-    let ahead: usize =
-        old.chars().zip(new.chars()).take_while(same).map(|(letter, _)| letter.len_utf8()).sum();
+    let ahead: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(same)
+        .map(|(letter, _)| letter.len_utf8())
+        .sum();
     let most = old.len().min(new.len()) - ahead;
     let mut behind = 0;
     for (letter, _) in old.chars().rev().zip(new.chars().rev()).take_while(same) {
@@ -99,8 +107,11 @@ impl<K: Eq + Hash> Spelling<K> {
                 None => return Vec::new(),
             },
         };
-        let is_typed = |word: &&Range<usize>| typed.is_some_and(|at| word.start <= at && at <= word.end);
-        let words = words.iter().filter(|word| !is_typed(word) && !is_exempt(text, word));
+        let is_typed =
+            |word: &&Range<usize>| typed.is_some_and(|at| word.start <= at && at <= word.end);
+        let words = words
+            .iter()
+            .filter(|word| !is_typed(word) && !is_exempt(text, word));
         words.cloned().collect()
     }
 }
@@ -112,11 +123,16 @@ pub(super) fn wrong_at(text: &RichText, at: usize) -> Option<Range<usize>> {
     }
     let known = CHECKER.with(|checker| checker.known.borrow().get(text.as_str()).cloned())?;
     let mut words = known.iter().filter(|word| !is_exempt(text, word));
-    words.find(|word| word.start <= at && at <= word.end).cloned()
+    words
+        .find(|word| word.start <= at && at <= word.end)
+        .cloned()
 }
 
 /// The same for the word under the pointer, in a text that is drawn there.
 pub fn wrong_under(text: &RichText, laid: &Laid, place: Point<Pixels>) -> Option<Range<usize>> {
     let word = wrong_at(text, laid.offset_at(place))?;
-    laid.boxes(word.clone()).iter().any(|row| row.contains(&place)).then_some(word)
+    laid.boxes(word.clone())
+        .iter()
+        .any(|row| row.contains(&place))
+        .then_some(word)
 }

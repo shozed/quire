@@ -62,7 +62,10 @@ thread_local! {
 
 fn tag() -> NSInteger {
     CHECKER.with(|checker| {
-        let tag = checker.tag.get().unwrap_or_else(NSSpellChecker::uniqueSpellDocumentTag);
+        let tag = checker
+            .tag
+            .get()
+            .unwrap_or_else(NSSpellChecker::uniqueSpellDocumentTag);
         checker.tag.set(Some(tag));
         tag
     })
@@ -82,7 +85,10 @@ fn look_up(text: &str, view: EntityId, cx: &mut App) -> Option<Words> {
         if !checker.busy.replace(true) {
             cx.spawn(async move |cx| {
                 while let Some(texts) = next() {
-                    let answers = texts.into_iter().map(|text| (ask(&text), text)).collect::<Vec<_>>();
+                    let answers = texts
+                        .into_iter()
+                        .map(|text| (ask(&text), text))
+                        .collect::<Vec<_>>();
                     for (answer, text) in answers {
                         let words = answer.await.unwrap_or_default();
                         keep(text, words);
@@ -148,8 +154,7 @@ impl<K> Default for Spelling<K> {
     }
 }
 
-impl<K: Eq + Hash> Spelling<K> {
-}
+impl<K: Eq + Hash> Spelling<K> {}
 
 /// The first word that is wrong from an offset on, as AppKit answers it at once.
 pub fn next_wrong(text: &RichText, from: usize) -> Option<Range<usize>> {
@@ -169,12 +174,16 @@ pub fn next_wrong(text: &RichText, from: usize) -> Option<Range<usize>> {
                 std::ptr::null_mut(),
             )
     };
-    let words = results.iter().filter(|result| result.resultType() == NSTextCheckingType::Spelling);
+    let words = results
+        .iter()
+        .filter(|result| result.resultType() == NSTextCheckingType::Spelling);
     let words = words.map(|result| {
         let NSRange { location, length } = result.range();
         from_utf16(all, location)..from_utf16(all, location + length)
     });
-    words.filter(|word| word.start >= from).find(|word| !is_exempt(text, word))
+    words
+        .filter(|word| word.start >= from)
+        .find(|word| !is_exempt(text, word))
 }
 
 /// What the word could have been meant to be, the likeliest first.
@@ -283,7 +292,10 @@ mod tests {
         let old = "teh cat sta on teh mat";
         let words = [0..3, 8..11, 15..18];
         // Typed in the middle, and all after it moves along.
-        assert_eq!(carry(old, &words, "teh cat stay on teh mat"), [0..3, 16..19]);
+        assert_eq!(
+            carry(old, &words, "teh cat stay on teh mat"),
+            [0..3, 16..19]
+        );
         assert_eq!(carry(old, &words, "teh cat sta on teh mat now"), words);
         assert_eq!(carry(old, &words, "cat sta on teh mat"), [4..7, 11..14]);
         assert!(carry(old, &words, "").is_empty());

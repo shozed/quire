@@ -47,7 +47,10 @@ pub(crate) struct Query {
 /// `keys` are those that notes have, for names that a query cannot spell the way they do.
 pub(crate) fn read(dialect: Dialect, source: &str, keys: &[String]) -> Result<Query> {
     match dialect {
-        Dialect::Base => Ok(Query { whole: base::parse(source)?, all: false }),
+        Dialect::Base => Ok(Query {
+            whole: base::parse(source)?,
+            all: false,
+        }),
         Dialect::Dataview => Reader::new(source, false, keys)?.dataview(),
         Dialect::Sql => Reader::new(source, true, keys)?.sql(),
     }
@@ -70,7 +73,9 @@ enum Token {
 impl Token {
     fn shown(&self) -> String {
         match self {
-            Self::Word(text) | Self::Name(text) | Self::Number(text) | Self::Known(text) => text.clone(),
+            Self::Word(text) | Self::Name(text) | Self::Number(text) | Self::Known(text) => {
+                text.clone()
+            }
             Self::Text(text) => quote(text),
             Self::Link(path) => format!("[[{path}]]"),
             Self::Tag(tag) => format!("#{tag}"),
@@ -80,8 +85,8 @@ impl Token {
 }
 
 const MARKS: [&str; 24] = [
-    "||", "<>", "!=", ">=", "<=", "==", "&&", "=", ">", "<", "!", "&", "|", "(", ")", ",", "+", "-", "*",
-    "/", "%", ".", "[", "]",
+    "||", "<>", "!=", ">=", "<=", "==", "&&", "=", ">", "<", "!", "&", "|", "(", ")", ",", "+",
+    "-", "*", "/", "%", ".", "[", "]",
 ];
 
 /// Words that Dataview has for days, inside `date()`.
@@ -113,7 +118,8 @@ fn tokens(source: &str, sql: bool) -> Result<Vec<Token>> {
             while let Some((at, c)) = letters.next() {
                 if c == '\\' && !sql {
                     text.extend(letters.next().map(|(_, c)| c));
-                } else if c == mark && letters.peek().is_some_and(|(_, next)| sql && *next == mark) {
+                } else if c == mark && letters.peek().is_some_and(|(_, next)| sql && *next == mark)
+                {
                     text.extend(letters.next().map(|(_, c)| c));
                 } else if c == mark {
                     return Ok((text, at + c.len_utf8()));
@@ -124,11 +130,14 @@ fn tokens(source: &str, sql: bool) -> Result<Vec<Token>> {
             Err(format!("There is a {mark} without another to end it"))
         };
         let word = |start: usize, more: &[char]| {
-            let end = rest[start..].find(|c: char| !(c.is_alphanumeric() || c == '_' || more.contains(&c)));
+            let end = rest[start..]
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || more.contains(&c)));
             end.map_or(rest.len(), |end| end + start)
         };
         let (token, used) = if rest.starts_with("[[") {
-            let end = rest.find("]]").ok_or("A link is missing its closing brackets")?;
+            let end = rest
+                .find("]]")
+                .ok_or("A link is missing its closing brackets")?;
             let path = rest[2..end].split(['|', '#']).next().unwrap_or_default();
             (Token::Link(path.trim().to_owned()), end + 2)
         } else if c == '\'' || (c == '"' && !sql) {
@@ -146,19 +155,27 @@ fn tokens(source: &str, sql: bool) -> Result<Vec<Token>> {
         } else if c.is_alphabetic() || c == '_' {
             let end = word(0, if sql { &[] } else { &['-'] });
             let name = &rest[..end];
-            let inside = rest[end..].strip_prefix('(').and_then(|inside| inside.split_once(')'));
-            let inside = inside.filter(|_| !sql).map(|(inside, _)| (inside, end + inside.len() + 2));
+            let inside = rest[end..]
+                .strip_prefix('(')
+                .and_then(|inside| inside.split_once(')'));
+            let inside = inside
+                .filter(|_| !sql)
+                .map(|(inside, _)| (inside, end + inside.len() + 2));
             match (name.to_lowercase().as_str(), inside) {
                 ("dur", Some((inside, used))) => {
                     (Token::Known(quote(inside.trim().trim_matches('"'))), used)
                 }
-                ("date", Some((inside, used))) if day(inside.trim()).is_some() => {
-                    (Token::Known(day(inside.trim()).unwrap_or_default().to_owned()), used)
-                }
+                ("date", Some((inside, used))) if day(inside.trim()).is_some() => (
+                    Token::Known(day(inside.trim()).unwrap_or_default().to_owned()),
+                    used,
+                ),
                 ("date", Some((inside, used)))
                     if inside.trim().starts_with(|c: char| c.is_ascii_digit()) =>
                 {
-                    (Token::Known(format!("date({})", quote(inside.trim()))), used)
+                    (
+                        Token::Known(format!("date({})", quote(inside.trim()))),
+                        used,
+                    )
                 }
                 _ => (Token::Word(name.to_owned()), end),
             }
@@ -190,15 +207,27 @@ struct Said {
 
 impl Said {
     fn whole(text: impl Into<String>) -> Self {
-        Self { text: text.into(), level: WHOLE, field: None }
+        Self {
+            text: text.into(),
+            level: WHOLE,
+            field: None,
+        }
     }
 
     fn at(level: Level, text: String) -> Self {
-        Self { text, level, field: None }
+        Self {
+            text,
+            level,
+            field: None,
+        }
     }
 
     fn least(&self, level: Level) -> String {
-        if self.level < level { format!("({})", self.text) } else { self.text.clone() }
+        if self.level < level {
+            format!("({})", self.text)
+        } else {
+            self.text.clone()
+        }
     }
 
     /// With a name of the kind `.lower()` after it.
@@ -234,7 +263,11 @@ impl Parts {
             return field;
         }
         let mut free = name.trim().to_owned();
-        while self.formulas.get(&free).is_some_and(|other| *other != said.text) {
+        while self
+            .formulas
+            .get(&free)
+            .is_some_and(|other| *other != said.text)
+        {
             free.push('\'');
         }
         self.formulas.insert(free.clone(), json!(said.text));
@@ -247,7 +280,8 @@ impl Parts {
         if let Some(name) = column.name
             && !field.starts_with("formula.")
         {
-            self.labels.insert(field.clone(), json!({ "displayName": name }));
+            self.labels
+                .insert(field.clone(), json!({ "displayName": name }));
         }
         if !self.order.contains(&field) {
             self.order.push(field);
@@ -257,7 +291,8 @@ impl Parts {
     fn sort(&mut self, said: Said, down: bool) {
         let name = format!("Order {}", self.sorts.len() + 1);
         let field = self.field(said, &name);
-        self.sorts.push(json!({ "property": field, "direction": if down { "DESC" } else { "ASC" } }));
+        self.sorts
+            .push(json!({ "property": field, "direction": if down { "DESC" } else { "ASC" } }));
     }
 
     fn whole(mut self, all: bool) -> Query {
@@ -267,14 +302,23 @@ impl Parts {
             self.order.insert(0, "file.name".into());
         }
         let mut view = Map::new();
-        view.insert("type".into(), json!(if self.list { "list" } else { "table" }));
-        view.insert("name".into(), json!(if self.list { "List" } else { "Table" }));
+        view.insert(
+            "type".into(),
+            json!(if self.list { "list" } else { "table" }),
+        );
+        view.insert(
+            "name".into(),
+            json!(if self.list { "List" } else { "Table" }),
+        );
         view.insert("order".into(), json!(self.order));
         if !self.sorts.is_empty() {
             view.insert("sort".into(), self.sorts.into());
         }
         if let Some(group) = self.group {
-            view.insert("groupBy".into(), json!({ "property": group, "direction": "ASC" }));
+            view.insert(
+                "groupBy".into(),
+                json!({ "property": group, "direction": "ASC" }),
+            );
         }
         if let Some(limit) = self.limit {
             view.insert("limit".into(), json!(limit));
@@ -302,7 +346,13 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(source: &str, sql: bool, keys: &'a [String]) -> Result<Self> {
-        Ok(Self { tokens: tokens(source, sql)?, at: 0, sql, keys, depth: 0 })
+        Ok(Self {
+            tokens: tokens(source, sql)?,
+            at: 0,
+            sql,
+            keys,
+            depth: 0,
+        })
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -332,7 +382,11 @@ impl<'a> Reader<'a> {
     }
 
     fn need(&mut self, mark: &str) -> Result<()> {
-        if self.mark(mark) { Ok(()) } else { Err(self.lost(&format!("“{mark}” is missing"))) }
+        if self.mark(mark) {
+            Ok(())
+        } else {
+            Err(self.lost(&format!("“{mark}” is missing")))
+        }
     }
 
     /// What is wrong, and where.
@@ -350,7 +404,9 @@ impl<'a> Reader<'a> {
         match self.next() {
             Some(Token::Word(word)) if word.eq_ignore_ascii_case("table") => {}
             Some(Token::Word(word)) if word.eq_ignore_ascii_case("list") => parts.list = true,
-            Some(Token::Word(word)) if ["task", "calendar"].contains(&word.to_lowercase().as_str()) => {
+            Some(Token::Word(word))
+                if ["task", "calendar"].contains(&word.to_lowercase().as_str()) =>
+            {
                 return Err(format!(
                     "Only TABLE and LIST queries can be shown here, and no {} ones",
                     word.to_uppercase()
@@ -362,7 +418,8 @@ impl<'a> Reader<'a> {
             return Err(self.lost("ID is missing"));
         }
         const CLAUSES: [&str; 6] = ["from", "where", "sort", "group", "flatten", "limit"];
-        let ends = |own: &Self| own.peek().is_none() || CLAUSES.iter().any(|word| own.is_word(0, word));
+        let ends =
+            |own: &Self| own.peek().is_none() || CLAUSES.iter().any(|word| own.is_word(0, word));
         while !ends(&self) {
             let column = self.column()?;
             parts.show(column);
@@ -421,10 +478,13 @@ impl<'a> Reader<'a> {
             return Err(self.lost("FROM is missing"));
         }
         match self.next() {
-            Some(Token::Word(name)) if ["files", "notes", "pages"].contains(&name.to_lowercase().as_str()) => {}
+            Some(Token::Word(name))
+                if ["files", "notes", "pages"].contains(&name.to_lowercase().as_str()) => {}
             // More than others have: only what is in a folder.
             Some(Token::Name(folder) | Token::Text(folder)) => {
-                parts.filters.push(format!("file.inFolder({})", quote(&folder)));
+                parts
+                    .filters
+                    .push(format!("file.inFolder({})", quote(&folder)));
             }
             Some(other) => {
                 return Err(format!(
@@ -458,10 +518,23 @@ impl<'a> Reader<'a> {
     fn column(&mut self) -> Result<Column> {
         let start = self.at;
         let said = self.either()?;
-        let said = Said { text: said.text.clone(), level: said.level, field: said.field };
-        let source: Vec<String> = self.tokens[start..self.at].iter().map(Token::shown).collect();
+        let said = Said {
+            text: said.text.clone(),
+            level: said.level,
+            field: said.field,
+        };
+        let source: Vec<String> = self.tokens[start..self.at]
+            .iter()
+            .map(Token::shown)
+            .collect();
         let mut source = source.join(" ");
-        for (from, to) in [(" . ", "."), (" (", "("), ("( ", "("), (" )", ")"), (" ,", ",")] {
+        for (from, to) in [
+            (" . ", "."),
+            (" (", "("),
+            ("( ", "("),
+            (" )", ")"),
+            (" ,", ","),
+        ] {
             source = source.replace(from, to);
         }
         let name = if self.word("as") {
@@ -546,7 +619,11 @@ impl<'a> Reader<'a> {
                     return Err("outgoing() needs a link".into());
                 };
                 self.need(")")?;
-                let link = if path.is_empty() { "this.file".into() } else { format!("link({})", quote(&path)) };
+                let link = if path.is_empty() {
+                    "this.file".into()
+                } else {
+                    format!("link({})", quote(&path))
+                };
                 Said::whole(format!("file.backlinks.contains({link})"))
             }
             _ => return Err("FROM needs a #tag, a \"folder\" or a [[link]]".into()),
@@ -559,7 +636,11 @@ impl<'a> Reader<'a> {
 
     fn deeper(&mut self) -> Result<()> {
         self.depth += 1;
-        if self.depth > 60 { Err("This is nested too deeply".into()) } else { Ok(()) }
+        if self.depth > 60 {
+            Err("This is nested too deeply".into())
+        } else {
+            Ok(())
+        }
     }
 
     fn either(&mut self) -> Result<Said> {
@@ -601,7 +682,11 @@ impl<'a> Reader<'a> {
                     return Err(self.lost("NULL is missing"));
                 }
                 let empty = left.dot("isEmpty()");
-                return Ok(if not { Said::at(6, format!("!{}", empty.text)) } else { empty });
+                return Ok(if not {
+                    Said::at(6, format!("!{}", empty.text))
+                } else {
+                    empty
+                });
             }
             let not = self.word("not");
             let found = if self.word("like") {
@@ -631,9 +716,16 @@ impl<'a> Reader<'a> {
                 None => {}
             }
         }
-        for (mark, to) in
-            [("==", "=="), ("=", "=="), ("!=", "!="), ("<>", "!="), (">=", ">="), ("<=", "<="), (">", ">"), ("<", "<")]
-        {
+        for (mark, to) in [
+            ("==", "=="),
+            ("=", "=="),
+            ("!=", "!="),
+            ("<>", "!="),
+            (">=", ">="),
+            ("<=", "<="),
+            (">", ">"),
+            ("<", "<"),
+        ] {
             if !self.mark(mark) {
                 continue;
             }
@@ -642,7 +734,10 @@ impl<'a> Reader<'a> {
             let text = format!("{} {to} {}", left.least(5), right.least(5));
             // To SQL what is missing is no different from anything.
             if self.sql && to == "!=" {
-                return Ok(Said::at(2, format!("{text} && !{}", left.dot("isEmpty()").text)));
+                return Ok(Said::at(
+                    2,
+                    format!("{text} && !{}", left.dot("isEmpty()").text),
+                ));
             }
             return Ok(Said::at(level, text));
         }
@@ -670,7 +765,10 @@ impl<'a> Reader<'a> {
         let mut left = self.single()?;
         while let Some(mark) = ["*", "/", "%"].into_iter().find(|mark| self.mark(mark)) {
             let right = self.single()?;
-            left = Said::at(6, format!("{} {mark} {}", left.least(6), right.least(WHOLE)));
+            left = Said::at(
+                6,
+                format!("{} {mark} {}", left.least(6), right.least(WHOLE)),
+            );
         }
         Ok(left)
     }
@@ -690,7 +788,12 @@ impl<'a> Reader<'a> {
     }
 
     fn list(&mut self, end: &str) -> Result<String> {
-        Ok(self.items(end)?.iter().map(|item| item.text.clone()).collect::<Vec<_>>().join(", "))
+        Ok(self
+            .items(end)?
+            .iter()
+            .map(|item| item.text.clone())
+            .collect::<Vec<_>>()
+            .join(", "))
     }
 
     fn items(&mut self, end: &str) -> Result<Vec<Said>> {
@@ -726,7 +829,10 @@ impl<'a> Reader<'a> {
             Some(Token::Mark("(")) => {
                 let inner = self.either()?;
                 self.need(")")?;
-                return Ok(Said { field: None, ..inner });
+                return Ok(Said {
+                    field: None,
+                    ..inner
+                });
             }
             Some(Token::Mark("[")) if !self.sql => {
                 let list = self.list("]")?;
@@ -798,8 +904,16 @@ impl<'a> Reader<'a> {
         };
         let field = format!("file.{known}");
         // As a link it is compared to links.
-        let text = if lower == "link" { "file.asLink()".to_owned() } else { field.clone() };
-        Ok(Said { text, level: WHOLE, field: Some(field) })
+        let text = if lower == "link" {
+            "file.asLink()".to_owned()
+        } else {
+            field.clone()
+        };
+        Ok(Said {
+            text,
+            level: WHOLE,
+            field: Some(field),
+        })
     }
 
     /// The key that notes have for a name, which may have to be written with other marks in a query.
@@ -824,7 +938,11 @@ impl<'a> Reader<'a> {
             // A property that notes do have goes first.
             let own = self.keys.iter().any(|key| key.eq_ignore_ascii_case(name));
             if let Some(field) = field.filter(|_| !own) {
-                return Ok(Said { text: field.into(), level: WHOLE, field: Some(field.into()) });
+                return Ok(Said {
+                    text: field.into(),
+                    level: WHOLE,
+                    field: Some(field.into()),
+                });
             }
         }
         let key = self.key(name);
@@ -853,7 +971,13 @@ fn like(said: &Said, pattern: &str) -> Said {
         }
     }
     let there = format!("!{}", said.dot("isEmpty()").text);
-    Said::at(2, format!("{there} && {out}$/is.matches({})", said.dot("toString()").text))
+    Said::at(
+        2,
+        format!(
+            "{there} && {out}$/is.matches({})",
+            said.dot("toString()").text
+        ),
+    )
 }
 
 /// The marks for parts of a day, which Dataview has from another place than Obsidian.
@@ -872,11 +996,20 @@ fn format_of(text: &str) -> String {
 }
 
 fn call(name: &str, arguments: &[Said]) -> Result<Said> {
-    let all = |list: &[Said]| list.iter().map(|one| one.text.clone()).collect::<Vec<_>>().join(", ");
-    if let ("count" | "sum" | "avg" | "total" | "group_concat", [Said { text, .. }]) = (name, arguments)
+    let all = |list: &[Said]| {
+        list.iter()
+            .map(|one| one.text.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if let ("count" | "sum" | "avg" | "total" | "group_concat", [Said { text, .. }]) =
+        (name, arguments)
         && (name != "sum" || text == "*")
     {
-        return Err(format!("{}() over several notes is not supported here", name.to_uppercase()));
+        return Err(format!(
+            "{}() over several notes is not supported here",
+            name.to_uppercase()
+        ));
     }
     let method = |to: &str| match arguments {
         [subject, rest @ ..] => Ok(subject.dot(&format!("{to}({})", all(rest)))),
@@ -888,8 +1021,11 @@ fn call(name: &str, arguments: &[Said]) -> Result<Said> {
         ("startswith", _) => method("startsWith")?,
         ("endswith", _) => method("endsWith")?,
         ("length", [subject]) => subject.dot("length"),
-        ("lower" | "join" | "replace" | "split" | "reverse" | "unique" | "flat" | "sort" | "abs" | "ceil"
-        | "floor" | "round" | "trim" | "title" | "slice" | "sum" | "map" | "filter", _) => method(name)?,
+        (
+            "lower" | "join" | "replace" | "split" | "reverse" | "unique" | "flat" | "sort" | "abs"
+            | "ceil" | "floor" | "round" | "trim" | "title" | "slice" | "sum" | "map" | "filter",
+            _,
+        ) => method(name)?,
         ("trunc", _) => method("floor")?,
         ("average", _) => method("mean")?,
         ("regexmatch", [pattern, subject]) => pattern_of(pattern, subject, true)?,
@@ -902,7 +1038,9 @@ fn call(name: &str, arguments: &[Said]) -> Result<Said> {
             value.text
         )),
         ("nonnull", [value]) => Said::whole(value.text.clone()),
-        ("dateformat", [value, format]) => value.dot(&format!("format({})", format_of(&format.text))),
+        ("dateformat", [value, format]) => {
+            value.dot(&format!("format({})", format_of(&format.text)))
+        }
         ("date", [value]) if value.text == "\"now\"" => Said::whole("today()"),
         ("datetime", [value]) if value.text == "\"now\"" => Said::whole("now()"),
         ("date" | "datetime", [value]) => Said::whole(format!("date({})", value.text)),
@@ -917,7 +1055,9 @@ fn call(name: &str, arguments: &[Said]) -> Result<Said> {
 
 fn pattern_of(pattern: &Said, subject: &Said, whole: bool) -> Result<Said> {
     let text: Option<String> = serde_json::from_str(&pattern.text).ok();
-    let text = text.ok_or("A pattern has to be a text in quotes")?.replace('/', "\\/");
+    let text = text
+        .ok_or("A pattern has to be a text in quotes")?
+        .replace('/', "\\/");
     let text = if whole { format!("^(?:{text})$") } else { text };
     Ok(Said::whole(format!("/{text}/.matches({})", subject.text)))
 }
@@ -928,11 +1068,24 @@ mod tests {
     use crate::formula;
 
     fn whole(dialect: Dialect, source: &str) -> Json {
-        let keys = ["Due Date".to_owned(), "status".to_owned(), "done".to_owned()];
-        let query = read(dialect, source, &keys).unwrap_or_else(|error| panic!("{source}: {error}"));
+        let keys = [
+            "Due Date".to_owned(),
+            "status".to_owned(),
+            "done".to_owned(),
+        ];
+        let query =
+            read(dialect, source, &keys).unwrap_or_else(|error| panic!("{source}: {error}"));
         let whole = Json::Object(query.whole);
-        let formulas = whole["formulas"].as_object().into_iter().flat_map(Map::values);
-        for text in whole["filters"]["and"].as_array().unwrap().iter().chain(formulas) {
+        let formulas = whole["formulas"]
+            .as_object()
+            .into_iter()
+            .flat_map(Map::values);
+        for text in whole["filters"]["and"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(formulas)
+        {
             let text = text.as_str().unwrap();
             assert!(formula::parse(text).is_ok(), "{source}: {text}");
         }
@@ -947,29 +1100,49 @@ mod tests {
              FROM (#book or \"Work/Now\") and -#old\nwhere !done and rating >= 3 AND due-date < date(today) + dur(7 days)\n\
              SORT rating DESC, file.name\nLIMIT 5",
         );
-        assert_eq!(base["filters"]["and"], json!([
-            "file.ext == \"md\"",
-            "(file.hasTag(\"book\") || file.inFolder(\"Work/Now\")) && !file.hasTag(\"old\")",
-            "!done.isTruthy() && rating >= 3 && note[\"Due Date\"] < today() + \"7 days\"",
-        ]));
+        assert_eq!(
+            base["filters"]["and"],
+            json!([
+                "file.ext == \"md\"",
+                "(file.hasTag(\"book\") || file.inFolder(\"Work/Now\")) && !file.hasTag(\"old\")",
+                "!done.isTruthy() && rating >= 3 && note[\"Due Date\"] < today() + \"7 days\"",
+            ])
+        );
         assert_eq!(base["formulas"]["Twice"], "rating * 2");
         let view = &base["views"][0];
         assert_eq!(view["order"][0], "file.name");
         assert_eq!(view["order"][1], "note.Due Date");
         assert_eq!(view["order"][2], "formula.Twice");
-        assert_eq!(base["formulas"].as_object().unwrap().values().nth(1).unwrap(), "file.mtime.format(\"YYYY-MM-DD\")");
+        assert_eq!(
+            base["formulas"]
+                .as_object()
+                .unwrap()
+                .values()
+                .nth(1)
+                .unwrap(),
+            "file.mtime.format(\"YYYY-MM-DD\")"
+        );
         assert_eq!(base["properties"]["file.name"]["displayName"], "Note");
-        assert_eq!(view["sort"], json!([
-            { "property": "note.rating", "direction": "DESC" },
-            { "property": "file.name", "direction": "ASC" },
-        ]));
+        assert_eq!(
+            view["sort"],
+            json!([
+                { "property": "note.rating", "direction": "DESC" },
+                { "property": "file.name", "direction": "ASC" },
+            ])
+        );
         assert_eq!(view["limit"], 5);
-        let list = whole(Dialect::Dataview, "LIST FROM [[]] WHERE contains(status, \"a\") GROUP BY status");
+        let list = whole(
+            Dialect::Dataview,
+            "LIST FROM [[]] WHERE contains(status, \"a\") GROUP BY status",
+        );
         assert_eq!(list["views"][0]["type"], "list");
         assert_eq!(list["views"][0]["groupBy"]["property"], "note.status");
         assert_eq!(list["filters"]["and"][1], "file.hasLink(this.file)");
         whole(Dialect::Dataview, "LIST");
-        whole(Dialect::Dataview, "table rows.file.link from outgoing([[A b]]) where file = this.file or regexmatch(\"a/b.*\", status)");
+        whole(
+            Dialect::Dataview,
+            "table rows.file.link from outgoing([[A b]]) where file = this.file or regexmatch(\"a/b.*\", status)",
+        );
     }
 
     #[test]
@@ -980,12 +1153,23 @@ mod tests {
              WHERE status <> 'it''s' AND path LIKE 'Work/%' AND (due_date IS NOT NULL OR NOT done)\n\
              AND status IN ('a', 'b') and rating between 1 and 5\nORDER BY due_date DESC LIMIT 10;",
         );
-        assert_eq!(base["filters"]["and"][1], "status != \"it's\" && !status.isEmpty() && \
+        assert_eq!(
+            base["filters"]["and"][1],
+            "status != \"it's\" && !status.isEmpty() && \
             !file.path.isEmpty() && /^Work\\/.*$/is.matches(file.path.toString()) && \
             (!note[\"Due Date\"].isEmpty() || !done.isTruthy()) && [\"a\", \"b\"].contains(status) && \
-            rating >= 1 && rating <= 5");
+            rating >= 1 && rating <= 5"
+        );
         assert_eq!(base["properties"]["note.status"]["displayName"], "State");
-        assert_eq!(base["views"][0]["order"], json!(["file.name", "note.status", "note.Due Date", "formula.length(name)"]));
+        assert_eq!(
+            base["views"][0]["order"],
+            json!([
+                "file.name",
+                "note.status",
+                "note.Due Date",
+                "formula.length(name)"
+            ])
+        );
         assert!(read(Dialect::Sql, "select * from notes", &[]).unwrap().all);
     }
 
@@ -995,7 +1179,11 @@ mod tests {
             (Dialect::Dataview, "TASK FROM #a", "no TASK ones"),
             (Dialect::Dataview, "TABLE a FROM b", "FROM needs"),
             (Dialect::Dataview, "TABLE a FLATTEN b", "FLATTEN"),
-            (Dialect::Dataview, "TABLE a WHERE (b", "is missing at the end"),
+            (
+                Dialect::Dataview,
+                "TABLE a WHERE (b",
+                "is missing at the end",
+            ),
             (Dialect::Dataview, "", "starts with"),
             (Dialect::Sql, "select count(*) from files", "COUNT()"),
             (Dialect::Sql, "select a from tasks", "no table “tasks”"),
@@ -1008,6 +1196,13 @@ mod tests {
         }
         let deep = format!("TABLE {}1", "(".repeat(10_000));
         assert!(read(Dialect::Dataview, &deep, &[]).is_err());
-        assert!(read(Dialect::Dataview, &format!("LIST FROM {}", "-".repeat(10_000)), &[]).is_err());
+        assert!(
+            read(
+                Dialect::Dataview,
+                &format!("LIST FROM {}", "-".repeat(10_000)),
+                &[]
+            )
+            .is_err()
+        );
     }
 }

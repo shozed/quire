@@ -7,16 +7,17 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, FontWeight, Global, Hsla, Image,
-    ImageFormat, KeyDownEvent, Pixels, Render, Role, ScrollHandle, SharedString, WeakEntity, Window, WindowBounds,
-    WindowOptions, canvas, div, img, point, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, FontWeight, Global,
+    Hsla, Image, ImageFormat, KeyDownEvent, Pixels, Render, Role, ScrollHandle, SharedString,
+    WeakEntity, Window, WindowBounds, WindowOptions, canvas, div, img, point, prelude::*, px, size,
 };
 use gpui_winui::common::accelerator::KeyboardAccelerator;
 use gpui_winui::icons::{Glyph, glyphs};
 use gpui_winui::theme::keys;
 use gpui_winui::{
     AutoSuggestBox, ColorPicker, ComboBox, NavigationView, NavigationViewBackButtonVisible,
-    NavigationViewPaneDisplayMode, SystemBackdrop, TextChangeReason, TitleBar, ToggleSwitch, WinUiRoot,
+    NavigationViewPaneDisplayMode, SystemBackdrop, TextChangeReason, TitleBar, ToggleSwitch,
+    WinUiRoot,
 };
 use quire_core::Color;
 use quire_core::kitty::Scheme;
@@ -31,9 +32,9 @@ use crate::menu::MenuEntry;
 use crate::page::icon;
 use crate::pane::{self, Marker};
 use crate::permissions::{self, Permissions};
-use crate::theme::Appearance;
 use crate::prefs::{Fill, Prefs};
 use crate::shortcuts::{self, Shortcuts};
+use crate::theme::Appearance;
 use crate::theme::SystemColor;
 use crate::{controls, prefs, theme, updates};
 
@@ -51,12 +52,21 @@ const CHOICE: f32 = 220.;
 /// The two that colours can be chosen for, by `prefs::side`.
 const SIDES: [(Appearance, &str); 2] = [(Appearance::Light, "Light"), (Appearance::Dark, "Dark")];
 
-const APPEARANCES: [Option<Appearance>; 3] = [None, Some(Appearance::Light), Some(Appearance::Dark)];
+const APPEARANCES: [Option<Appearance>; 3] =
+    [None, Some(Appearance::Light), Some(Appearance::Dark)];
 
 /// What the app is made with, and where that is from.
 const PARTS: [(&str, &str, &str); 2] = [
-    ("GPUI", "Draws the pages", "https://github.com/zed-industries/zed"),
-    ("gpui-winui", "Brings in the controls of Windows", "https://github.com/wangdiandao/gpui-winui"),
+    (
+        "GPUI",
+        "Draws the pages",
+        "https://github.com/zed-industries/zed",
+    ),
+    (
+        "gpui-winui",
+        "Brings in the controls of Windows",
+        "https://github.com/wangdiandao/gpui-winui",
+    ),
 ];
 
 /// How large the pictures of the testers are.
@@ -65,7 +75,12 @@ const PORTRAIT: f32 = 36.;
 /// Someone's name, page, and picture.
 type Person = (&'static str, &'static str, &'static str, &'static [u8]);
 
-const MAKER: Person = ("ben", "shoze.co", "https://shoze.co", include_bytes!("../../../assets/shozed.png"));
+const MAKER: Person = (
+    "ben",
+    "shoze.co",
+    "https://shoze.co",
+    include_bytes!("../../../assets/shozed.png"),
+);
 
 /// Who tried it out before others did, with their pages and pictures.
 const TESTERS: [Person; 4] = [
@@ -99,11 +114,17 @@ const TESTERS: [Person; 4] = [
 fn portraits() -> impl Iterator<Item = AnyElement> {
     static PICTURES: LazyLock<Vec<Arc<Image>>> = LazyLock::new(|| {
         let people = std::iter::once(MAKER).chain(TESTERS);
-        people.map(|person| Arc::new(Image::from_bytes(ImageFormat::Png, person.3.to_vec()))).collect()
+        people
+            .map(|person| Arc::new(Image::from_bytes(ImageFormat::Png, person.3.to_vec())))
+            .collect()
     });
     PICTURES.iter().map(|picture| {
         let picture = img(picture.clone()).size_full().rounded_full();
-        let round = div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08));
+        let round = div()
+            .flex_none()
+            .size(px(PORTRAIT))
+            .rounded_full()
+            .bg(theme::label().opacity(0.08));
         round.child(picture).into_any_element()
     })
 }
@@ -113,7 +134,10 @@ fn fill_at(index: usize) -> Fill {
     match index {
         0 => Fill::Usual,
         1 => Fill::Nothing,
-        _ => index.checked_sub(3).and_then(|index| Color::ALL.get(index).copied()).map_or(Fill::Usual, Fill::Of),
+        _ => index
+            .checked_sub(3)
+            .and_then(|index| Color::ALL.get(index).copied())
+            .map_or(Fill::Usual, Fill::Of),
     }
 }
 
@@ -193,11 +217,14 @@ impl Global for There {}
 pub fn open(page: Option<Page>, cx: &mut App) {
     // The window that this comes from is busy until then, and can be this one.
     cx.defer(move |cx| {
-        let there = cx.try_global::<There>().map(|there| (there.0, there.1.clone()));
+        let there = cx
+            .try_global::<There>()
+            .map(|there| (there.0, there.1.clone()));
         let shown = there.is_some_and(|(window, view)| {
             let show = |window: &mut Window, cx: &mut App| {
                 if let Some(page) = page {
-                    view.update(cx, |view, cx| view.show(page, None, window, cx)).ok();
+                    view.update(cx, |view, cx| view.show(page, None, window, cx))
+                        .ok();
                 }
                 window.activate_window();
             };
@@ -211,8 +238,14 @@ pub fn open(page: Option<Page>, cx: &mut App) {
 
 fn open_window(page: Page, cx: &mut App) {
     let screen = cx.primary_display().map(|screen| screen.bounds().size);
-    let room = screen.map_or(size(px(WIDTH), px(HEIGHT)), |screen| screen.map(|side| side - px(ROOM)));
-    let bounds = Bounds::centered(None, size(px(WIDTH).min(room.width), px(HEIGHT).min(room.height)), cx);
+    let room = screen.map_or(size(px(WIDTH), px(HEIGHT)), |screen| {
+        screen.map(|side| side - px(ROOM))
+    });
+    let bounds = Bounds::centered(
+        None,
+        size(px(WIDTH).min(room.width), px(HEIGHT).min(room.height)),
+        cx,
+    );
     let options = WindowOptions {
         window_min_size: Some(size(px(660.), px(400.))),
         ..crate::window_options("Settings", WindowBounds::Windowed(bounds))
@@ -238,7 +271,9 @@ fn open_window(page: Page, cx: &mut App) {
                 trouble: None,
                 icon_places: std::array::from_fn(|_| SurfaceAnchor::new()),
                 mixing: None,
-                color_places: std::array::from_fn(|_| std::array::from_fn(|_| SurfaceAnchor::new())),
+                color_places: std::array::from_fn(|_| {
+                    std::array::from_fn(|_| SurfaceAnchor::new())
+                }),
                 code_place: SurfaceAnchor::new(),
                 fill_place: SurfaceAnchor::new(),
                 permissions,
@@ -290,7 +325,9 @@ fn well_id(color: Color, side: usize) -> usize {
 pub fn group(rows: Vec<AnyElement>) -> gpui::Div {
     let rows = rows.into_iter().enumerate().map(|(index, row)| {
         div()
-            .when(index > 0, |row| row.border_t_1().border_color(theme::separator()))
+            .when(index > 0, |row| {
+                row.border_t_1().border_color(theme::separator())
+            })
             .child(row)
     });
     div()
@@ -339,10 +376,20 @@ fn switch(
         .on_change(move |on, _, cx| prefs::change(cx, |prefs| change(prefs, on)))
         .min_w_0()
         .w(px(40.));
-    let says = div().when(!enabled, |says| says.text_color(theme::tertiary())).child(if on { "On" } else { "Off" });
-    row(title, div().flex().items_center().gap(px(12.)).child(says).child(switch))
-        .when(!enabled, |row| row.text_color(theme::tertiary()))
-        .into_any_element()
+    let says = div()
+        .when(!enabled, |says| says.text_color(theme::tertiary()))
+        .child(if on { "On" } else { "Off" });
+    row(
+        title,
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(says)
+            .child(switch),
+    )
+    .when(!enabled, |row| row.text_color(theme::tertiary()))
+    .into_any_element()
 }
 
 /// What the sidebar has large buttons for.
@@ -350,21 +397,45 @@ fn draw_tiles() -> Vec<AnyElement> {
     let tiles = prefs::get().tiles;
     let any = tiles.overviews || tiles.favorites;
     vec![
-        switch("large-overviews", "Large buttons for Calendar and Tasks", tiles.overviews, true, |prefs, on| {
-            prefs.tiles.overviews = on;
-        }),
-        switch("large-favourites", "Large buttons for Favourites", tiles.favorites, true, |prefs, on| {
-            prefs.tiles.favorites = on;
-        }),
-        switch("large-counts", "Numbers on large buttons", tiles.counts, any, |prefs, on| {
-            prefs.tiles.counts = on;
-        }),
+        switch(
+            "large-overviews",
+            "Large buttons for Calendar and Tasks",
+            tiles.overviews,
+            true,
+            |prefs, on| {
+                prefs.tiles.overviews = on;
+            },
+        ),
+        switch(
+            "large-favourites",
+            "Large buttons for Favourites",
+            tiles.favorites,
+            true,
+            |prefs, on| {
+                prefs.tiles.favorites = on;
+            },
+        ),
+        switch(
+            "large-counts",
+            "Numbers on large buttons",
+            tiles.counts,
+            any,
+            |prefs, on| {
+                prefs.tiles.counts = on;
+            },
+        ),
     ]
 }
 
 fn draw_spelling() -> AnyElement {
     let on = prefs::get().spelling;
-    switch("spelling", "Check spelling while typing", on, true, |prefs, on| prefs.spelling = on)
+    switch(
+        "spelling",
+        "Check spelling while typing",
+        on,
+        true,
+        |prefs, on| prefs.spelling = on,
+    )
 }
 
 fn draw_updates(cx: &App) -> Vec<AnyElement> {
@@ -372,7 +443,10 @@ fn draw_updates(cx: &App) -> Vec<AnyElement> {
     let now = button("updates-now", "Check Now")
         .disabled(!updates::can_check(cx))
         .on_click(|_, _, cx| updates::check(cx));
-    let status = div().text_size(px(12.)).text_color(theme::secondary()).truncate();
+    let status = div()
+        .text_size(px(12.))
+        .text_color(theme::secondary())
+        .truncate();
     let version = div()
         .flex()
         .items_center()
@@ -388,9 +462,15 @@ fn draw_updates(cx: &App) -> Vec<AnyElement> {
         .child(now);
     vec![
         version.into_any_element(),
-        switch("updates-check", "Check for updates automatically", there && own.check, there, |prefs, on| {
-            prefs.updates.check = on;
-        }),
+        switch(
+            "updates-check",
+            "Check for updates automatically",
+            there && own.check,
+            there,
+            |prefs, on| {
+                prefs.updates.check = on;
+            },
+        ),
         switch(
             "updates-open",
             "Also check each time Quire is opened",
@@ -416,7 +496,9 @@ fn draw_look() -> AnyElement {
         .selected_index(Some(look))
         .width(CHOICE)
         .on_selection_changed(|index, _, cx| {
-            let appearance = index.and_then(|index| APPEARANCES.get(index).copied()).flatten();
+            let appearance = index
+                .and_then(|index| APPEARANCES.get(index).copied())
+                .flatten();
             prefs::change(cx, |prefs| prefs.appearance = appearance);
         });
     row("Theme", look).into_any_element()
@@ -424,12 +506,19 @@ fn draw_look() -> AnyElement {
 
 impl SettingsView {
     /// Shows a page, and has the row stand out that was looked for.
-    fn show(&mut self, page: Page, found: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(
+        &mut self,
+        page: Page,
+        found: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.page != page {
             self.icons = None;
             self.mixing = None;
         }
-        self.shortcuts.update(cx, |shortcuts, cx| shortcuts.stop(cx));
+        self.shortcuts
+            .update(cx, |shortcuts, cx| shortcuts.stop(cx));
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.seeks.set(found.is_some());
         (self.page, self.found) = (page, found);
@@ -481,14 +570,23 @@ impl SettingsView {
         };
         let own = prefs::get().fonts[face as usize].clone();
         let mut names: Vec<SharedString> = vec![format!("Default ({usual})").into()];
-        names.extend(all.iter().filter(|name| **name != usual).cloned().map(Into::into));
-        let chosen = own.and_then(|own| names.iter().position(|name| *name == own)).unwrap_or(0);
+        names.extend(
+            all.iter()
+                .filter(|name| **name != usual)
+                .cloned()
+                .map(Into::into),
+        );
+        let chosen = own
+            .and_then(|own| names.iter().position(|name| *name == own))
+            .unwrap_or(0);
         let popup = ComboBox::new(id)
             .items(names.clone())
             .selected_index(Some(chosen))
             .width(CHOICE)
             .on_selection_changed(move |index, _, cx| {
-                let font = index.filter(|index| *index > 0).and_then(|index| names.get(index).cloned());
+                let font = index
+                    .filter(|index| *index > 0)
+                    .and_then(|index| names.get(index).cloned());
                 prefs::change(cx, |prefs| prefs.fonts[face as usize] = font);
             });
         let sample = div()
@@ -513,15 +611,29 @@ impl SettingsView {
         let entries = move |_: &App| {
             let none = MenuEntry::item("Same as Text").checked(own.is_none());
             let colors = Color::ALL.map(|color| {
-                MenuEntry::item(color.label()).dot(theme::ink(color)).checked(own == Some(color))
+                MenuEntry::item(color.label())
+                    .dot(theme::ink(color))
+                    .checked(own == Some(color))
             });
-            [none, MenuEntry::separator()].into_iter().chain(colors).collect()
+            [none, MenuEntry::separator()]
+                .into_iter()
+                .chain(colors)
+                .collect()
         };
         let title = own.map_or("Same as Text", Color::label);
-        let popup = controls::drop_down("code-color", title, true, &self.code_place, entries, |index, _, cx| {
-            let color = index.checked_sub(2).and_then(|index| Color::ALL.get(index).copied());
-            prefs::change(cx, |prefs| prefs.code = color);
-        });
+        let popup = controls::drop_down(
+            "code-color",
+            title,
+            true,
+            &self.code_place,
+            entries,
+            |index, _, cx| {
+                let color = index
+                    .checked_sub(2)
+                    .and_then(|index| Color::ALL.get(index).copied());
+                prefs::change(cx, |prefs| prefs.code = color);
+            },
+        );
         let popup = div().w(px(CHOICE)).child(popup);
         let sample = div().flex().pt(px(2.)).child(
             div()
@@ -542,8 +654,17 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn mix(&mut self, color: Color, appearance: Appearance, window: &mut Window, cx: &mut Context<Self>) {
-        let again = self.mixing.take().is_some_and(|(before, side, _)| (before, side) == (color, appearance));
+    fn mix(
+        &mut self,
+        color: Color,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let again = self
+            .mixing
+            .take()
+            .is_some_and(|(before, side, _)| (before, side) == (color, appearance));
         if !again {
             let mixer = cx.new(|_| {
                 let now = theme::ink_in(color, appearance);
@@ -553,7 +674,8 @@ impl SettingsView {
             let left = move |_: &mut Window, cx: &mut App| {
                 let close = |view: &mut Self, cx: &mut Context<Self>| {
                     // Another may have been opened by the same click.
-                    view.mixing.take_if(|(open, side, _)| (*open, *side) == (color, appearance));
+                    view.mixing
+                        .take_if(|(open, side, _)| (*open, *side) == (color, appearance));
                     cx.notify();
                 };
                 view.update(cx, close).ok();
@@ -567,7 +689,12 @@ impl SettingsView {
 
     fn draw_colors(&self, cx: &mut Context<Self>) -> AnyElement {
         let changed = prefs::get().colors.iter().flatten().any(Option::is_some);
-        let small = |text: &'static str| div().text_size(px(11.)).text_color(theme::secondary()).child(text);
+        let small = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .text_color(theme::secondary())
+                .child(text)
+        };
         // The wells are as wide as the row, so what they are for stands above them.
         let sides = SIDES.map(|(appearance, name)| {
             let side = prefs::side(appearance);
@@ -582,9 +709,17 @@ impl SettingsView {
                     .role(gpui::Role::Button)
                     .aria_label(format!("{}, {name}", color.label()))
                     .hover(|well| well.opacity(0.88))
-                    .on_click(cx.listener(move |view, _, window, cx| view.mix(color, appearance, window, cx)));
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.mix(color, appearance, window, cx)
+                    }));
                 let well = anchor(&self.color_places[side][color as usize], well);
-                div().flex().flex_col().items_center().gap(px(4.)).child(well).child(small(color.label()))
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(well)
+                    .child(small(color.label()))
             });
             div()
                 .flex()
@@ -635,30 +770,53 @@ impl SettingsView {
     fn draw_code_fill(&self) -> AnyElement {
         let own = prefs::get().code_fill;
         let entries = move |_: &App| {
-            let first = [Fill::Usual, Fill::Nothing].map(|fill| MenuEntry::item(fill.label()).checked(own == fill));
+            let first = [Fill::Usual, Fill::Nothing]
+                .map(|fill| MenuEntry::item(fill.label()).checked(own == fill));
             let colors = Color::ALL.map(|color| {
                 let entry = MenuEntry::item(color.label()).dot(theme::ink(color));
                 entry.checked(own == Fill::Of(color))
             });
-            first.into_iter().chain([MenuEntry::separator()]).chain(colors).collect()
+            first
+                .into_iter()
+                .chain([MenuEntry::separator()])
+                .chain(colors)
+                .collect()
         };
         let act = |index: usize, _: &mut Window, cx: &mut App| {
             prefs::change(cx, |prefs| prefs.code_fill = fill_at(index));
         };
-        let popup = controls::drop_down("code-fill", own.label(), true, &self.fill_place, entries, act);
+        let popup = controls::drop_down(
+            "code-fill",
+            own.label(),
+            true,
+            &self.fill_place,
+            entries,
+            act,
+        );
         row("Background", div().w(px(CHOICE)).child(popup)).into_any_element()
     }
 
     fn draw_themes(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let browse = button("themes-browse", "Browse…").on_click(|_, _, cx| cx.open_url(THEMES));
-        let import = button("themes-import", "Import…").on_click(cx.listener(|view, _, _, cx| view.import(cx)));
+        let import = button("themes-import", "Import…")
+            .on_click(cx.listener(|view, _, _, cx| view.import(cx)));
         let what: SharedString = match &self.trouble {
             Some(trouble) => trouble.clone(),
             None => "Colours for light or dark, from a .conf file".into(),
         };
-        let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
+        let what = div()
+            .text_size(px(12.))
+            .text_color(theme::secondary())
+            .child(what);
         let words = div().flex_1().min_w_0().child("Kitty Themes").child(what);
-        let row = div().flex().items_center().gap_3().py(px(6.)).child(words).child(browse).child(import);
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .py(px(6.))
+            .child(words)
+            .child(browse)
+            .child(import);
         vec![row.into_any_element()]
     }
 
@@ -676,11 +834,17 @@ impl SettingsView {
             view.update(cx, |view, cx| {
                 view.trouble = None;
                 for path in paths {
-                    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let name = path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     let text = std::fs::read(&path).unwrap_or_default();
                     match Scheme::read(&String::from_utf8_lossy(&text)) {
                         Some(theme) => prefs::change(cx, |prefs| prefs.dress(&theme)),
-                        None => view.trouble = Some(format!("“{name}” is no theme of kitty").into()),
+                        None => {
+                            view.trouble = Some(format!("“{name}” is no theme of kitty").into())
+                        }
                     }
                 }
                 cx.notify();
@@ -697,8 +861,15 @@ impl SettingsView {
             Some(own) => icon(own, Path::new(""), px(20.)),
             None => theme::symbol("doc.text", px(16.), SystemColor::SecondaryLabel),
         };
-        let button = button(new.title(), if own.is_some() { "Change…" } else { "Choose…" })
-            .on_click(cx.listener(move |view, _, window, cx| view.toggle_icons(new, window, cx)));
+        let button = button(
+            new.title(),
+            if own.is_some() {
+                "Change…"
+            } else {
+                "Choose…"
+            },
+        )
+        .on_click(cx.listener(move |view, _, window, cx| view.toggle_icons(new, window, cx)));
         let control = div()
             .flex()
             .items_center()
@@ -709,9 +880,16 @@ impl SettingsView {
     }
 
     fn draw_about(&self) -> AnyElement {
-        let line = |face: Option<AnyElement>, name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
+        let line = |face: Option<AnyElement>,
+                    name: &'static str,
+                    what: &'static str,
+                    does: &'static str,
+                    place: &'static str| {
             let button = button(name, does).on_click(move |_, _, cx| cx.open_url(place));
-            let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
+            let what = div()
+                .text_size(px(12.))
+                .text_color(theme::secondary())
+                .child(what);
             div()
                 .flex()
                 .items_center()
@@ -722,21 +900,35 @@ impl SettingsView {
                 .child(button)
                 .into_any_element()
         };
-        let parts = PARTS.map(|(name, what, place)| line(None, name, what, "View on GitHub", place));
-        let mut people = std::iter::once(MAKER).chain(TESTERS).zip(portraits()).map(|((name, page, place, _), face)| {
-            line(Some(face), name, page, "Visit Website", place)
-        });
+        let parts =
+            PARTS.map(|(name, what, place)| line(None, name, what, "View on GitHub", place));
+        let mut people = std::iter::once(MAKER).chain(TESTERS).zip(portraits()).map(
+            |((name, page, place, _), face)| line(Some(face), name, page, "Visit Website", place),
+        );
         let maker = people.next().into_iter().collect();
         let testers = people.collect();
-        let name = div().text_size(px(20.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child("Quire");
+        let name = div()
+            .text_size(px(20.))
+            .line_height(px(28.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Quire");
         let version = format!("Version {}", updates::VERSION);
         let words = div()
             .flex_1()
             .min_w_0()
             .child(name)
             .child(div().text_color(theme::secondary()).child(version))
-            .child(div().pt(px(4.)).child(concat!(env!("CARGO_PKG_DESCRIPTION"), ".")));
-        let about = div().flex().items_center().gap(px(20.)).child(theme::emblem(px(80.))).child(words);
+            .child(
+                div()
+                    .pt(px(4.))
+                    .child(concat!(env!("CARGO_PKG_DESCRIPTION"), ".")),
+            );
+        let about = div()
+            .flex()
+            .items_center()
+            .gap(px(20.))
+            .child(theme::emblem(px(80.)))
+            .child(words);
         div()
             .flex()
             .flex_col()
@@ -744,7 +936,10 @@ impl SettingsView {
             .child(about)
             .child(section("Made By", self.mark(0, maker)))
             .child(section("Made With", self.mark(1, parts.into())))
-            .child(section("Early Testers", self.mark(1 + PARTS.len(), testers)))
+            .child(section(
+                "Early Testers",
+                self.mark(1 + PARTS.len(), testers),
+            ))
             .into_any_element()
     }
 
@@ -752,20 +947,35 @@ impl SettingsView {
         let sections = match self.page {
             Page::General => vec![
                 section("Appearance", self.mark(0, vec![draw_look()])).into_any_element(),
-                section("Icons", self.mark(1, vec![self.draw_icon(New::Page, cx), self.draw_icon(New::Entry, cx)])).into_any_element(),
+                section(
+                    "Icons",
+                    self.mark(
+                        1,
+                        vec![
+                            self.draw_icon(New::Page, cx),
+                            self.draw_icon(New::Entry, cx),
+                        ],
+                    ),
+                )
+                .into_any_element(),
                 section("Writing", self.mark(3, vec![draw_spelling()])).into_any_element(),
                 section("Updates", self.mark(UPDATES, draw_updates(cx))).into_any_element(),
             ],
             Page::Sidebar => vec![group(self.mark(0, draw_tiles())).into_any_element()],
             Page::Fonts => {
-                let fonts = [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));
+                let fonts =
+                    [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));
                 vec![section("Fonts of Pages", self.mark(0, fonts.into())).into_any_element()]
             }
             Page::Colors => {
                 let colors = self.draw_colors(cx);
                 vec![
                     group(self.mark(0, vec![colors])).into_any_element(),
-                    section("Inline Code", self.mark(1, vec![self.draw_code(), self.draw_code_fill()])).into_any_element(),
+                    section(
+                        "Inline Code",
+                        self.mark(1, vec![self.draw_code(), self.draw_code_fill()]),
+                    )
+                    .into_any_element(),
                     section("Colour Theme", self.mark(3, self.draw_themes(cx))).into_any_element(),
                 ]
             }
@@ -786,7 +996,12 @@ impl SettingsView {
             }
             Page::About => vec![self.draw_about()],
         };
-        div().flex().flex_col().gap(px(20.)).children(sections).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .children(sections)
+            .into_any_element()
     }
 
     /// The field that finds settings, which offers them below it.
@@ -799,7 +1014,10 @@ impl SettingsView {
                 .on_click(cx.listener(move |view, _, window, cx| view.show(page, None, window, cx)))
         };
         let rows = Page::ALL.map(|page| pane::framed(row(page)));
-        let at = Page::ALL.iter().position(|page| *page == self.page).unwrap_or_default();
+        let at = Page::ALL
+            .iter()
+            .position(|page| *page == self.page)
+            .unwrap_or_default();
         div()
             .id("settings-pages-list")
             .relative()
@@ -870,7 +1088,12 @@ impl Render for SettingsView {
             .track_scroll(&self.scroll)
             .child(div().px(px(28.)).pb(px(24.)).child(self.draw_page(cx)));
         let content = div().size_full().flex().flex_col().child(name).child(
-            div().relative().flex_1().min_h_0().child(all).child(scroll_bar("settings-bar", &self.scroll)),
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(all)
+                .child(scroll_bar("settings-bar", &self.scroll)),
         );
         let list = self.draw_pages(window, cx);
         let pages = NavigationView::new("settings-pages")

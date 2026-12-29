@@ -3,19 +3,23 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, Bounds, DragMoveEvent, Empty, IntoElement, MouseButton, Pixels, Role, SharedString, Window,
-    div, prelude::*, px,
-};
 use crate::controls::tool;
 use crate::float::measure;
 use crate::ink::Icon;
-use crate::menu::{Menu, menu_on};
+use crate::menu::{menu_on, Menu};
 use crate::theme;
+use gpui::{
+    div, prelude::*, px, AnyElement, App, Bounds, DragMoveEvent, Empty, IntoElement, MouseButton,
+    Pixels, Role, SharedString, Window,
+};
 
 /// How high it is.
 pub fn bar_height() -> Pixels {
-    if theme::adwaita() { px(41.) } else { px(42.) }
+    if theme::adwaita() {
+        px(41.)
+    } else {
+        px(42.)
+    }
 }
 
 const WIDEST: Pixels = px(260.);
@@ -50,7 +54,13 @@ type Tell = Rc<dyn Fn(TabEvent, &mut Window, &mut App)>;
 
 /// Where the tab `key` goes when the pointer is at `x`, over the tab `over`. Only once it is beyond the
 /// middle of that, or two of different widths would change places for ever.
-fn target(keys: &[u64], key: u64, over: usize, bounds: Bounds<Pixels>, x: Pixels) -> Option<(usize, usize)> {
+fn target(
+    keys: &[u64],
+    key: u64,
+    over: usize,
+    bounds: Bounds<Pixels>,
+    x: Pixels,
+) -> Option<(usize, usize)> {
     let from = keys.iter().position(|other| *other == key)?;
     let beyond = match from.cmp(&over) {
         std::cmp::Ordering::Less => x > bounds.center().x,
@@ -77,20 +87,48 @@ pub fn tab_bar(
     let tabs: Vec<_> = faces
         .into_iter()
         .enumerate()
-        .map(|(index, face)| tab(index, face, index == shown, several, &keys, &tell, window, cx))
+        .map(|(index, face)| {
+            tab(
+                index,
+                face,
+                index == shown,
+                several,
+                &keys,
+                &tell,
+                window,
+                cx,
+            )
+        })
         .collect();
     let plain = theme::adwaita();
     // Between two of which neither is shown.
     let tabs = tabs.into_iter().enumerate().flat_map(|(index, tab)| {
         let apart = index > 0 && index != shown && index != shown + 1;
-        let color = if apart { theme::separator() } else { gpui::transparent_black() };
-        let line = (plain && index > 0).then(|| div().flex_none().w(px(1.)).h(px(22.)).bg(color).into_any_element());
+        let color = if apart {
+            theme::separator()
+        } else {
+            gpui::transparent_black()
+        };
+        let line = (plain && index > 0).then(|| {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(px(22.))
+                .bg(color)
+                .into_any_element()
+        });
         line.into_iter().chain([tab])
     });
     let new = tell.clone();
-    let add = tool("new-tab", "plus", crate::keys::hint("New tab", "NewTab"), true, move |window, cx| {
-        new(TabEvent::New, window, cx);
-    });
+    let add = tool(
+        "new-tab",
+        "plus",
+        crate::keys::hint("New tab", "NewTab"),
+        true,
+        move |window, cx| {
+            new(TabEvent::New, window, cx);
+        },
+    );
     div()
         .flex()
         .flex_none()
@@ -101,10 +139,25 @@ pub fn tab_bar(
         .px(px(6.))
         .map(|bar| match plain {
             // It is one with the bar above it, and nearer to that.
-            true => bar.pb(px(7.)).when(!window.is_window_active(), |bar| bar.opacity(0.5)),
-            false => bar.bg(theme::bar()).border_b_1().border_color(theme::separator()),
+            true => bar
+                .pb(px(7.))
+                .when(!window.is_window_active(), |bar| bar.opacity(0.5)),
+            false => bar
+                .bg(theme::bar())
+                .border_b_1()
+                .border_color(theme::separator()),
         })
-        .child(div().id("tabs").flex().flex_1().gap(px(if plain { 2. } else { 4. })).min_w_0().items_center().role(Role::TabList).children(tabs))
+        .child(
+            div()
+                .id("tabs")
+                .flex()
+                .flex_1()
+                .gap(px(if plain { 2. } else { 4. }))
+                .min_w_0()
+                .items_center()
+                .role(Role::TabList)
+                .children(tabs),
+        )
         .child(add)
 }
 
@@ -125,14 +178,21 @@ fn tab(
     let width = place.get().map_or(WIDEST, |bounds| bounds.size.width);
     let closes = several && (open || width >= ROOMY) && width >= px(64.);
     let plain = theme::adwaita();
-    let ink = if open || plain { theme::label() } else { theme::secondary() };
+    let ink = if open || plain {
+        theme::label()
+    } else {
+        theme::secondary()
+    };
     let telling = |event: TabEvent| {
         let tell = tell.clone();
         move |window: &mut Window, cx: &mut App| tell(event.clone(), window, cx)
     };
     let group = SharedString::from(format!("tab-{key}"));
-    let (show, close, middle) =
-        (telling(TabEvent::Show(index)), telling(TabEvent::Close(index)), telling(TabEvent::Close(index)));
+    let (show, close, middle) = (
+        telling(TabEvent::Show(index)),
+        telling(TabEvent::Close(index)),
+        telling(TabEvent::Close(index)),
+    );
     let hover = tell.clone();
     let middle_of = place.clone();
     let mover = tell.clone();
@@ -148,7 +208,11 @@ fn tab(
         .rounded(if plain { px(12.) } else { theme::corner() })
         .role(Role::Button)
         .aria_label("Close tab")
-        .when(!open, |cross| cross.invisible().group_hover(group.clone(), |cross| cross.visible()))
+        .when(!open, |cross| {
+            cross
+                .invisible()
+                .group_hover(group.clone(), |cross| cross.visible())
+        })
         .hover(|cross| cross.bg(theme::hover()))
         .active(|cross| cross.bg(theme::pressed()))
         // The tab is not to be shown first.
@@ -157,7 +221,11 @@ fn tab(
             cx.stop_propagation();
             close(window, cx);
         })
-        .child(theme::symbol_in("xmark", px(if plain { 16. } else { 12. }), if plain { ink } else { theme::secondary() }));
+        .child(theme::symbol_in(
+            "xmark",
+            px(if plain { 16. } else { 12. }),
+            if plain { ink } else { theme::secondary() },
+        ));
     let body = div()
         .id(("tab", key))
         .group(group)
@@ -174,10 +242,20 @@ fn tab(
         .role(Role::Tab)
         .aria_label(face.title.clone())
         .aria_selected(open)
-        .text_size(if plain { crate::controls::text() } else { px(13.) })
+        .text_size(if plain {
+            crate::controls::text()
+        } else {
+            px(13.)
+        })
         .line_height(px(18.))
         .text_color(ink)
-        .when(open, |tab| tab.bg(if plain { theme::label().opacity(0.1) } else { theme::pressed() }))
+        .when(open, |tab| {
+            tab.bg(if plain {
+                theme::label().opacity(0.1)
+            } else {
+                theme::pressed()
+            })
+        })
         .when(!open, |tab| tab.hover(|tab| tab.bg(theme::hover())))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| show(window, cx))
         .when(several, |tab| {
@@ -202,12 +280,24 @@ fn tab(
         .child(measure(place))
         .map(|tab| {
             let icon = div().flex_none().child(face.icon.draw(ICON, ink));
-            let title = div().min_w_0().truncate().child(SharedString::from(face.title));
+            let title = div()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(face.title));
             if !plain {
-                return tab.child(icon).child(title.flex_1()).when(closes, |tab| tab.child(cross));
+                return tab
+                    .child(icon)
+                    .child(title.flex_1())
+                    .when(closes, |tab| tab.child(cross));
             }
             // In the middle of the tab, so there is as much at its other end as the cross takes.
-            let both = div().flex().flex_1().min_w_0().justify_center().items_center().gap(px(6.));
+            let both = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .items_center()
+                .gap(px(6.));
             tab.when(closes, |tab| tab.child(div().flex_none().w(px(24.))))
                 .child(both.child(icon).child(title))
                 .when(closes, |tab| tab.child(cross))
@@ -222,12 +312,10 @@ fn tab(
                     .item("Close Other Tabs", "", TabEvent::CloseOthers(index))
             })
     };
-    let body = menu_on(("tab-menu", key), body, menu, move |event, window, cx| picks(event.clone(), window, cx));
-    div()
-        .flex_1()
-        .min_w(LEAST)
-        .child(body)
-        .into_any_element()
+    let body = menu_on(("tab-menu", key), body, menu, move |event, window, cx| {
+        picks(event.clone(), window, cx)
+    });
+    div().flex_1().min_w(LEAST).child(body).into_any_element()
 }
 
 #[cfg(test)]

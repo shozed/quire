@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use gpui::{AnyElement, App, Context, FocusHandle, FontWeight, Window, div, point, prelude::*, px};
 use native_gpui::{TrackingMode, native_search_field, native_segmented, native_text_field};
-use quire_core::edit::{Found, Selection};
 use quire_core::BlockId;
+use quire_core::edit::{Found, Selection};
 
 use crate::controls;
 use crate::editor::{Editor, floating, panel};
@@ -55,10 +55,22 @@ pub struct LinkBar {
 }
 
 impl LinkBar {
-    pub fn new(range: Range<usize>, block: BlockId, typed: String, window: &mut Window, cx: &mut Context<Editor>) -> Self {
+    pub fn new(
+        range: Range<usize>,
+        block: BlockId,
+        typed: String,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { range, block, typed, focus, asks: Some(0).into() }
+        Self {
+            range,
+            block,
+            typed,
+            focus,
+            asks: Some(0).into(),
+        }
     }
 
     pub fn has_keys(&self, window: &Window, _: &App) -> bool {
@@ -109,7 +121,10 @@ impl Editor {
         let view = self.scroll.bounds();
         // Beside another page, there may be less room.
         let width = px(420.).min(view.size.width - px(16.));
-        let place = point((view.right() - px(20.) - width).max(view.left() + px(8.)), view.top() + self.find_below);
+        let place = point(
+            (view.right() - px(20.) - width).max(view.left() + px(8.)),
+            view.top() + self.find_below,
+        );
         let found = finding.hits.len();
         let count = match (found, finding.typed.is_empty()) {
             (_, true) => String::new(),
@@ -159,7 +174,11 @@ impl Editor {
             .rounded(theme::corner())
             .hover(|style| style.bg(theme::hover()))
             .child(theme::symbol_weighted(
-                if open { "chevron.down" } else { "chevron.right" },
+                if open {
+                    "chevron.down"
+                } else {
+                    "chevron.right"
+                },
                 px(10.),
                 FontWeight::SEMIBOLD,
                 SystemColor::SecondaryLabel,
@@ -182,7 +201,9 @@ impl Editor {
                         finding.asks_new.set(true);
                     }
                 }))
-                .on_cancel(cx.listener(|editor, _: &String, window, cx| editor.close_find(window, cx)))
+                .on_cancel(
+                    cx.listener(|editor, _: &String, window, cx| editor.close_find(window, cx)),
+                )
                 .on_command(&["insertTab:", "insertBacktab:"], {
                     let editor = cx.entity();
                     move |_, _, _, cx| {
@@ -227,7 +248,14 @@ impl Editor {
             )
             .child(steps)
             .child(done);
-        let content = panel().w(width).p_2().flex().flex_col().gap_2().child(row).children(instead);
+        let content = panel()
+            .w(width)
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row)
+            .children(instead);
         Some(floating(place, content.into_any_element()))
     }
 
@@ -289,7 +317,12 @@ impl Editor {
             .on_mouse_down_out(cx.listener(|editor, _, window, cx| {
                 editor.leave_link(window, cx);
             }))
-            .child(div().absolute().inset_0().child(style_bar::style_bar(contents)))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(style_bar::style_bar(contents)),
+            )
             .child(field)
             .into_any_element();
         Some(floating(place, content))

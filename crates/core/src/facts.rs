@@ -64,7 +64,9 @@ impl FileField {
     }
 
     pub fn parse(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|field| field.key().eq_ignore_ascii_case(key))
+        Self::ALL
+            .into_iter()
+            .find(|field| field.key().eq_ignore_ascii_case(key))
     }
 
     pub fn label(self) -> &'static str {
@@ -103,7 +105,10 @@ impl FileField {
 
     /// Whether it is a list of notes.
     pub fn is_links(self) -> bool {
-        matches!(self, Self::Links | Self::Backlinks | Self::Embeds | Self::File)
+        matches!(
+            self,
+            Self::Links | Self::Backlinks | Self::Embeds | Self::File
+        )
     }
 }
 
@@ -153,7 +158,10 @@ impl Facts {
     }
 
     fn tag(&mut self, tag: &str) {
-        let known = self.tags.iter().any(|other| other.to_lowercase() == tag.to_lowercase());
+        let known = self
+            .tags
+            .iter()
+            .any(|other| other.to_lowercase() == tag.to_lowercase());
         if !known && !tag.is_empty() {
             self.tags.push(tag.to_owned());
         }
@@ -179,7 +187,9 @@ pub(crate) fn under(key: &str, json: &Json) -> Value {
     if json.is_null() || !matches!(key.to_lowercase().as_str(), "tags" | "tag") {
         return guess(json);
     }
-    let tags = words(json).into_iter().map(|tag| format!("#{}", tag.trim_start_matches('#')));
+    let tags = words(json)
+        .into_iter()
+        .map(|tag| format!("#{}", tag.trim_start_matches('#')));
     Value::Choices(tags.collect())
 }
 
@@ -201,7 +211,11 @@ fn tags_in(text: &str, out: &mut Vec<String>) {
         let after = &rest[c.len_utf8()..];
         if c == '#' && before.is_whitespace() {
             let end = after
-                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/') || !c.is_ascii() && !c.is_whitespace() && !is_mark(c)))
+                .find(|c: char| {
+                    !(c.is_alphanumeric()
+                        || matches!(c, '_' | '-' | '/')
+                        || !c.is_ascii() && !c.is_whitespace() && !is_mark(c))
+                })
                 .unwrap_or(after.len());
             let tag = after[..end].trim_end_matches('/');
             if tag.chars().any(|c| !c.is_ascii_digit()) {
@@ -232,8 +246,16 @@ pub(crate) fn guess(json: &Json) -> Value {
             _ => Value::Text(text.clone()),
         },
         Json::Array(list) => {
-            let text = |item: &Json| item.as_str().map_or_else(|| item.to_string(), str::to_owned);
-            Value::Choices(list.iter().filter(|item| !item.is_null()).map(text).collect())
+            let text = |item: &Json| {
+                item.as_str()
+                    .map_or_else(|| item.to_string(), str::to_owned)
+            };
+            Value::Choices(
+                list.iter()
+                    .filter(|item| !item.is_null())
+                    .map(text)
+                    .collect(),
+            )
         }
         Json::Object(_) => Value::Text(json.to_string()),
     }
@@ -259,9 +281,15 @@ mod tests {
     #[test]
     fn values_are_guessed_by_how_they_are_written() {
         let read = |text: &str| guess(&serde_json::from_str(text).unwrap());
-        assert_eq!(read("\"2026-01-31\"").date().unwrap().start.to_string(), "2026-01-31");
+        assert_eq!(
+            read("\"2026-01-31\"").date().unwrap().start.to_string(),
+            "2026-01-31"
+        );
         assert_eq!(read("\"20260131\""), Value::Text("20260131".into()));
-        assert_eq!(read("[1, \"b\", null]"), Value::Choices(vec!["1".into(), "b".into()]));
+        assert_eq!(
+            read("[1, \"b\", null]"),
+            Value::Choices(vec!["1".into(), "b".into()])
+        );
         assert_eq!(read("true"), Value::Checked(true));
     }
 }

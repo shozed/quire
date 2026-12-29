@@ -9,17 +9,17 @@ use std::time::Duration;
 
 use futures::channel::oneshot;
 use gpui::{
-    Anchor as Corner, Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Element, ElementId,
-    Entity, FocusHandle, Global, GlobalElementId, InspectorElementId, IntoElement, KeystrokeEvent, LayoutId,
-    MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, Window, WindowId, anchored, canvas,
-    deferred, div, ease_out_quint, point, prelude::*, px,
+    anchored, canvas, deferred, div, ease_out_quint, point, prelude::*, px, Anchor as Corner,
+    Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Element, ElementId, Entity,
+    FocusHandle, Global, GlobalElementId, InspectorElementId, IntoElement, KeystrokeEvent,
+    LayoutId, MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, Window, WindowId,
 };
 use gpui_winui::common::overlay::{OverlaySurface, PresenterChrome};
-use gpui_winui::shadow::{DropShadowRecipe, elevation_depth};
+use gpui_winui::shadow::{elevation_depth, DropShadowRecipe};
 use gpui_winui::theme::keys;
 use gpui_winui::{ContentDialog, ContentDialogButton, ContentDialogResult};
 
-use crate::menu::{self, MenuEntry, OpenMenu, Key};
+use crate::menu::{self, Key, MenuEntry, OpenMenu};
 use crate::theme;
 
 /// Between a popover and what it belongs to, and between it and the edge of the window.
@@ -51,7 +51,10 @@ impl SurfaceAnchor {
 
 /// Draws `child` as it is, and has `anchor` know where.
 pub fn anchor(anchor: &SurfaceAnchor, child: impl IntoElement) -> Anchored {
-    Anchored { child: child.into_any_element(), anchor: anchor.clone() }
+    Anchored {
+        child: child.into_any_element(),
+        anchor: anchor.clone(),
+    }
 }
 
 pub struct Anchored {
@@ -173,8 +176,10 @@ impl Layer {
     }
 
     fn purge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (kept, gone): (Vec<_>, Vec<_>) =
-            self.popovers.drain(..).partition(|popover| popover.kept.strong_count() > 0);
+        let (kept, gone): (Vec<_>, Vec<_>) = self
+            .popovers
+            .drain(..)
+            .partition(|popover| popover.kept.strong_count() > 0);
         self.popovers = kept;
         for popover in gone {
             // Focus that has been moved elsewhere stays there.
@@ -187,14 +192,25 @@ impl Layer {
 
     /// A click somewhere else than in the popover called `name`, which it leaves, unless it is on another
     /// that was opened from it.
-    fn leave(&mut self, name: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave(
+        &mut self,
+        name: usize,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.menu.is_some() || !self.dialogs.is_empty() {
             return;
         }
-        let Some(index) = self.popovers.iter().position(|popover| popover.name == name) else {
+        let Some(index) = self
+            .popovers
+            .iter()
+            .position(|popover| popover.name == name)
+        else {
             return;
         };
-        let within = |popover: &Popover| popover.place.get().is_some_and(|place| place.contains(&at));
+        let within =
+            |popover: &Popover| popover.place.get().is_some_and(|place| place.contains(&at));
         if !self.popovers[index + 1..].iter().any(within) {
             let left = self.popovers[index].left.clone();
             window.defer(cx, move |window, cx| left(window, cx));
@@ -203,7 +219,11 @@ impl Layer {
 
     /// Leaves the popover that was opened last, if there is one, for windows where Escape does more without.
     pub fn escape(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let last = self.popovers.iter().rev().find(|popover| popover.kept.strong_count() > 0);
+        let last = self
+            .popovers
+            .iter()
+            .rev()
+            .find(|popover| popover.kept.strong_count() > 0);
         let left = last.map(|popover| popover.left.clone());
         let any = left.is_some();
         if let Some(left) = left {
@@ -212,7 +232,12 @@ impl Layer {
         any
     }
 
-    fn draw_popover(&self, popover: &Popover, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn draw_popover(
+        &self,
+        popover: &Popover,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let target = popover.anchor.bounds()?;
         let theme = theme::current();
         let mut chrome = PresenterChrome::flyout(&theme, None);
@@ -244,14 +269,23 @@ impl Layer {
             .relative()
             .occlude()
             .track_focus(&popover.focus)
-            .on_mouse_down_out(cx.listener(move |layer, event: &MouseDownEvent, window, cx| {
-                layer.leave(name, event.position, window, cx);
-            }))
+            .on_mouse_down_out(
+                cx.listener(move |layer, event: &MouseDownEvent, window, cx| {
+                    layer.leave(name, event.position, window, cx);
+                }),
+            )
             .child(surface)
             .child(measure(place));
-        let floating = anchored().anchor(corner).position(at).snap_to_window_with_margin(EDGE);
+        let floating = anchored()
+            .anchor(corner)
+            .position(at)
+            .snap_to_window_with_margin(EDGE);
         let floating = floating.child(enter(("popover-in", name), panel));
-        Some(deferred(floating).with_priority(OVER + name.min(OVER)).into_any_element())
+        Some(
+            deferred(floating)
+                .with_priority(OVER + name.min(OVER))
+                .into_any_element(),
+        )
     }
 
     fn draw_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -288,12 +322,18 @@ impl Layer {
         let levels = menu.draw(window, cx);
         // As in all of Windows, a click beside a menu does no more than close it.
         let around = div().absolute().inset_0().size_full().occlude();
-        let close = |layer: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
-            layer.close_menu(cx);
-            cx.stop_propagation();
-        };
+        let close =
+            |layer: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                layer.close_menu(cx);
+                cx.stop_propagation();
+            };
         let around = around.on_any_mouse_down(cx.listener(close));
-        let all = div().absolute().inset_0().size_full().child(around).children(levels);
+        let all = div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .child(around)
+            .children(levels);
         Some(deferred(all).with_priority(OVER * 3).into_any_element())
     }
 
@@ -311,11 +351,19 @@ impl Layer {
 impl Render for Layer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.purge(window, cx);
-        let popovers: Vec<_> =
-            self.popovers.iter().filter_map(|popover| self.draw_popover(popover, window, cx)).collect();
+        let popovers: Vec<_> = self
+            .popovers
+            .iter()
+            .filter_map(|popover| self.draw_popover(popover, window, cx))
+            .collect();
         let dialog = self.draw_dialog(cx);
         let menu = self.draw_menu(window, cx);
-        div().absolute().inset_0().children(popovers).children(dialog).children(menu)
+        div()
+            .absolute()
+            .inset_0()
+            .children(popovers)
+            .children(dialog)
+            .children(menu)
     }
 }
 
@@ -331,9 +379,14 @@ pub fn measure(place: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
 }
 
 /// Lets something come in as WinUI's flyouts do.
-pub fn enter(id: impl Into<ElementId>, panel: impl IntoElement + Styled + 'static) -> impl IntoElement {
+pub fn enter(
+    id: impl Into<ElementId>,
+    panel: impl IntoElement + Styled + 'static,
+) -> impl IntoElement {
     let motion = Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint());
-    panel.with_animation(id, motion, |panel, done| panel.opacity(0.2 + 0.8 * done).top(px(-10. * (1. - done))))
+    panel.with_animation(id, motion, |panel, done| {
+        panel.opacity(0.2 + 0.8 * done).top(px(-10. * (1. - done)))
+    })
 }
 
 /// What something floats on that is drawn within a page, and not by the layer.
@@ -407,7 +460,10 @@ pub fn open_menu(
         if window.window_handle() != owner {
             return;
         }
-        let Some(layer) = answering.upgrade().filter(|layer| layer.read(cx).menu.is_some()) else {
+        let Some(layer) = answering
+            .upgrade()
+            .filter(|layer| layer.read(cx).menu.is_some())
+        else {
             return;
         };
         cx.stop_propagation();

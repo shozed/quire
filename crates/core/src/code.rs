@@ -39,7 +39,10 @@ pub fn colored(source: &str, language: &str) -> RichText {
     let mut at = 0;
     for (range, part) in parts(source, language) {
         out.push_str(&source[at..range.start], Style::default());
-        let style = Style { color: Some(part.color()), ..Style::default() };
+        let style = Style {
+            color: Some(part.color()),
+            ..Style::default()
+        };
         out.push_str(&source[range.clone()], style);
         at = range.end;
     }
@@ -105,7 +108,11 @@ const PLAIN: Language = Language {
     keys: Keys::None,
 };
 
-const JSON: Language = Language { keys: Keys::Json, types: false, ..PLAIN };
+const JSON: Language = Language {
+    keys: Keys::Json,
+    types: false,
+    ..PLAIN
+};
 
 const YAML: Language = Language {
     constants: "true false null yes no on off",
@@ -320,15 +327,23 @@ fn is_word(c: char) -> bool {
 
 fn word_end(source: &str, from: usize, more: &str) -> usize {
     let rest = &source[from..];
-    from + rest.find(|c| !is_word(c) && !more.contains(c)).unwrap_or(rest.len())
+    from + rest
+        .find(|c| !is_word(c) && !more.contains(c))
+        .unwrap_or(rest.len())
 }
 
 fn line_end(source: &str, from: usize) -> usize {
-    source[from..].find('\n').map_or(source.len(), |at| from + at)
+    source[from..]
+        .find('\n')
+        .map_or(source.len(), |at| from + at)
 }
 
 fn starts_line(source: &str, at: usize) -> bool {
-    source[..at].trim_end_matches([' ', '\t']).chars().next_back().is_none_or(|c| c == '\n')
+    source[..at]
+        .trim_end_matches([' ', '\t'])
+        .chars()
+        .next_back()
+        .is_none_or(|c| c == '\n')
 }
 
 /// Where a string or comment ends that started before `from`, which may be with the text.
@@ -343,7 +358,11 @@ fn closed(source: &str, from: usize, mark: &str, escapes: bool, long: bool) -> u
         }
         at += c.len_utf8();
         if escapes && c == '\\' {
-            at += source[at..].chars().next().filter(|c| long || *c != '\n').map_or(0, char::len_utf8);
+            at += source[at..]
+                .chars()
+                .next()
+                .filter(|c| long || *c != '\n')
+                .map_or(0, char::len_utf8);
         }
     }
     at
@@ -358,7 +377,10 @@ fn number_end(source: &str, from: usize) -> usize {
         let goes_on = next.is_some_and(|next| next.is_ascii_digit());
         let is_part = is_word(c)
             || (c == '.' && goes_on)
-            || (matches!(c, '+' | '-') && matches!(last, 'e' | 'E') && goes_on && !source[from..].starts_with("0x"));
+            || (matches!(c, '+' | '-')
+                && matches!(last, 'e' | 'E')
+                && goes_on
+                && !source[from..].starts_with("0x"));
         if !is_part {
             break;
         }
@@ -369,11 +391,14 @@ fn number_end(source: &str, from: usize) -> usize {
 }
 
 fn has(list: &str, word: &str, any_case: bool) -> bool {
-    list.split_whitespace().any(|own| own == word || (any_case && own.eq_ignore_ascii_case(word)))
+    list.split_whitespace()
+        .any(|own| own == word || (any_case && own.eq_ignore_ascii_case(word)))
 }
 
 fn scan(source: &str, language: &Language) -> Parts {
-    let is = |other: &Language| std::ptr::eq(language.keywords, other.keywords) && !language.keywords.is_empty();
+    let is = |other: &Language| {
+        std::ptr::eq(language.keywords, other.keywords) && !language.keywords.is_empty()
+    };
     let (rust, c, bash) = (is(&RUST), is(&C) || is(&CPP) || is(&CSHARP), is(&BASH));
     let mut out = Parts::new();
     let mut at = 0;
@@ -389,12 +414,20 @@ fn scan(source: &str, language: &Language) -> Parts {
             continue;
         }
         if let Some((open, close)) = language.between.filter(|(open, _)| rest.starts_with(open)) {
-            at = add(closed(source, at + open.len(), close, false, true), Part::Comment);
+            at = add(
+                closed(source, at + open.len(), close, false, true),
+                Part::Comment,
+            );
             continue;
         }
         // In a link or an argument, a `#` belongs to the word before it.
         let apart = |mark: &&&str| **mark != "#" || before.is_none_or(char::is_whitespace);
-        if language.comments.iter().filter(apart).any(|mark| rest.starts_with(mark)) {
+        if language
+            .comments
+            .iter()
+            .filter(apart)
+            .any(|mark| rest.starts_with(mark))
+        {
             at = add(line_end(source, at), Part::Comment);
             continue;
         }
@@ -409,7 +442,10 @@ fn scan(source: &str, language: &Language) -> Parts {
             continue;
         }
         if c && first == '#' && starts_line(source, at) {
-            at = add(word_end(source, at + 1, " ").min(line_end(source, at)), Part::Keyword);
+            at = add(
+                word_end(source, at + 1, " ").min(line_end(source, at)),
+                Part::Keyword,
+            );
             continue;
         }
         let long = language.long.iter().find(|mark| rest.starts_with(**mark));
@@ -434,11 +470,16 @@ fn scan(source: &str, language: &Language) -> Parts {
             continue;
         }
         if first.is_alphabetic() || language.starts.contains(first) {
-            let end = word_end(source, at + first.len_utf8(), if is(&RUBY) { "?@" } else { "" });
+            let end = word_end(
+                source,
+                at + first.len_utf8(),
+                if is(&RUBY) { "?@" } else { "" },
+            );
             let word = &source[at..end];
             // A field can be called like a keyword.
             let field = before == Some('.') && !source[..at].ends_with("..");
-            let called = source[end..].starts_with('(') || (rust && source[end..].starts_with("!("));
+            let called =
+                source[end..].starts_with('(') || (rust && source[end..].starts_with("!("));
             let part = if has(language.keywords, word, language.any_case) && !field {
                 Some(Part::Keyword)
             } else if has(language.constants, word, language.any_case) && !field {
@@ -466,7 +507,10 @@ fn scan(source: &str, language: &Language) -> Parts {
 fn key_end(source: &str, at: usize, sign: char) -> Option<usize> {
     let line = &source[source[..at].rfind('\n').map_or(0, |end| end + 1)..line_end(source, at)];
     let before = line.len() - source[at..line_end(source, at)].len();
-    if !line[..before].chars().all(|c| c.is_whitespace() || c == '-') {
+    if !line[..before]
+        .chars()
+        .all(|c| c.is_whitespace() || c == '-')
+    {
         return None;
     }
     let rest = &line[before..];
@@ -478,10 +522,17 @@ fn key_end(source: &str, at: usize, sign: char) -> Option<usize> {
     }
     let end = rest.match_indices(sign).map(|(end, _)| end).find(|end| {
         // In YAML there is a blank after it, which tells it from the one in a time or an address.
-        sign != ':' || rest[end + 1..].chars().next().is_none_or(char::is_whitespace)
+        sign != ':'
+            || rest[end + 1..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
     })?;
     let key = rest[..end].trim_end();
-    let quoted = key.len() > 1 && ['"', '\''].iter().any(|mark| key.starts_with(*mark) && key.ends_with(*mark));
+    let quoted = key.len() > 1
+        && ['"', '\'']
+            .iter()
+            .any(|mark| key.starts_with(*mark) && key.ends_with(*mark));
     let plain = !key.is_empty() && !key.contains(['"', '\'', '#', '{', '[']);
     (quoted || plain).then_some(at + key.len())
 }
@@ -495,7 +546,9 @@ fn rust_only(source: &str, at: usize) -> Option<usize> {
     if rest.starts_with("r\"") || rest.starts_with("r#") {
         let marks = rest[1..].bytes().take_while(|byte| *byte == b'#').count();
         let close = format!("\"{}", "#".repeat(marks));
-        return rest[1 + marks..].starts_with('"').then(|| closed(source, at + marks + 2, &close, false, true));
+        return rest[1 + marks..]
+            .starts_with('"')
+            .then(|| closed(source, at + marks + 2, &close, false, true));
     }
     let inner = rest.strip_prefix('\'')?;
     let mut chars = inner.chars();
@@ -512,16 +565,25 @@ fn css(source: &str) -> Parts {
     while let Some(first) = source[at..].chars().next() {
         let rest = &source[at..];
         let (end, part) = if rest.starts_with("/*") {
-            (closed(source, at + 2, "*/", false, true), Some(Part::Comment))
+            (
+                closed(source, at + 2, "*/", false, true),
+                Some(Part::Comment),
+            )
         } else if matches!(first, '"' | '\'') {
-            (closed(source, at + 1, &rest[..1], true, false), Some(Part::Text))
+            (
+                closed(source, at + 1, &rest[..1], true, false),
+                Some(Part::Text),
+            )
         } else if first == '@' {
             (word_end(source, at + 1, "-"), Some(Part::Keyword))
         } else if first == '#' && depth > 0 {
             (word_end(source, at + 1, ""), Some(Part::Number))
         } else if first.is_ascii_digit() {
             let end = number_end(source, at);
-            (end + usize::from(source[end..].starts_with('%')), Some(Part::Number))
+            (
+                end + usize::from(source[end..].starts_with('%')),
+                Some(Part::Number),
+            )
         } else if is_word(first) || matches!(first, '-' | '.' | '#' | '$') {
             let end = word_end(source, at + first.len_utf8(), "-");
             let part = if depth == 0 {
@@ -598,8 +660,11 @@ fn html(source: &str) -> Parts {
             continue;
         }
         let from = at + 1;
-        let until = source[from..].find("</").map_or(source.len(), |end| from + end);
-        let moved = |(range, part): (Range<usize>, Part)| (range.start + from..range.end + from, part);
+        let until = source[from..]
+            .find("</")
+            .map_or(source.len(), |end| from + end);
+        let moved =
+            |(range, part): (Range<usize>, Part)| (range.start + from..range.end + from, part);
         out.extend(parts(&source[from..until], inner).into_iter().map(moved));
         at = until;
     }
@@ -653,9 +718,13 @@ fn markdown(source: &str) -> Parts {
             let rest = &source[at..end];
             let (length, part) = match rest.strip_prefix('`') {
                 Some(inner) => (inner.find('`').map(|close| close + 2), Part::Text),
-                None if rest.starts_with("[[") => (rest.find("]]").map(|close| close + 2), Part::Name),
+                None if rest.starts_with("[[") => {
+                    (rest.find("]]").map(|close| close + 2), Part::Name)
+                }
                 None => {
-                    let link = rest.find("](").and_then(|middle| Some(middle + rest[middle..].find(')')? + 1));
+                    let link = rest
+                        .find("](")
+                        .and_then(|middle| Some(middle + rest[middle..].find(')')? + 1));
                     (link, Part::Name)
                 }
             };
@@ -670,7 +739,10 @@ fn markdown(source: &str) -> Parts {
 
 fn diff(source: &str) -> Parts {
     let part = |line: &str| {
-        if ["+++", "---", "diff ", "index "].iter().any(|start| line.starts_with(start)) {
+        if ["+++", "---", "diff ", "index "]
+            .iter()
+            .any(|start| line.starts_with(start))
+        {
             return Some(Part::Comment);
         }
         match line.bytes().next()? {
@@ -680,7 +752,9 @@ fn diff(source: &str) -> Parts {
             _ => None,
         }
     };
-    lines(source).filter_map(|(start, line)| Some((start..start + line.len(), part(line)?))).collect()
+    lines(source)
+        .filter_map(|(start, line)| Some((start..start + line.len(), part(line)?)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -689,16 +763,27 @@ mod tests {
 
     /// What there is of a kind, in order.
     fn of(part: Part, source: &str, language: &str) -> Vec<String> {
-        let found = parts(source, language).into_iter().filter(|(_, own)| *own == part);
+        let found = parts(source, language)
+            .into_iter()
+            .filter(|(_, own)| *own == part);
         found.map(|(range, _)| source[range].to_owned()).collect()
     }
 
     #[test]
     fn python_has_its_colors() {
         let source = "# hi\n@app.get('/')\ndef add(a, b=1.5):\n    \"\"\"Two\n    lines\"\"\"\n    return f\"{a}\" if a is None else Path.of(b)";
-        assert_eq!(of(Part::Keyword, source, "Python"), ["def", "return", "if", "is", "else"]);
-        assert_eq!(of(Part::Name, source, "python"), ["@app.get", "add", "Path", "of"]);
-        assert_eq!(of(Part::Text, source, "py"), ["'/'", "\"\"\"Two\n    lines\"\"\"", "\"{a}\""]);
+        assert_eq!(
+            of(Part::Keyword, source, "Python"),
+            ["def", "return", "if", "is", "else"]
+        );
+        assert_eq!(
+            of(Part::Name, source, "python"),
+            ["@app.get", "add", "Path", "of"]
+        );
+        assert_eq!(
+            of(Part::Text, source, "py"),
+            ["'/'", "\"\"\"Two\n    lines\"\"\"", "\"{a}\""]
+        );
         assert_eq!(of(Part::Number, source, "python"), ["1.5", "None"]);
         assert_eq!(of(Part::Comment, source, "python"), ["# hi"]);
     }
@@ -706,7 +791,10 @@ mod tests {
     #[test]
     fn other_languages_have_theirs() {
         let rust = "#[test]\nfn f<'a>(s: &'a str) -> char { println!(\"a \\\" b\"); let _ = r#\"x\"y\"#; '\\'' /* c */ }";
-        assert_eq!(of(Part::Text, rust, "rust"), ["\"a \\\" b\"", "r#\"x\"y\"#", "'\\''"]);
+        assert_eq!(
+            of(Part::Text, rust, "rust"),
+            ["\"a \\\" b\"", "r#\"x\"y\"#", "'\\''"]
+        );
         assert_eq!(of(Part::Name, rust, "rust"), ["#[test]", "println"]);
         assert_eq!(of(Part::Comment, rust, "rust"), ["/* c */"]);
 
@@ -719,23 +807,38 @@ mod tests {
         assert_eq!(of(Part::Comment, shell, "bash"), ["# go"]);
         assert_eq!(of(Part::Name, shell, "bash"), ["${X}", "$1"]);
 
-        assert_eq!(of(Part::Keyword, "SELECT * from t -- x", "SQL"), ["SELECT", "from"]);
-        assert_eq!(of(Part::Keyword, "#include <a.h>\nint a;", "C"), ["#include ", "int"]);
+        assert_eq!(
+            of(Part::Keyword, "SELECT * from t -- x", "SQL"),
+            ["SELECT", "from"]
+        );
+        assert_eq!(
+            of(Part::Keyword, "#include <a.h>\nint a;", "C"),
+            ["#include ", "int"]
+        );
     }
 
     #[test]
     fn what_is_written_down_has_keys() {
-        assert_eq!(of(Part::Name, "{\"a\": \"b\", \"c\" : [1, true]}", "json"), ["\"a\"", "\"c\""]);
+        assert_eq!(
+            of(Part::Name, "{\"a\": \"b\", \"c\" : [1, true]}", "json"),
+            ["\"a\"", "\"c\""]
+        );
         assert_eq!(of(Part::Text, "{\"a\": \"b\"}", "json"), ["\"b\""]);
         let yaml = "a: 1 # x\nlist:\n  - when: 10:30\n  - 'q': \"s: t\"\n  - http://x";
         assert_eq!(of(Part::Name, yaml, "yaml"), ["a", "list", "when", "'q'"]);
         assert_eq!(of(Part::Text, yaml, "base"), ["\"s: t\""]);
-        assert_eq!(of(Part::Name, "[a.b]\nc = \"d = e\"", "toml"), ["[a.b]", "c"]);
+        assert_eq!(
+            of(Part::Name, "[a.b]\nc = \"d = e\"", "toml"),
+            ["[a.b]", "c"]
+        );
         let css = "a.b { color: #fff; /* x */ margin: 1.5em 20% }";
         assert_eq!(of(Part::Name, css, "css"), ["color", "margin"]);
         assert_eq!(of(Part::Number, css, "css"), ["#fff", "1.5em", "20%"]);
         let html = "<!-- c --><a href=\"x\" id=y>1 &amp; 2</a><script>let a = 1</script>";
-        assert_eq!(of(Part::Keyword, html, "html"), ["a", "a", "script", "let", "script"]);
+        assert_eq!(
+            of(Part::Keyword, html, "html"),
+            ["a", "a", "script", "let", "script"]
+        );
         assert_eq!(of(Part::Name, html, "html"), ["href", "id"]);
         assert_eq!(of(Part::Text, html, "html"), ["\"x\"", "y"]);
         assert_eq!(of(Part::Added, "--- a\n+b\n-c\n d", "diff"), ["+b"]);
@@ -748,20 +851,79 @@ mod tests {
     #[test]
     fn nothing_is_lost_or_out_of_place() {
         let sources = [
-            "", "\"", "'\\", "'é", "/*", "<", "<a", "<é b='", "&é;", "r#", "#[", "${", "@", "日本 = \"語", "- : x", "[[", "`é",
-            "1.é", "0x", "=begin", "\\\n\"\\\n", "a: 'ü", "<script>é", "<style>", "+é", "1. ", "🦀🦀('🦀')", "\r\n#\r\n", "--[[é",
+            "",
+            "\"",
+            "'\\",
+            "'é",
+            "/*",
+            "<",
+            "<a",
+            "<é b='",
+            "&é;",
+            "r#",
+            "#[",
+            "${",
+            "@",
+            "日本 = \"語",
+            "- : x",
+            "[[",
+            "`é",
+            "1.é",
+            "0x",
+            "=begin",
+            "\\\n\"\\\n",
+            "a: 'ü",
+            "<script>é",
+            "<style>",
+            "+é",
+            "1. ",
+            "🦀🦀('🦀')",
+            "\r\n#\r\n",
+            "--[[é",
         ];
         let languages = [
-            "bash", "c", "c++", "c#", "css", "diff", "go", "html", "java", "javascript", "json", "kotlin", "lua",
-            "markdown", "php", "python", "ruby", "rust", "sql", "swift", "toml", "typescript", "yaml", "base",
-            "dataview", "sqlseal", "", "nonsense",
+            "bash",
+            "c",
+            "c++",
+            "c#",
+            "css",
+            "diff",
+            "go",
+            "html",
+            "java",
+            "javascript",
+            "json",
+            "kotlin",
+            "lua",
+            "markdown",
+            "php",
+            "python",
+            "ruby",
+            "rust",
+            "sql",
+            "swift",
+            "toml",
+            "typescript",
+            "yaml",
+            "base",
+            "dataview",
+            "sqlseal",
+            "",
+            "nonsense",
         ];
         for language in languages {
             for source in sources {
-                for source in [source.to_owned(), format!("{source}{source}"), format!("x {source}\n y{source} z")] {
+                for source in [
+                    source.to_owned(),
+                    format!("{source}{source}"),
+                    format!("x {source}\n y{source} z"),
+                ] {
                     assert_eq!(colored(&source, language).as_str(), source, "{language}");
                     let parts = parts(&source, language);
-                    assert!(parts.windows(2).all(|two| two[0].0.end <= two[1].0.start), "{language}: {source}");
+                    assert!(
+                        parts.windows(2).all(|two| two[0].0.end <= two[1].0.start),
+                        "{language}: {source}"
+                    );
                 }
             }
         }

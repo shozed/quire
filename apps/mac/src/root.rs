@@ -4,7 +4,10 @@
 //! That of NativeGPUI does so before GPUI draws what floats over the page. The views in that would
 //! stay until the page is drawn once more after they are gone, which can take until the caret blinks.
 
-use gpui::{AnyElement, App, DispatchPhase, IntoElement, MouseDownEvent, Window, canvas, deferred, div, prelude::*};
+use gpui::{
+    AnyElement, App, DispatchPhase, IntoElement, MouseDownEvent, Window, canvas, deferred, div,
+    prelude::*,
+};
 use native_gpui::{NativeHost, focus_gpui};
 
 pub fn root(child: AnyElement, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {

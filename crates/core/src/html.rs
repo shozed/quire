@@ -5,7 +5,9 @@ use std::fs;
 use std::ops::Range;
 
 use crate::block::{Block, BlockKind, Table, subtree};
-use crate::database::{Database, Library, Property, PropertyKind, Row, Value, file_parts, value_of};
+use crate::database::{
+    Database, Library, Property, PropertyKind, Row, Value, file_parts, value_of,
+};
 use crate::date::{DateRange, Stamp};
 use crate::query::Dialect;
 use crate::store::{Here, Node, Workspace};
@@ -83,12 +85,15 @@ pub fn plain_value(workspace: &Workspace, property: &Property, value: &Value) ->
         (Value::Date(range), _) => days(*range),
         (Value::Checked(on), _) => if *on { "✓" } else { "" }.into(),
         (Value::Links(ids), _) => {
-            let titles = ids
-                .iter()
-                .filter_map(|id| match workspace.row(id) {
-                    Some(row) => Some(workspace.node(id).map_or(row.title.as_str(), Node::title).to_owned()),
-                    None => crate::links::dangling(id).map(str::to_owned),
-                });
+            let titles = ids.iter().filter_map(|id| match workspace.row(id) {
+                Some(row) => Some(
+                    workspace
+                        .node(id)
+                        .map_or(row.title.as_str(), Node::title)
+                        .to_owned(),
+                ),
+                None => crate::links::dangling(id).map(str::to_owned),
+            });
             titles.collect::<Vec<_>>().join(", ")
         }
         (Value::Files(files), _) => {
@@ -143,7 +148,11 @@ fn inline(text: &RichText, equations: Equations) -> String {
     let mut out = String::new();
     for (range, style) in text.ranges() {
         let source = &text.as_str()[range];
-        let set = if style.math { equations(source, false) } else { None };
+        let set = if style.math {
+            equations(source, false)
+        } else {
+            None
+        };
         let is_set = set.is_some();
         let mut piece = set.unwrap_or_else(|| escape(source));
         let Style {
@@ -202,7 +211,13 @@ impl Writer<'_> {
         writeln!(self.out, "<{tag}>{inner}</{tag}>").ok();
     }
 
-    fn table(&mut self, head: Option<Vec<String>>, rows: Vec<Vec<String>>, side: bool, widths: &[f32]) {
+    fn table(
+        &mut self,
+        head: Option<Vec<String>>,
+        rows: Vec<Vec<String>>,
+        side: bool,
+        widths: &[f32],
+    ) {
         self.out.push_str("<table>\n");
         for width in widths {
             writeln!(self.out, "<col style=\"width: {width}%\">").ok();
@@ -229,10 +244,11 @@ impl Writer<'_> {
     }
 
     fn simple_table(&mut self, table: &Table) {
-        let mut rows = table
-            .rows
-            .iter()
-            .map(|row| row.iter().map(|cell| inline(cell, self.equations)).collect());
+        let mut rows = table.rows.iter().map(|row| {
+            row.iter()
+                .map(|cell| inline(cell, self.equations))
+                .collect()
+        });
         let head = if table.header_row { rows.next() } else { None };
         self.table(head, rows.collect(), table.header_column, &table.widths);
     }
@@ -250,7 +266,9 @@ impl Writer<'_> {
         };
         let here = workspace.seen_from(self.page.unwrap_or(&node.row.id));
         let (properties, rows) = arranged(&here, workspace.rows_of(node), database, view);
-        let head = properties.iter().map(|property| escape(database.label(property)));
+        let head = properties
+            .iter()
+            .map(|property| escape(database.label(property)));
         let rows = rows.into_iter().map(|row| {
             let cells = properties.iter().map(|property| {
                 let value = value_of(&here, database, row, property);
@@ -280,7 +298,9 @@ impl Writer<'_> {
             format!("data:image/{kind};base64,{}", base64(&bytes))
         };
         let source = escape(&source);
-        let width = width.map(|width| format!(" style=\"width:{:.0}%\"", width * 100.)).unwrap_or_default();
+        let width = width
+            .map(|width| format!(" style=\"width:{:.0}%\"", width * 100.))
+            .unwrap_or_default();
         writeln!(self.out, "<div><img src=\"{source}\"{width}></div>").ok();
     }
 
@@ -382,7 +402,10 @@ impl Writer<'_> {
             }
             BlockKind::Table(table) => self.simple_table(table),
             BlockKind::Page { id } => {
-                let icon = self.workspace.node(id).and_then(|node| node.look.icon.clone());
+                let icon = self
+                    .workspace
+                    .node(id)
+                    .and_then(|node| node.look.icon.clone());
                 let icon = icon.as_deref().and_then(crate::icon::emoji).unwrap_or("📄");
                 self.line("div", &format!("{} {text}", escape(icon)));
             }
@@ -397,8 +420,11 @@ impl Writer<'_> {
                     if let BlockKind::Heading { level, .. } = block.kind {
                         let text = escape(block.text.as_str());
                         let inset = (level - 1) * 18;
-                        writeln!(self.out, "<div style=\"padding-left:{inset}px\">{text}</div>")
-                            .ok();
+                        writeln!(
+                            self.out,
+                            "<div style=\"padding-left:{inset}px\">{text}</div>"
+                        )
+                        .ok();
                     }
                 }
                 self.out.push_str("</nav>\n");
@@ -537,7 +563,9 @@ mod tests {
     fn equations_are_as_they_were_set_or_typed() {
         let (root, mut workspace) = workspace();
         let page = workspace.add_page(None, "P").unwrap();
-        workspace.save_blocks(&page, &markdown::read("So $a<b$ is.\n\n$$\nx^2\n$$\n")).unwrap();
+        workspace
+            .save_blocks(&page, &markdown::read("So $a<b$ is.\n\n$$\nx^2\n$$\n"))
+            .unwrap();
         assert!(body(&workspace, &page).contains("So <i>a&lt;b</i> is."));
         let set = |source: &str, display: bool| Some(format!("[{source}|{display}]"));
         let html = body_with(&workspace, &page, &set);
@@ -550,10 +578,18 @@ mod tests {
     fn pictures_are_as_wide_as_on_the_page() {
         let (root, mut workspace) = workspace();
         let page = workspace.add_page(None, "P").unwrap();
-        let picture = BlockKind::Image { source: "https://a.org/b.png".into(), width: Some(0.5) };
-        workspace.save_blocks(&page, &[Block::new(picture, "")]).unwrap();
+        let picture = BlockKind::Image {
+            source: "https://a.org/b.png".into(),
+            width: Some(0.5),
+        };
+        workspace
+            .save_blocks(&page, &[Block::new(picture, "")])
+            .unwrap();
         let html = body(&workspace, &page);
-        assert!(html.contains("<img src=\"https://a.org/b.png\" style=\"width:50%\">"), "{html}");
+        assert!(
+            html.contains("<img src=\"https://a.org/b.png\" style=\"width:50%\">"),
+            "{html}"
+        );
         fs::remove_dir_all(root).ok();
     }
 }

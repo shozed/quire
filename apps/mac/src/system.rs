@@ -9,7 +9,10 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
 
 /// What was picked in a dialog of the system, or nothing.
-pub async fn picked<T>(asked: futures::channel::oneshot::Receiver<gpui::Result<Option<T>>>, _: &mut gpui::AsyncApp) -> Option<T> {
+pub async fn picked<T>(
+    asked: futures::channel::oneshot::Receiver<gpui::Result<Option<T>>>,
+    _: &mut gpui::AsyncApp,
+) -> Option<T> {
     asked.await.ok().and_then(Result::ok).flatten()
 }
 
@@ -42,7 +45,15 @@ pub fn binding(
     place: Option<Rc<KeyBindingContextPredicate>>,
     cx: &App,
 ) -> Option<KeyBinding> {
-    KeyBinding::load(keys, action, place, false, None, cx.keyboard_mapper().as_ref()).ok()
+    KeyBinding::load(
+        keys,
+        action,
+        place,
+        false,
+        None,
+        cx.keyboard_mapper().as_ref(),
+    )
+    .ok()
 }
 
 /// To be called when the keys of commands have changed. The menu bar has them too.

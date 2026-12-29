@@ -70,16 +70,51 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
     } else if action.is::<CheckForUpdates>() {
         here.updates
     } else if any!(
-        ToggleSmallText, ToggleFullWidth, FontSystem, FontSerif, FontMono, Bold, Italic, Underline,
-        Strikethrough, InlineCode, InlineEquation, AddLink, PlainText, Heading1, Heading2, Heading3, TodoList,
-        BulletList, NumberedList, ToggleList, CodeBlock, QuoteBlock, CalloutBlock, ToggleDone, Duplicate,
-        MoveUp, MoveDown, NextMisspelt
+        ToggleSmallText,
+        ToggleFullWidth,
+        FontSystem,
+        FontSerif,
+        FontMono,
+        Bold,
+        Italic,
+        Underline,
+        Strikethrough,
+        InlineCode,
+        InlineEquation,
+        AddLink,
+        PlainText,
+        Heading1,
+        Heading2,
+        Heading3,
+        TodoList,
+        BulletList,
+        NumberedList,
+        ToggleList,
+        CodeBlock,
+        QuoteBlock,
+        CalloutBlock,
+        ToggleDone,
+        Duplicate,
+        MoveUp,
+        MoveDown,
+        NextMisspelt
     ) {
         here.text
     } else if any!(
-        ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
-        NewSubpage, Reveal, ExportMarkdown, ExportHtml, ExportPdf,
-        ToggleTemplate, FindInPage, ReplaceInPage
+        ToggleFavorite,
+        EditIcon,
+        DuplicatePage,
+        MovePage,
+        CopyPageLink,
+        MoveToTrash,
+        NewSubpage,
+        Reveal,
+        ExportMarkdown,
+        ExportHtml,
+        ExportPdf,
+        ToggleTemplate,
+        FindInPage,
+        ReplaceInPage
     ) {
         here.page
     } else {
@@ -121,7 +156,11 @@ fn line() -> Part {
 
 /// What the settings are called, which GNOME has its own word for.
 pub fn settings() -> &'static str {
-    if crate::theme::adwaita() { "Preferences" } else { "Settings" }
+    if crate::theme::adwaita() {
+        "Preferences"
+    } else {
+        "Settings"
+    }
 }
 
 /// The main menu of GNOME apps, which is short: what is about the page has its own, and the rest has keys.
@@ -289,11 +328,19 @@ pub fn all(here: &Here) -> Part {
 }
 
 fn star(favorite: bool) -> &'static str {
-    if favorite { "Remove from Favourites" } else { "Add to Favourites" }
+    if favorite {
+        "Remove from Favourites"
+    } else {
+        "Add to Favourites"
+    }
 }
 
 pub fn split(open: bool) -> &'static str {
-    if open { "Close Split View" } else { "Open Split View…" }
+    if open {
+        "Close Split View"
+    } else {
+        "Open Split View…"
+    }
 }
 
 #[cfg(test)]
@@ -313,12 +360,19 @@ mod tests {
                 }
             }
         }
-        let menu = all(&Here { page: true, text: true, ..Here::default() });
+        let menu = all(&Here {
+            page: true,
+            text: true,
+            ..Here::default()
+        });
         let mut rows = Vec::new();
         titles(&menu.entries, &mut rows);
         let picks: Vec<bool> = menu.picks.iter().map(Option::is_some).collect();
         assert_eq!(rows.iter().map(Option::is_some).collect::<Vec<_>>(), picks);
-        let bold = rows.iter().position(|title| title.as_deref() == Some("Bold")).unwrap();
+        let bold = rows
+            .iter()
+            .position(|title| title.as_deref() == Some("Bold"))
+            .unwrap();
         assert!(menu.picks[bold].as_ref().unwrap().as_any().is::<Bold>());
     }
 }

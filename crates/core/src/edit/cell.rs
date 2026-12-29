@@ -14,7 +14,10 @@ const DONE: &str = "☑ ";
 
 /// What a line starts with if it is an item of a list.
 fn item_mark(line: &str) -> Option<&str> {
-    if let Some(mark) = [BULLET, OPEN, DONE].into_iter().find(|mark| line.starts_with(mark)) {
+    if let Some(mark) = [BULLET, OPEN, DONE]
+        .into_iter()
+        .find(|mark| line.starts_with(mark))
+    {
         return Some(mark);
     }
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
@@ -23,7 +26,10 @@ fn item_mark(line: &str) -> Option<&str> {
 
 /// What the item after one with this mark starts with.
 fn next_mark(mark: &str) -> String {
-    match mark.strip_suffix(". ").and_then(|number| number.parse::<u32>().ok()) {
+    match mark
+        .strip_suffix(". ")
+        .and_then(|number| number.parse::<u32>().ok())
+    {
         Some(number) => format!("{}. ", number + 1),
         None if mark == DONE => OPEN.to_owned(),
         None => mark.to_owned(),
@@ -64,8 +70,16 @@ fn flat(blocks: &[Block]) -> RichText {
     let mut number = 0;
     for block in blocks {
         let mark = mark_of(&block.kind).unwrap_or_default();
-        number = if block.kind == BlockKind::Numbered { number + 1 } else { 0 };
-        let mark = if number > 0 { format!("{number}. ") } else { mark.to_owned() };
+        number = if block.kind == BlockKind::Numbered {
+            number + 1
+        } else {
+            0
+        };
+        let mark = if number > 0 {
+            format!("{number}. ")
+        } else {
+            mark.to_owned()
+        };
         let lines = match &block.kind {
             BlockKind::Table(table) => table
                 .rows
@@ -84,7 +98,10 @@ fn flat(blocks: &[Block]) -> RichText {
             kind if kind.is_layout() => Vec::new(),
             _ => vec![block.text.clone()],
         };
-        for line in lines.iter().filter(|line| !line.is_empty() || !mark.is_empty()) {
+        for line in lines
+            .iter()
+            .filter(|line| !line.is_empty() || !mark.is_empty())
+        {
             if !out.is_empty() {
                 out.push_str("\n", Style::default());
             }
@@ -145,7 +162,10 @@ impl Document {
     /// Goes on in a new line, which is another item within a list. An empty item ends it.
     pub(super) fn break_cell(&mut self) {
         if let Some(mark) = self.mark_before()
-            && self.blocks[0].text.as_str()[mark.end..].chars().next().is_none_or(|next| next == '\n')
+            && self.blocks[0].text.as_str()[mark.end..]
+                .chars()
+                .next()
+                .is_none_or(|next| next == '\n')
         {
             self.remember(Change::Other);
             self.blocks[0].text.replace(mark.clone(), "");
@@ -163,11 +183,21 @@ impl Document {
         if !Self::fits_in_cell(kind) {
             return;
         }
-        let (from, to) = (self.line_start(self.selection.start().at), self.selection.end().at);
+        let (from, to) = (
+            self.line_start(self.selection.start().at),
+            self.selection.end().at,
+        );
         let text = self.blocks[0].text.as_str();
         let mut starts = vec![from];
-        starts.extend(text[from..to].match_indices('\n').map(|(at, _)| from + at + 1));
-        let old: Vec<_> = starts.iter().map(|&start| item_mark(&text[start..]).unwrap_or_default().to_owned()).collect();
+        starts.extend(
+            text[from..to]
+                .match_indices('\n')
+                .map(|(at, _)| from + at + 1),
+        );
+        let old: Vec<_> = starts
+            .iter()
+            .map(|&start| item_mark(&text[start..]).unwrap_or_default().to_owned())
+            .collect();
         let wanted = mark_of(kind);
         let is_wanted = |mark: &String| match kind {
             BlockKind::Numbered => mark.ends_with(". "),
@@ -176,7 +206,8 @@ impl Document {
         let wanted = wanted.filter(|_| !old.iter().all(is_wanted));
         self.remember(Change::Other);
         let mut next = wanted.map(str::to_owned);
-        let (mut anchor, mut head, mut moved) = (self.selection.anchor.at, self.selection.head.at, 0_isize);
+        let (mut anchor, mut head, mut moved) =
+            (self.selection.anchor.at, self.selection.head.at, 0_isize);
         for (start, old) in starts.into_iter().zip(old) {
             let new = next.clone().unwrap_or_default();
             next = next.map(|mark| next_mark(&mark));
@@ -191,7 +222,10 @@ impl Document {
             }
             moved += new.len() as isize - old.len() as isize;
         }
-        self.selection = Selection { anchor: Pos::new(0, anchor), head: Pos::new(0, head) };
+        self.selection = Selection {
+            anchor: Pos::new(0, anchor),
+            head: Pos::new(0, head),
+        };
         self.settle();
     }
 
@@ -230,7 +264,10 @@ mod tests {
         cell.select_all();
         cell.enter();
         cell.insert_blocks(vec![Block::new(BlockKind::Divider, "")]);
-        cell.turn_into(BlockKind::Heading { level: 1, toggle: None });
+        cell.turn_into(BlockKind::Heading {
+            level: 1,
+            toggle: None,
+        });
         cell.duplicate();
         cell.delete_blocks();
         cell.indent(true);
@@ -241,7 +278,11 @@ mod tests {
         cell.set_apart();
         assert_eq!(cell.blocks().len(), 1);
         assert_eq!(cell.blocks()[0].kind, BlockKind::Paragraph);
-        assert!(text(&cell).contains("A\nb c\nd e\n• f\n• g"), "{}", text(&cell));
+        assert!(
+            text(&cell).contains("A\nb c\nd e\n• f\n• g"),
+            "{}",
+            text(&cell)
+        );
     }
 
     #[test]

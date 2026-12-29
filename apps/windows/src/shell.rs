@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, FontWeight,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Subscription, Window,
-    WindowBounds, canvas, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
+    FontWeight, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle,
+    SharedString, Subscription, Window, WindowBounds, canvas, div, prelude::*, px,
 };
 use gpui_winui::{TitleBar, TitleBarContentAlignment};
 use quire_core::Color;
@@ -202,7 +202,12 @@ fn greeting(symbol: &'static str, title: &'static str, text: &'static str) -> gp
         .bg(theme::paper())
         .text_color(theme::label())
         .child(theme::symbol(symbol, px(64.), SystemColor::ControlAccent))
-        .child(div().text_size(px(30.)).font_weight(FontWeight::BOLD).child(title))
+        .child(
+            div()
+                .text_size(px(30.))
+                .font_weight(FontWeight::BOLD)
+                .child(title),
+        )
         .child(
             div()
                 .max_w(px(420.))
@@ -228,7 +233,9 @@ pub fn page_menu(
     let look = node.map(|node| node.look.clone()).unwrap_or_default();
     // The keys are about the page that is open, and so are not for a menu on another.
     let keyed = |title: &str, symbol: &str, id: &str| {
-        MenuEntry::item(title).symbol(symbol).key(if whole { shown(id) } else { String::new() })
+        MenuEntry::item(title)
+            .symbol(symbol)
+            .key(if whole { shown(id) } else { String::new() })
     };
     let star = if favorite {
         ("Remove from Favourites", "star.slash")
@@ -265,7 +272,8 @@ pub fn page_menu(
             let name = node.filter(|_| split).map(|node| node.title().to_owned());
             let menu = name.into_iter().fold(menu, |menu, name| menu.note(name));
             let act = if split { Act::CloseBeside } else { Act::Beside };
-            menu.entry(keyed(menus::split(split), SPLIT, "ToggleSplit"), act).separator()
+            menu.entry(keyed(menus::split(split), SPLIT, "ToggleSplit"), act)
+                .separator()
         })
         .when(!whole, |menu| {
             menu.item("New Page Inside", "doc.badge.plus", Act::NewPage)
@@ -291,15 +299,23 @@ pub fn page_menu(
             })
             .separator()
             .entry(
-                MenuEntry::item("Use as Template").symbol("doc.on.doc").checked(template),
+                MenuEntry::item("Use as Template")
+                    .symbol("doc.on.doc")
+                    .checked(template),
                 Act::Template,
             )
             .separator()
         })
         .item("Duplicate", "plus.square.on.square", Act::Duplicate)
-        .entry(keyed("Move To…", "arrow.turn.down.right", "MovePage"), Act::Move)
+        .entry(
+            keyed("Move To…", "arrow.turn.down.right", "MovePage"),
+            Act::Move,
+        )
         .entry(keyed("Copy Link", "link", "CopyPageLink"), Act::CopyLink)
-        .entry(keyed("Show in File Explorer", "folder", "Reveal"), Act::Reveal)
+        .entry(
+            keyed("Show in File Explorer", "folder", "Reveal"),
+            Act::Reveal,
+        )
         .when(whole, |menu| {
             menu.submenu("Export", "square.and.arrow.up", export)
         })
@@ -313,9 +329,16 @@ impl Shell {
         let bounds = cx.observe_window_bounds(window, |shell, window, _| {
             let (bounds, whole) = match window.window_bounds() {
                 WindowBounds::Windowed(bounds) => (bounds, false),
-                WindowBounds::Maximized(bounds) | WindowBounds::Fullscreen(bounds) => (bounds, true),
+                WindowBounds::Maximized(bounds) | WindowBounds::Fullscreen(bounds) => {
+                    (bounds, true)
+                }
             };
-            let sides = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height];
+            let sides = [
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.size.width,
+                bounds.size.height,
+            ];
             shell.settings.frame = Some((sides.map(f32::from), whole));
         });
         let mut shell = Self {
@@ -374,7 +397,10 @@ impl Shell {
             }
         };
         let mut tabs = self.settings.tabs.clone();
-        let mut first = tabs.get(self.settings.tab).cloned().or(self.settings.page.clone());
+        let mut first = tabs
+            .get(self.settings.tab)
+            .cloned()
+            .or(self.settings.page.clone());
         if workspace.nodes().next().is_none() {
             match welcome::fill(&mut workspace, menus::settings()) {
                 Ok(id) => {
@@ -426,10 +452,12 @@ impl Shell {
             };
             tabs.retain(exists);
             if tabs.is_empty() {
-                let first = first
-                    .clone()
-                    .filter(exists)
-                    .or_else(|| workspace.children(None).next().map(|node| node.row.id.clone()));
+                let first = first.clone().filter(exists).or_else(|| {
+                    workspace
+                        .children(None)
+                        .next()
+                        .map(|node| node.row.id.clone())
+                });
                 tabs.extend(first);
             }
             let shown = tabs.iter().position(|id| Some(id) == first.as_ref());
@@ -438,7 +466,8 @@ impl Shell {
         let (unfolded, width) = (self.settings.expanded.clone(), self.settings.pane);
         let open = !self.settings.hidden;
         let pane = cx.new(|cx| Pane::new(unfolded, width, open, cx));
-        self.subscriptions.push(cx.subscribe_in(&pane, window, Self::pane_event));
+        self.subscriptions
+            .push(cx.subscribe_in(&pane, window, Self::pane_event));
         self.pane = Some(pane);
         self.library = Some(library);
         self.tabs = Tabs::new(pages.iter().map(|id| Place::of(id)), shown);
@@ -459,7 +488,9 @@ impl Shell {
                 });
                 let (now, change) = look.await;
                 if let Some(change) = change
-                    && shell.update(cx, |shell, cx| shell.refresh(Some(&change), cx)).is_err()
+                    && shell
+                        .update(cx, |shell, cx| shell.refresh(Some(&change), cx))
+                        .is_err()
                 {
                     break;
                 }
@@ -481,8 +512,13 @@ impl Shell {
             if let Ok(Ok(Some(paths))) = asked.await
                 && let Some(folder) = paths.into_iter().next()
             {
-                let first = shell.read_with(cx, |shell, _| shell.library.is_none()).unwrap_or(false);
-                let asks = first && Permission::ALL.into_iter().any(|one| one.access() == Access::Refused);
+                let first = shell
+                    .read_with(cx, |shell, _| shell.library.is_none())
+                    .unwrap_or(false);
+                let asks = first
+                    && Permission::ALL
+                        .into_iter()
+                        .any(|one| one.access() == Access::Refused);
                 shell
                     .update_in(cx, |shell, window, cx| {
                         shell.settings.fleeting = false;
@@ -503,15 +539,26 @@ impl Shell {
     /// What the menu bar shows about the page that is open.
     fn here(&self, cx: &App) -> menus::Here {
         let tab = self.tabs.here();
-        let workspace = self.library.as_ref().map(|library| &library.read(cx).workspace);
+        let workspace = self
+            .library
+            .as_ref()
+            .map(|library| &library.read(cx).workspace);
         let node = self.active_id().zip(workspace).and_then(|(id, workspace)| {
-            Some((workspace.node(&id)?, workspace.is_favorite(&id), workspace.is_template(&id)))
+            Some((
+                workspace.node(&id)?,
+                workspace.is_favorite(&id),
+                workspace.is_template(&id),
+            ))
         });
         menus::Here {
-            back: self.active_side().map_or(tab.at > 0, |_| self.beside_at(-1, cx).is_some()),
+            back: self
+                .active_side()
+                .map_or(tab.at > 0, |_| self.beside_at(-1, cx).is_some()),
             onward: self
                 .active_side()
-                .map_or(tab.at + 1 < tab.history.len(), |_| self.beside_at(1, cx).is_some()),
+                .map_or(tab.at + 1 < tab.history.len(), |_| {
+                    self.beside_at(1, cx).is_some()
+                }),
             split: self.side.is_some(),
             shown: tab.place != Place::Nothing,
             open: workspace.is_some(),
@@ -538,7 +585,11 @@ impl Shell {
             return None;
         };
         let title = workspace.node(id)?.title().to_owned();
-        let path: Vec<&str> = workspace.ancestors(id).into_iter().map(Node::title).collect();
+        let path: Vec<&str> = workspace
+            .ancestors(id)
+            .into_iter()
+            .map(Node::title)
+            .collect();
         let width = px(260.);
         let most = window.viewport_size().width - width - px(8.);
         Some(
@@ -581,7 +632,9 @@ impl Shell {
                 });
             }
             Act::Color(color) => {
-                self.attempt("change the colour", cx, |workspace| workspace.set_tile_color(id, color));
+                self.attempt("change the colour", cx, |workspace| {
+                    workspace.set_tile_color(id, color)
+                });
             }
             Act::Duplicate => {
                 let copy = self.attempt("copy the page", cx, |workspace| workspace.duplicate(id));
@@ -633,7 +686,10 @@ impl Shell {
                             .as_ref()
                             .and_then(|library| {
                                 let workspace = &library.read(cx).workspace;
-                                workspace.children(None).next().map(|node| node.row.id.clone())
+                                workspace
+                                    .children(None)
+                                    .next()
+                                    .map(|node| node.row.id.clone())
                             })
                             .map_or(Place::Nothing, Place::Page),
                     };
@@ -685,7 +741,8 @@ impl Shell {
             {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.trouble = Some(Trouble::new("Quire could not export the page.", error));
+                        shell.trouble =
+                            Some(Trouble::new("Quire could not export the page.", error));
                         cx.notify();
                     })
                     .ok();
@@ -698,7 +755,11 @@ impl Shell {
         let Some(library) = self.library.clone() else {
             return;
         };
-        let title = library.read(cx).workspace.node(id).map(|node| node.title().to_owned());
+        let title = library
+            .read(cx)
+            .workspace
+            .node(id)
+            .map(|node| node.title().to_owned());
         let Some(title) = title else {
             return;
         };
@@ -713,7 +774,8 @@ impl Shell {
                 Err(error) => {
                     shell
                         .update(cx, |shell, cx| {
-                            shell.trouble = Some(Trouble::new("Quire could not export the page.", error));
+                            shell.trouble =
+                                Some(Trouble::new("Quire could not export the page.", error));
                             cx.notify();
                         })
                         .ok();
@@ -730,15 +792,19 @@ impl Shell {
             });
             let set = set.await;
             let html = library.read_with(cx, |library, _| {
-                trade::page_with(&library.workspace, &id, sheet.scale(), &|source, display| {
-                    set.get(&(source.to_owned(), display)).cloned()
-                })
+                trade::page_with(
+                    &library.workspace,
+                    &id,
+                    sheet.scale(),
+                    &|source, display| set.get(&(source.to_owned(), display)).cloned(),
+                )
             });
             let done = pdf::write(&html, sheet, &path, cx).await;
             if let Err(error) = done {
                 shell
                     .update(cx, |shell, cx| {
-                        shell.trouble = Some(Trouble::new("Quire could not export the page.", error));
+                        shell.trouble =
+                            Some(Trouble::new("Quire could not export the page.", error));
                         cx.notify();
                     })
                     .ok();
@@ -781,7 +847,10 @@ impl Shell {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        let last = self.last.clone().filter(|last| self.inside.contains(last, window));
+        let last = self
+            .last
+            .clone()
+            .filter(|last| self.inside.contains(last, window));
         let back = last.unwrap_or_else(|| self.focus.clone());
         window.focus(&back, cx);
         cx.notify();
@@ -975,7 +1044,9 @@ impl Shell {
             let today = Stamp::today().date;
             let when = Stamp::parse(&thrown.when).map_or(thrown.when.clone(), |when| {
                 let day = Stamp::day(when.date).label(today);
-                let day = day.replace("Today", "today").replace("Yesterday", "yesterday");
+                let day = day
+                    .replace("Today", "today")
+                    .replace("Yesterday", "yesterday");
                 match when.time {
                     Some(time) => format!("{day} at {}", time.format("%H:%M")),
                     None => day,
@@ -1005,25 +1076,20 @@ impl Shell {
                                 .child(format!("Deleted {when}")),
                         ),
                 )
-                .child(
-                    button(("restore", index), "Restore").on_click(cx.listener(
-                        move |shell, _, window, cx| {
-                            let done = shell.attempt("restore the page", cx, |workspace| {
-                                workspace.restore(&back)
-                            });
-                            if done.is_some() {
-                                shell.go(Place::Page(back.clone()), window, cx);
-                            }
-                        },
-                    )),
-                )
-                .child(
-                    button(("erase", index), "Delete…").on_click(cx.listener(
-                        move |shell, _, _, cx| {
-                            shell.erase(vec![gone.clone()], cx);
-                        },
-                    )),
-                )
+                .child(button(("restore", index), "Restore").on_click(cx.listener(
+                    move |shell, _, window, cx| {
+                        let done = shell
+                            .attempt("restore the page", cx, |workspace| workspace.restore(&back));
+                        if done.is_some() {
+                            shell.go(Place::Page(back.clone()), window, cx);
+                        }
+                    },
+                )))
+                .child(button(("erase", index), "Delete…").on_click(cx.listener(
+                    move |shell, _, _, cx| {
+                        shell.erase(vec![gone.clone()], cx);
+                    },
+                )))
         });
         let rows: Vec<_> = rows.collect();
         let empty = rows.is_empty();
@@ -1053,48 +1119,60 @@ impl Shell {
                                     .child("Bin"),
                             )
                             .when(!empty, |head| {
-                                head.child(button("empty", "Empty Bin…").on_click(
-                                    cx.listener(|shell, _, _, cx| {
+                                head.child(button("empty", "Empty Bin…").on_click(cx.listener(
+                                    |shell, _, _, cx| {
                                         let all = shell.library.as_ref().map(|library| {
                                             let trash = library.read(cx).workspace.trash();
                                             trash.iter().map(|thrown| thrown.id.clone()).collect()
                                         });
                                         shell.erase(all.unwrap_or_default(), cx);
-                                    }),
-                                ))
+                                    },
+                                )))
                             }),
                     )
                     .children(rows)
                     .when(empty, |list| {
                         list.child(
-                            div()
-                                .text_color(theme::secondary())
-                                .child("Pages you move to the Bin stay here until you delete them."),
+                            div().text_color(theme::secondary()).child(
+                                "Pages you move to the Bin stay here until you delete them.",
+                            ),
                         )
                     }),
             );
         let bar = scroll_bar("trash-bar", &self.trash_scroll);
-        div().relative().size_full().child(list).child(bar).into_any_element()
+        div()
+            .relative()
+            .size_full()
+            .child(list)
+            .child(bar)
+            .into_any_element()
     }
 
     fn draw_welcome(&self, cx: &Context<Self>) -> AnyElement {
-        let choose = button("choose", "Choose Folder…").accent().on_click(
-            cx.listener(|shell, _, window, cx| shell.go_on(window, cx)),
-        );
+        let choose = button("choose", "Choose Folder…")
+            .accent()
+            .on_click(cx.listener(|shell, _, window, cx| shell.go_on(window, cx)));
         let text = "Choose a folder for your notes and databases. They are kept there as ordinary \
                     Markdown files that you can read, sync and back up yourself.";
         greeting("book.fill", "Welcome to Quire", text)
             .children(self.trouble.clone().map(|trouble| {
-                div().text_size(px(13.)).text_color(theme::alarm()).child(format!("{} {}", trouble.title, trouble.detail))
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme::alarm())
+                    .child(format!("{} {}", trouble.title, trouble.detail))
             }))
             .child(div().pt_3().child(choose))
             .into_any_element()
     }
 
-    fn draw_permissions(&self, permissions: &Entity<Permissions>, cx: &Context<Self>) -> AnyElement {
-        let go_on = button("continue", "Continue").accent().on_click(
-            cx.listener(|shell, _, window, cx| shell.go_on(window, cx)),
-        );
+    fn draw_permissions(
+        &self,
+        permissions: &Entity<Permissions>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let go_on = button("continue", "Continue")
+            .accent()
+            .on_click(cx.listener(|shell, _, window, cx| shell.go_on(window, cx)));
         let text = "Quire can remind you of what is due if Windows lets it. This can wait, and you can change \
                     it in Settings at any time.";
         let rows = settings_window::group(permissions::rows(permissions, cx));
@@ -1173,11 +1251,13 @@ impl Render for Shell {
             .track_focus(&self.focus)
             // Enter presses the button in the accent colour, wherever the keys are.
             .when(self.library.is_none(), |root| {
-                root.on_key_down(cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "enter" && !event.is_held {
-                        shell.go_on(window, cx);
-                    }
-                }))
+                root.on_key_down(
+                    cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" && !event.is_held {
+                            shell.go_on(window, cx);
+                        }
+                    }),
+                )
             })
             .font_family(prefs::font(crate::line::Face::System))
             .on_action(cx.listener(|shell, _: &NewPage, window, cx| {
@@ -1202,8 +1282,12 @@ impl Render for Shell {
                 shell.open_palette(Aim::Open, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Back, window, cx| shell.step_active(-1, window, cx)))
-            .on_action(cx.listener(|shell, _: &Forward, window, cx| shell.step_active(1, window, cx)))
-            .on_action(cx.listener(|shell, _: &ToggleSplit, window, cx| shell.toggle_split(window, cx)))
+            .on_action(
+                cx.listener(|shell, _: &Forward, window, cx| shell.step_active(1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|shell, _: &ToggleSplit, window, cx| shell.toggle_split(window, cx)),
+            )
             .on_action(cx.listener(|shell, _: &ShowCalendar, window, cx| {
                 shell.go(Place::Calendar, window, cx);
             }))
@@ -1295,7 +1379,9 @@ impl Render for Shell {
             .overflow_hidden()
             .track_focus(&self.inside)
             .bg(theme::paper())
-            .when(pane.is_some(), |page| page.border_l_1().border_color(theme::separator()))
+            .when(pane.is_some(), |page| {
+                page.border_l_1().border_color(theme::separator())
+            })
             .child(measure(self.room.clone()))
             .child(content)
             .children(palette);
@@ -1303,7 +1389,14 @@ impl Render for Shell {
             .flex_col()
             .child(title)
             .children(bar)
-            .child(div().flex().flex_1().min_h_0().children(pane).child(content))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .children(pane)
+                    .child(content),
+            )
             .children(hint)
             .child(Layer::of(window, cx))
     }

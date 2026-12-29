@@ -11,7 +11,10 @@ pub fn read(text: &str) -> Option<DateRange> {
         let with_time = || {
             let (day, time) = text.rsplit_once(' ')?;
             let time = NaiveTime::parse_from_str(time, "%H:%M").ok()?;
-            Some(Stamp { time: Some(time), ..Stamp::parse_relative(day, today)? })
+            Some(Stamp {
+                time: Some(time),
+                ..Stamp::parse_relative(day, today)?
+            })
         };
         Stamp::parse_relative(&text, today).or_else(with_time)
     };
@@ -53,7 +56,10 @@ pub(super) fn time_toggled(range: DateRange) -> DateRange {
         None => NaiveTime::from_hms_opt(9, 0, 0),
     };
     DateRange {
-        start: Stamp { time, ..range.start },
+        start: Stamp {
+            time,
+            ..range.start
+        },
         end: range.end.map(|end| Stamp { time, ..end }),
     }
 }
@@ -62,7 +68,10 @@ pub(super) fn time_toggled(range: DateRange) -> DateRange {
 pub(super) fn end_toggled(range: DateRange) -> DateRange {
     let end = match range.end {
         Some(_) => None,
-        None => Some(Stamp { date: range.start.date + Days::new(1), ..range.start }),
+        None => Some(Stamp {
+            date: range.start.date + Days::new(1),
+            ..range.start
+        }),
     };
     DateRange { end, ..range }
 }
@@ -71,17 +80,27 @@ pub(super) fn end_toggled(range: DateRange) -> DateRange {
 /// moves that.
 pub(super) fn day_picked(range: Option<DateRange>, date: NaiveDate) -> DateRange {
     match range {
-        Some(DateRange { start, end: Some(end) }) if date >= start.date => {
-            DateRange { start, end: Some(Stamp { date, ..end }.max(start)) }
-        }
-        Some(DateRange { start, end }) => DateRange { start: Stamp { date, ..start }, end },
+        Some(DateRange {
+            start,
+            end: Some(end),
+        }) if date >= start.date => DateRange {
+            start,
+            end: Some(Stamp { date, ..end }.max(start)),
+        },
+        Some(DateRange { start, end }) => DateRange {
+            start: Stamp { date, ..start },
+            end,
+        },
         None => DateRange::on(Stamp::day(date)),
     }
 }
 
 /// With another time at its start or its end. Within one day, neither may pass the other.
 pub(super) fn timed(range: DateRange, time: NaiveTime, at_end: bool) -> DateRange {
-    let set = |stamp: Stamp| Stamp { time: Some(time), ..stamp };
+    let set = |stamp: Stamp| Stamp {
+        time: Some(time),
+        ..stamp
+    };
     let mut range = range;
     if at_end {
         range.end = range.end.map(set);
@@ -125,7 +144,16 @@ pub fn open(
     cx: &mut App,
     tell: impl Fn(DateEvent, &mut Window, &mut App) + 'static,
 ) -> Option<DatePicker> {
-    Some(present(anchor, Side::Below, range, due, true, window, cx, Rc::new(tell)))
+    Some(present(
+        anchor,
+        Side::Below,
+        range,
+        due,
+        true,
+        window,
+        cx,
+        Rc::new(tell),
+    ))
 }
 
 /// `whole` is one that can have an end, or no time. The day of a reminder cannot.
@@ -145,7 +173,10 @@ pub(super) fn present(
     let floating = float::open(anchor, side, view.clone(), window, cx, left);
     let field = view.read(cx).field.focus_handle(cx);
     window.focus(&field, cx);
-    DatePicker { _floating: floating, view }
+    DatePicker {
+        _floating: floating,
+        view,
+    }
 }
 
 impl DatePicker {
@@ -185,7 +216,12 @@ impl Picker {
     }
 
     /// Takes a date that was not typed.
-    pub(super) fn pick(&mut self, range: Option<DateRange>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick(
+        &mut self,
+        range: Option<DateRange>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = range.map(as_typed).unwrap_or_default();
         self.field.update(cx, |field, cx| field.set_text(&text, cx));
         self.show(range, cx);
@@ -198,7 +234,10 @@ impl Picker {
         self.range = match range {
             Some(range) if !self.whole => {
                 let time = range.start.time.or(self.range().start.time);
-                Some(DateRange::on(Stamp { time, ..range.start }))
+                Some(DateRange::on(Stamp {
+                    time,
+                    ..range.start
+                }))
             }
             None if !self.whole => self.range,
             range => range,
@@ -215,17 +254,32 @@ impl Picker {
             };
             // What is being typed into it stays as it is.
             if read_time(field.read(cx).text()) != Some(time) {
-                field.update(cx, |field, cx| field.set_text(&time.format("%H:%M").to_string(), cx));
+                field.update(cx, |field, cx| {
+                    field.set_text(&time.format("%H:%M").to_string(), cx)
+                });
             }
         }
     }
 
-    pub(super) fn time_event(&mut self, at_end: bool, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn time_event(
+        &mut self,
+        at_end: bool,
+        event: &FieldEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let field = if at_end { &self.until } else { &self.from };
         let typed = read_time(field.read(cx).text());
         let range = self.range();
-        let now = if at_end { range.end.and_then(|end| end.time) } else { range.start.time };
-        let set = |picker: &mut Self, time: Option<NaiveTime>, window: &mut Window, cx: &mut Context<Self>| {
+        let now = if at_end {
+            range.end.and_then(|end| end.time)
+        } else {
+            range.start.time
+        };
+        let set = |picker: &mut Self,
+                   time: Option<NaiveTime>,
+                   window: &mut Window,
+                   cx: &mut Context<Self>| {
             if let Some(time) = time.filter(|time| now != Some(*time)) {
                 picker.pick(Some(timed(range, time, at_end)), window, cx);
             }
@@ -235,14 +289,23 @@ impl Picker {
             // What cannot be read goes back to what it was.
             FieldEvent::Blurred => {
                 set(self, typed, window, cx);
-                let shown = if at_end { self.range().end } else { Some(self.range().start) };
+                let shown = if at_end {
+                    self.range().end
+                } else {
+                    Some(self.range().start)
+                };
                 if let Some(time) = shown.and_then(|stamp| stamp.time) {
                     let field = if at_end { &self.until } else { &self.from };
                     let text = time.format("%H:%M").to_string();
                     field.update(cx, |field, cx| field.set_text(&text, cx));
                 }
             }
-            FieldEvent::Left(down) => set(self, typed.or(now).map(|time| quarter(time, !down)), window, cx),
+            FieldEvent::Left(down) => set(
+                self,
+                typed.or(now).map(|time| quarter(time, !down)),
+                window,
+                cx,
+            ),
             FieldEvent::Submitted if typed.is_none() => window.play_system_bell(),
             FieldEvent::Submitted => {
                 set(self, typed, window, cx);
@@ -296,8 +359,14 @@ impl Picker {
     }
 
     pub(super) fn due_with_custom(&self, cx: &App) -> Option<Due> {
-        let custom = self.custom.as_ref().and_then(|custom| custom.view.read(cx).moment(cx));
-        self.due.map(|due| Due { remind: custom.map(Remind::At).or(due.remind), ..due })
+        let custom = self
+            .custom
+            .as_ref()
+            .and_then(|custom| custom.view.read(cx).moment(cx));
+        self.due.map(|due| Due {
+            remind: custom.map(Remind::At).or(due.remind),
+            ..due
+        })
     }
 
     /// What is typed, as a day with a time.
@@ -307,18 +376,47 @@ impl Picker {
     }
 
     /// Opens another beside this, for the day to be reminded on.
-    pub(super) fn open_custom(&mut self, then: NaiveDateTime, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_custom(
+        &mut self,
+        then: NaiveDateTime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = cx.weak_entity();
         let tell = move |event, window: &mut Window, cx: &mut App| {
-            owner.update(cx, |picker: &mut Self, cx| picker.custom_event(event, window, cx)).ok();
+            owner
+                .update(cx, |picker: &mut Self, cx| {
+                    picker.custom_event(event, window, cx)
+                })
+                .ok();
         };
-        let range = Some(DateRange::on(Stamp { date: then.date(), time: Some(then.time()) }));
+        let range = Some(DateRange::on(Stamp {
+            date: then.date(),
+            time: Some(then.time()),
+        }));
         let place = self.remind_place.clone();
-        self.custom = Some(present(&place, Side::Beside, range, None, false, window, cx, Rc::new(tell)));
+        self.custom = Some(present(
+            &place,
+            Side::Beside,
+            range,
+            None,
+            false,
+            window,
+            cx,
+            Rc::new(tell),
+        ));
     }
 
-    pub(super) fn custom_event(&mut self, event: DateEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let then = self.custom.as_ref().and_then(|custom| custom.view.read(cx).moment(cx));
+    pub(super) fn custom_event(
+        &mut self,
+        event: DateEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let then = self
+            .custom
+            .as_ref()
+            .and_then(|custom| custom.view.read(cx).moment(cx));
         // Only what was typed since is given up.
         let then = then.filter(|_| !matches!(event, DateEvent::Cancelled));
         if let Some(then) = then.filter(|then| self.own_day().is_some_and(|now| now != *then)) {
@@ -334,7 +432,11 @@ impl Picker {
     /// The menus of what goes with the day.
     pub(super) fn menus(due: Due, start: Stamp) -> [Menu<Timing>; 2] {
         // One of its own begins as when the reminder would have come anyway.
-        let custom = due.remind.unwrap_or(Remind::Before(0)).when(start).map(Remind::At);
+        let custom = due
+            .remind
+            .unwrap_or(Remind::Before(0))
+            .when(start)
+            .map(Remind::At);
         let remind = timing::remind_menu(due.remind, start.time.is_some(), custom, |timing| timing);
         [remind, timing::repeat_menu(due.repeat, |timing| timing)]
     }
@@ -376,7 +478,10 @@ impl Picker {
                 picker.update(cx, |picker, cx| {
                     picker.time(timing, window, cx);
                     // The day is only a first guess, or it was picked again to change it.
-                    if let Some(then) = picker.own_day().filter(|_| matches!(timing, Timing::Remind(_))) {
+                    if let Some(then) = picker
+                        .own_day()
+                        .filter(|_| matches!(timing, Timing::Remind(_)))
+                    {
                         picker.open_custom(then, window, cx);
                     }
                 });

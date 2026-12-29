@@ -19,8 +19,10 @@ use crate::keys::*;
 use crate::{prefs, updates};
 
 /// Rows that NativeGPUI brings with American spelling.
-const SPELLINGS: [(&str, &str); 2] =
-    [("Customize Toolbar…", "Customise Toolbar…"), ("Minimize", "Minimise")];
+const SPELLINGS: [(&str, &str); 2] = [
+    ("Customize Toolbar…", "Customise Toolbar…"),
+    ("Minimize", "Minimise"),
+];
 
 const UPDATES: &str = "Check for Updates…";
 
@@ -92,16 +94,34 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
         here.onward
     } else if action.is::<ToggleSplit>() {
         here.shown
-    } else if any!(ToggleSmallText, ToggleFullWidth, FontSystem, FontSerif, FontMono, NextMisspelt) {
+    } else if any!(
+        ToggleSmallText,
+        ToggleFullWidth,
+        FontSystem,
+        FontSerif,
+        FontMono,
+        NextMisspelt
+    ) {
         here.text
     } else if action.is::<AddGuide>() {
         here.open
     } else if action.is::<CheckForUpdates>() {
         updates::can_check()
     } else if any!(
-        ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
-        NewSubpage, Reveal, ExportMarkdown, ExportHtml, ExportPdf,
-        ToggleTemplate, FindInPage, ReplaceInPage
+        ToggleFavorite,
+        EditIcon,
+        DuplicatePage,
+        MovePage,
+        CopyPageLink,
+        MoveToTrash,
+        NewSubpage,
+        Reveal,
+        ExportMarkdown,
+        ExportHtml,
+        ExportPdf,
+        ToggleTemplate,
+        FindInPage,
+        ReplaceInPage
     ) {
         here.page
     } else {
@@ -157,16 +177,13 @@ pub fn install() {
         "Edit",
         [
             does("Undo", Undo).edits_text(TextCommand::Undo),
-            does("Redo", Redo)
-                .edits_text(TextCommand::Redo),
+            does("Redo", Redo).edits_text(TextCommand::Redo),
             Command::separator(),
             does("Cut", Cut).edits_text(TextCommand::Cut),
             does("Copy", Copy).edits_text(TextCommand::Copy),
-            does("Paste", Paste)
-                .edits_text(TextCommand::Paste),
+            does("Paste", Paste).edits_text(TextCommand::Paste),
             does("Paste as Plain Text", PastePlain),
-            does("Select All", SelectAll)
-                .edits_text(TextCommand::SelectAll),
+            does("Select All", SelectAll).edits_text(TextCommand::SelectAll),
             Command::separator(),
             does("Find…", FindInPage),
             does("Find and Replace…", ReplaceInPage),
@@ -260,7 +277,13 @@ pub fn install() {
             Command::separator(),
         ],
     );
-    extend_menu(MenuSection::Help, [does("Quire Help", OpenHelp), does("Add Welcome Guide…", AddGuide)]);
+    extend_menu(
+        MenuSection::Help,
+        [
+            does("Quire Help", OpenHelp),
+            does("Add Welcome Guide…", AddGuide),
+        ],
+    );
     let Some(bar) = bar() else {
         return;
     };
@@ -276,11 +299,19 @@ pub fn settings() -> &'static str {
 }
 
 pub fn split(open: bool) -> &'static str {
-    if open { "Close Split View" } else { "Open Split View…" }
+    if open {
+        "Close Split View"
+    } else {
+        "Open Split View…"
+    }
 }
 
 fn star(favorite: bool) -> &'static str {
-    if favorite { "Remove from Favourites" } else { "Add to Favourites" }
+    if favorite {
+        "Remove from Favourites"
+    } else {
+        "Add to Favourites"
+    }
 }
 
 fn bar() -> Option<Retained<NSMenu>> {
@@ -290,7 +321,9 @@ fn bar() -> Option<Retained<NSMenu>> {
 /// Its place on a Mac is right below About, where NativeGPUI puts nothing.
 fn raise_updates(bar: &NSMenu) {
     let app = bar.itemAtIndex(0).and_then(|item| item.submenu());
-    let row = app.as_ref().and_then(|app| app.itemWithTitle(&NSString::from_str(UPDATES)));
+    let row = app
+        .as_ref()
+        .and_then(|app| app.itemWithTitle(&NSString::from_str(UPDATES)));
     if let (Some(app), Some(row)) = (app, row) {
         app.removeItem(&row);
         app.insertItem_atIndex(&row, 1);
@@ -324,7 +357,11 @@ fn drop_unused(bar: &NSMenu) {
 }
 
 /// Finds those rows, which NativeGPUI has made.
-fn find(menu: &NSMenu, names: &[(String, String)], found: &mut Vec<(String, Retained<NSMenuItem>)>) {
+fn find(
+    menu: &NSMenu,
+    names: &[(String, String)],
+    found: &mut Vec<(String, Retained<NSMenuItem>)>,
+) {
     for row in menu.itemArray() {
         let title = row.title().to_string();
         if let Some(menu) = row.submenu() {
@@ -351,7 +388,11 @@ pub fn show_keys() {
         }
         let all = &prefs::get().keybinds;
         for (id, row) in keyed {
-            let (key, held) = all.keys(id).first().and_then(equivalent).unwrap_or((String::new(), NSEventModifierFlags::empty()));
+            let (key, held) = all
+                .keys(id)
+                .first()
+                .and_then(equivalent)
+                .unwrap_or((String::new(), NSEventModifierFlags::empty()));
             row.setKeyEquivalent(&NSString::from_str(&key));
             row.setKeyEquivalentModifierMask(held);
         }
@@ -376,7 +417,10 @@ fn equivalent(key: &Key) -> Option<(String, NSEventModifierFlags)> {
         "end" => '\u{f72b}',
         "pageup" => '\u{f72c}',
         "pagedown" => '\u{f72d}',
-        name => match name.strip_prefix('f').and_then(|number| number.parse::<u32>().ok()) {
+        name => match name
+            .strip_prefix('f')
+            .and_then(|number| number.parse::<u32>().ok())
+        {
             Some(number) => char::from_u32(0xf703 + number)?,
             None => name.chars().next()?,
         },
@@ -387,7 +431,10 @@ fn equivalent(key: &Key) -> Option<(String, NSEventModifierFlags)> {
         (key.shift, NSEventModifierFlags::Shift),
         (key.command, NSEventModifierFlags::Command),
     ];
-    let held = held.into_iter().filter(|(held, _)| *held).fold(NSEventModifierFlags::empty(), |all, (_, one)| all | one);
+    let held = held
+        .into_iter()
+        .filter(|(held, _)| *held)
+        .fold(NSEventModifierFlags::empty(), |all, (_, one)| all | one);
     Some((sign.to_string(), held))
 }
 
@@ -407,10 +454,20 @@ mod tests {
 
     #[test]
     fn keys_are_written_as_appkit_does() {
-        let equivalent = |text: &str| Key::parse(text, quire_core::keybinds::System::Mac).as_ref().and_then(equivalent);
+        let equivalent = |text: &str| {
+            Key::parse(text, quire_core::keybinds::System::Mac)
+                .as_ref()
+                .and_then(equivalent)
+        };
         let (command, shift) = (NSEventModifierFlags::Command, NSEventModifierFlags::Shift);
-        assert_eq!(equivalent("mod-shift-n"), Some(("n".to_owned(), command | shift)));
-        assert_eq!(equivalent("f5"), Some(("\u{f708}".to_owned(), NSEventModifierFlags::empty())));
+        assert_eq!(
+            equivalent("mod-shift-n"),
+            Some(("n".to_owned(), command | shift))
+        );
+        assert_eq!(
+            equivalent("f5"),
+            Some(("\u{f708}".to_owned(), NSEventModifierFlags::empty()))
+        );
         assert_eq!(equivalent("mod-f"), Some(("f".to_owned(), command)));
         assert_eq!(equivalent("mod-up"), Some(("\u{f700}".to_owned(), command)));
     }

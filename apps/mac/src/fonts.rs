@@ -16,8 +16,11 @@ pub fn families(mono: bool, _: &App) -> Vec<String> {
     let mut all: Vec<String> = all.iter().map(|family| family.to_string()).collect();
     if mono {
         let fixed = manager.availableFontNamesWithTraits(NSFontTraitMask::FixedPitchFontMask);
-        let fixed: Vec<String> =
-            fixed.iter().flat_map(|names| names.iter()).map(|name| name.to_string()).collect();
+        let fixed: Vec<String> = fixed
+            .iter()
+            .flat_map(|names| names.iter())
+            .map(|name| name.to_string())
+            .collect();
         // These are the names of single fonts, which begin with that of their family.
         let plain = |name: &str| name.replace([' ', '-'], "").to_lowercase();
         let mut found = HashSet::new();

@@ -60,7 +60,10 @@ impl Table {
         let least = NARROWEST.min(both / 2.);
         let own = (widths[column] + share).clamp(least, both - least);
         (widths[column], widths[column + 1]) = (own, both - own);
-        self.widths = widths.into_iter().map(|width| (width * 10.).round() / 10.).collect();
+        self.widths = widths
+            .into_iter()
+            .map(|width| (width * 10.).round() / 10.)
+            .collect();
     }
 
     pub fn insert_column(&mut self, at: usize) {
@@ -68,7 +71,9 @@ impl Table {
         if !self.widths.is_empty() {
             // It is as wide as one is on average, for which the others make room.
             let count = self.widths.len() as f32;
-            self.widths.iter_mut().for_each(|width| *width *= count / (count + 1.));
+            self.widths
+                .iter_mut()
+                .for_each(|width| *width *= count / (count + 1.));
             self.widths.insert(at, 100. / (count + 1.));
             self.round_widths();
         }
@@ -84,7 +89,9 @@ impl Table {
         if !self.widths.is_empty() {
             self.widths.remove(at);
             let all: f32 = self.widths.iter().sum();
-            self.widths.iter_mut().for_each(|width| *width *= 100. / all.max(1.));
+            self.widths
+                .iter_mut()
+                .for_each(|width| *width *= 100. / all.max(1.));
             self.round_widths();
         }
         for cells in &mut self.rows {
@@ -93,7 +100,9 @@ impl Table {
     }
 
     fn round_widths(&mut self) {
-        self.widths.iter_mut().for_each(|width| *width = (*width * 10.).round() / 10.);
+        self.widths
+            .iter_mut()
+            .for_each(|width| *width = (*width * 10.).round() / 10.);
     }
 }
 
@@ -248,13 +257,18 @@ impl Block {
 
     /// Whether its text ends in code or an equation, of which each space counts.
     fn ends_as_typed(&self) -> bool {
-        self.text.runs().last().is_some_and(|run| run.style.code || run.style.math)
+        self.text
+            .runs()
+            .last()
+            .is_some_and(|run| run.style.code || run.style.math)
     }
 
     /// Without the space after its last word.
     pub(crate) fn trimmed(&self) -> Self {
         let text = self.text.as_str();
-        let end = text.trim_end_matches(|c: char| c.is_whitespace() && c != '\n').len();
+        let end = text
+            .trim_end_matches(|c: char| c.is_whitespace() && c != '\n')
+            .len();
         let mut block = self.clone();
         if end < text.len() && self.is_prose() && !self.ends_as_typed() {
             block.text = self.text.slice(0..end);
@@ -284,7 +298,9 @@ pub fn subtree(blocks: &[Block], index: usize) -> Range<usize> {
 
 pub fn parent(blocks: &[Block], index: usize) -> Option<usize> {
     let indent = blocks[index].indent;
-    blocks[..index].iter().rposition(|block| block.indent < indent)
+    blocks[..index]
+        .iter()
+        .rposition(|block| block.indent < indent)
 }
 
 /// The number shown beside a numbered block, counted from the start of its list.
@@ -331,7 +347,11 @@ pub fn written(blocks: &[Block]) -> Vec<Block> {
             && last.color.is_none()
             && last.background.is_none();
         // A column has to hold something.
-        let alone = blocks.iter().rev().nth(1).is_some_and(|above| above.kind.is_layout());
+        let alone = blocks
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|above| above.kind.is_layout());
         if !blank || alone {
             break;
         }
@@ -422,7 +442,10 @@ mod tests {
         table.insert_column(1);
         assert_eq!(table.widths, [36., 20., 4., 20., 20.]);
         table.remove_column(1);
-        assert_eq!((table.columns(), &table.widths[..]), (4, &[45., 5., 25., 25.][..]));
+        assert_eq!(
+            (table.columns(), &table.widths[..]),
+            (4, &[45., 5., 25., 25.][..])
+        );
         for _ in 0..5 {
             table.remove_column(0);
         }
@@ -496,7 +519,10 @@ mod tests {
                 BlockKind::Column { .. } => "column".to_owned(),
                 _ => block.text.as_str().to_owned(),
             };
-            blocks.iter().map(|block| (block.indent, show(block))).collect()
+            blocks
+                .iter()
+                .map(|block| (block.indent, show(block)))
+                .collect()
         };
         let columns = || Block::new(BlockKind::Columns, "");
         let row = |indent: usize, text: &str| (indent, text.to_owned());
@@ -504,12 +530,24 @@ mod tests {
         assert_eq!(mended(vec![columns(), column(1), column(1)]), []);
         assert_eq!(mended(vec![column(0), text("a", 1)]), [row(0, "a")]);
         assert_eq!(
-            mended(vec![columns(), column(1), text("a", 2), text("b", 3), column(1)]),
+            mended(vec![
+                columns(),
+                column(1),
+                text("a", 2),
+                text("b", 3),
+                column(1)
+            ]),
             [row(0, "a"), row(1, "b")]
         );
         assert_eq!(
             mended(vec![columns(), text("a", 1), column(1), text("b", 2)]),
-            [row(0, "columns"), row(1, "column"), row(2, "a"), row(1, "column"), row(2, "b")]
+            [
+                row(0, "columns"),
+                row(1, "column"),
+                row(2, "a"),
+                row(1, "column"),
+                row(2, "b")
+            ]
         );
     }
 }

@@ -5,11 +5,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, CursorStyle, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla,
+    fill, point, px, size, AnyElement, App, AvailableSpace, Bounds, CursorStyle, Element,
+    ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, LayoutId, Pixels, Point, SharedString, StrikethroughStyle,
-    Style as LayoutStyle, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, fill, point, px,
-    size,
+    Style as LayoutStyle, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine,
 };
 use quire_core::marks::Mark;
 use quire_core::system::MAC;
@@ -98,7 +97,11 @@ pub struct Badge {
 
 impl Badge {
     pub fn new(at: usize, icon: AnyElement) -> Self {
-        Self { at, icon, width: px(0.) }
+        Self {
+            at,
+            icon,
+            width: px(0.),
+        }
     }
 
     /// How large an icon is beside text of a size.
@@ -143,7 +146,10 @@ struct Lines {
 impl Lines {
     /// The end of the marks at an offset, or of the first few of them.
     fn past_marks(&self, at: usize, count: usize) -> Option<usize> {
-        let marks = self.swaps.iter().filter(|swap| swap.is_mark() && swap.own.start == at);
+        let marks = self
+            .swaps
+            .iter()
+            .filter(|swap| swap.is_mark() && swap.own.start == at);
         marks.take(count).last().map(|swap| swap.blank.end)
     }
 
@@ -206,7 +212,10 @@ impl Laid {
                 line.shaped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index
             });
             let above = starts.position(|start| line.start + start == at)?;
-            Some(point(px(0.), line.top + self.line_height * (above + 1) as f32))
+            Some(point(
+                px(0.),
+                line.top + self.line_height * (above + 1) as f32,
+            ))
         });
         wrapped.map_or_else(|| self.blank_point(at), |inner| self.bounds.origin + inner)
     }
@@ -230,11 +239,18 @@ impl Laid {
     pub fn over_equation(&self, place: Point<Pixels>) -> bool {
         self.bounds.contains(&place) && {
             let at = self.blank_at(place);
-            self.lines.swaps.iter().filter(|swap| matches!(swap.put, Put::Equation(..))).any(|swap| {
-                let (left, right) = (self.blank_point(swap.blank.start), self.blank_point(swap.blank.end));
-                (swap.blank.start..=swap.blank.end).contains(&at)
-                    && (left.y != right.y || (left.x..right.x).contains(&place.x))
-            })
+            self.lines
+                .swaps
+                .iter()
+                .filter(|swap| matches!(swap.put, Put::Equation(..)))
+                .any(|swap| {
+                    let (left, right) = (
+                        self.blank_point(swap.blank.start),
+                        self.blank_point(swap.blank.end),
+                    );
+                    (swap.blank.start..=swap.blank.end).contains(&at)
+                        && (left.y != right.y || (left.x..right.x).contains(&place.x))
+                })
         }
     }
 
@@ -265,7 +281,10 @@ impl Laid {
     pub fn boxes(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         let mut out = Vec::new();
         // What opens at its start is as little part of it as what closes at its end.
-        let start = self.lines.past_marks(range.start, usize::MAX).filter(|_| !range.is_empty());
+        let start = self
+            .lines
+            .past_marks(range.start, usize::MAX)
+            .filter(|_| !range.is_empty());
         let start = start.unwrap_or_else(|| self.lines.to_blank(range.start));
         let range = start..self.lines.to_blank(range.end);
         for line in &self.lines.lines {
@@ -427,7 +446,10 @@ impl TextLine {
             .link
             .as_ref()
             .is_some_and(|link| link.starts_with("page:") || link.starts_with("date:"));
-        let is_wanted = style.link.as_ref().is_some_and(|link| link.starts_with("wiki:"));
+        let is_wanted = style
+            .link
+            .as_ref()
+            .is_some_and(|link| link.starts_with("wiki:"));
         let color = match (style.color, &style.link) {
             (Some(color), _) => theme::ink(color),
             // There is no such page yet.
@@ -466,14 +488,17 @@ impl TextLine {
 
     /// The marks at an offset, fainter than the text that they are about.
     fn marks_at(&self, at: usize) -> impl Iterator<Item = Part> + '_ {
-        self.marks.iter().filter(move |mark| mark.at == at).map(|mark| Part {
-            run: TextRun {
-                color: theme::tertiary(),
-                strikethrough: None,
-                ..self.run(0, &Style::default(), false)
-            },
-            shown: Shown::Mark(mark.text()),
-        })
+        self.marks
+            .iter()
+            .filter(move |mark| mark.at == at)
+            .map(|mark| Part {
+                run: TextRun {
+                    color: theme::tertiary(),
+                    strikethrough: None,
+                    ..self.run(0, &Style::default(), false)
+                },
+                shown: Shown::Mark(mark.text()),
+            })
     }
 
     fn runs(&self) -> Vec<Part> {
@@ -483,7 +508,11 @@ impl TextLine {
             out.extend(self.marks_at(range.start));
             let badge = self.badges.iter().position(|badge| badge.at == range.start);
             out.extend(badge.map(|index| Part {
-                run: TextRun { underline: None, strikethrough: None, ..self.run(0, style, false) },
+                run: TextRun {
+                    underline: None,
+                    strikethrough: None,
+                    ..self.run(0, style, false)
+                },
                 shown: Shown::Badge(index, self.badges[index].width),
             }));
             let math = self.math.iter().find(|math| math.range == range);
@@ -541,7 +570,8 @@ enum Shown {
 fn blanks(width: Pixels, look: &Look, window: &Window) -> (String, Pixels) {
     let system = window.text_system();
     let font = system.resolve_font(&gpui::font(theme::font()));
-    let [space, digit] = ['\u{a0}', '0'].map(|c| system.layout_width(font, look.size, c).max(px(1.)));
+    let [space, digit] =
+        ['\u{a0}', '0'].map(|c| system.layout_width(font, look.size, c).max(px(1.)));
     let ways = (0..4).map(|digits| {
         let taken = digit * digits as f32;
         let spaces = ((width - taken) / space).ceil().max(0.) as usize;
@@ -628,7 +658,14 @@ fn shape(
         whole.height += own.height;
     }
     whole.height = whole.height.max(look.line_height);
-    (Rc::new(Lines { lines, swaps, passed }), size(whole.width.ceil(), whole.height))
+    (
+        Rc::new(Lines {
+            lines,
+            swaps,
+            passed,
+        }),
+        size(whole.width.ceil(), whole.height),
+    )
 }
 
 /// The dots that macOS has under a word that is wrong.
@@ -647,7 +684,11 @@ fn dots(from: Pixels, to: Pixels, top: Pixels, window: &mut Window) {
 
 /// The red wave that other systems have under a word that is wrong.
 fn wave(from: Pixels, to: Pixels, top: Pixels, window: &mut Window) {
-    let style = UnderlineStyle { thickness: px(1.), color: Some(theme::alarm()), wavy: true };
+    let style = UnderlineStyle {
+        thickness: px(1.),
+        color: Some(theme::alarm()),
+        wavy: true,
+    };
     window.paint_underline(point(from, top), to - from, &style);
 }
 
@@ -690,7 +731,10 @@ impl Element for TextLine {
             let runs = self.marks_at(0).chain(ghost.runs()).collect();
             (self.placeholder.clone(), runs)
         } else {
-            (SharedString::from(self.text.as_str().to_owned()), self.runs())
+            (
+                SharedString::from(self.text.as_str().to_owned()),
+                self.runs(),
+            )
         };
         let lines: Rc<RefCell<Rc<Lines>>> = Rc::default();
         let kept = lines.clone();
@@ -750,9 +794,14 @@ impl Element for TextLine {
             return Vec::new();
         }
         let is_page = |link: &String| link.starts_with("page:") || link.starts_with("wiki:");
-        let links = self.text.ranges().filter(|(_, style)| style.link.as_ref().is_some_and(is_page));
+        let links = self
+            .text
+            .ranges()
+            .filter(|(_, style)| style.link.as_ref().is_some_and(is_page));
         let boxes = links.flat_map(|(range, _)| laid.boxes(range));
-        boxes.map(|place| window.insert_hitbox(place, HitboxBehavior::Normal)).collect()
+        boxes
+            .map(|place| window.insert_hitbox(place, HitboxBehavior::Normal))
+            .collect()
     }
 
     fn paint(
@@ -779,9 +828,14 @@ impl Element for TextLine {
         if let Some((by, to)) = &self.scroll {
             // Room for the caret past the last letter.
             let room = bounds.size.width - px(2.);
-            let whole = lines.lines.iter().fold(px(0.), |most, line| most.max(line.shaped.width()));
+            let whole = lines
+                .lines
+                .iter()
+                .fold(px(0.), |most, line| most.max(line.shaped.width()));
             let caret = laid.point_of(*to).x - bounds.left();
-            let shift = by.get().clamp((caret - room).max(px(0.)), caret.max(px(0.)));
+            let shift = by
+                .get()
+                .clamp((caret - room).max(px(0.)), caret.max(px(0.)));
             by.set(shift.min((whole - room).max(px(0.))));
             laid.bounds.origin.x -= by.get();
         }
@@ -814,12 +868,20 @@ impl Element for TextLine {
             let (ascent, descent) = (line.shaped.ascent(), line.shaped.descent());
             let baseline = (line_height - ascent - descent) / 2. + ascent;
             for row in laid.boxes(word.clone()) {
-                let (mark, below): (fn(_, _, _, &mut Window), _) = if MAC { (dots, px(2.)) } else { (wave, px(1.)) };
-                mark(row.left(), row.right(), row.top() + baseline + below, window);
+                let (mark, below): (fn(_, _, _, &mut Window), _) =
+                    if MAC { (dots, px(2.)) } else { (wave, px(1.)) };
+                mark(
+                    row.left(),
+                    row.right(),
+                    row.top() + baseline + below,
+                    window,
+                );
             }
         }
         for swap in &lines.swaps {
-            let (Some(line), Put::Equation(drawn, width)) = (laid.line_of(swap.blank.start), &swap.put) else {
+            let (Some(line), Put::Equation(drawn, width)) =
+                (laid.line_of(swap.blank.start), &swap.put)
+            else {
                 continue;
             };
             // By its end, as its start may also be the end of the row above.

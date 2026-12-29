@@ -44,13 +44,21 @@ pub const OFFERED: &[Row] = &[
     ("pin.fill", "+pin", "important"),
     ("tag.fill", "tag", "label price"),
     ("calendar", "calendar-days", "date month day"),
-    ("calendar.badge.clock", "calendar-clock", "appointment date time"),
+    (
+        "calendar.badge.clock",
+        "calendar-clock",
+        "appointment date time",
+    ),
     ("clock.fill", "clock", "time hour"),
     ("clock.arrow.circlepath", "rotate-ccw-clock", "past time"),
     ("stopwatch", "timer", "time timer"),
     ("bell.fill", "+bell", "reminder alarm"),
     ("alarm", "alarm-clock", "reminder clock"),
-    ("checkmark.circle.fill", "circle-check-big", "done todo task tick"),
+    (
+        "checkmark.circle.fill",
+        "circle-check-big",
+        "done todo task tick",
+    ),
     ("checkmark.circle", "circle-check", "done todo task tick"),
     ("checkmark", "check", "done todo task tick"),
     ("checklist", "list-checks", "todo tasks"),
@@ -98,7 +106,11 @@ pub const OFFERED: &[Row] = &[
     ("building.fill", "building", "city office town"),
     ("building.columns.fill", "landmark", "museum university law"),
     ("banknote.fill", "banknote", "money finance budget"),
-    ("graduationcap.fill", "graduation-cap", "school university study"),
+    (
+        "graduationcap.fill",
+        "graduation-cap",
+        "school university study",
+    ),
     ("studentdesk", "school", "school study"),
     ("paintpalette.fill", "palette", "colour art"),
     ("photo.fill", "image", "picture image"),
@@ -126,10 +138,22 @@ pub const OFFERED: &[Row] = &[
     ("chart.bar.fill", "chart-column", "statistics report"),
     ("chart.pie.fill", "chart-pie", "statistics report"),
     ("chart.xyaxis.line", "chart-area", "statistics report graph"),
-    ("chart.line.uptrend.xyaxis", "trending-up", "statistics finance growth"),
-    ("chart.line.downtrend.xyaxis", "trending-down", "statistics finance loss"),
+    (
+        "chart.line.uptrend.xyaxis",
+        "trending-up",
+        "statistics finance growth",
+    ),
+    (
+        "chart.line.downtrend.xyaxis",
+        "trending-down",
+        "statistics finance loss",
+    ),
     ("waveform.path.ecg", "activity", "health medicine pulse"),
-    ("cross.case.fill", "briefcase-medical", "doctor medicine first aid"),
+    (
+        "cross.case.fill",
+        "briefcase-medical",
+        "doctor medicine first aid",
+    ),
     ("function", "square-function", "maths sum"),
     ("percent", "percent", "maths"),
     ("x.squareroot", "radical", "maths"),
@@ -140,7 +164,11 @@ pub const OFFERED: &[Row] = &[
     ("person.3.fill", "user-group", "family team group"),
     ("person.crop.rectangle", "contact", "contact card"),
     ("message.fill", "+message-circle", "chat talk"),
-    ("bubble.left.and.bubble.right", "messages-square", "chat talk"),
+    (
+        "bubble.left.and.bubble.right",
+        "messages-square",
+        "chat talk",
+    ),
     ("envelope.fill", "mail", "mail letter email"),
     ("envelope", "mail-open", "mail letter email"),
     ("paperplane.fill", "send", "send"),
@@ -155,7 +183,11 @@ pub const OFFERED: &[Row] = &[
     ("cone.fill", "traffic-cone", "building works"),
     ("gearshape.fill", "cog", "settings"),
     ("gearshape", "settings", "settings"),
-    ("slider.horizontal.3", "sliders-horizontal", "settings filter"),
+    (
+        "slider.horizontal.3",
+        "sliders-horizontal",
+        "settings filter",
+    ),
     ("lock.fill", "lock", "private secret password"),
     ("lock.open.fill", "lock-open", "open"),
     ("key.fill", "key", "password"),
@@ -166,7 +198,11 @@ pub const OFFERED: &[Row] = &[
     ("keyboard", "keyboard", "type"),
     ("printer.fill", "printer", "paper"),
     ("terminal.fill", "square-terminal", "code command"),
-    ("chevron.left.forwardslash.chevron.right", "code-xml", "program"),
+    (
+        "chevron.left.forwardslash.chevron.right",
+        "code-xml",
+        "program",
+    ),
     ("cpu.fill", "cpu", "chip processor"),
     ("server.rack", "server", "computer network"),
     ("externaldrive.fill", "hard-drive", "disk storage"),
@@ -180,7 +216,11 @@ pub const OFFERED: &[Row] = &[
     ("tablecells", "table", "table database"),
     ("square.grid.2x2.fill", "layout-grid", "dashboard apps"),
     ("rectangle.3.group.fill", "kanban", "board kanban"),
-    ("point.3.connected.trianglepath.dotted", "waypoints", "graph network"),
+    (
+        "point.3.connected.trianglepath.dotted",
+        "waypoints",
+        "graph network",
+    ),
     ("arrow.triangle.branch", "workflow", "process diagram"),
     ("magnifyingglass", "search", "search find"),
     ("eye.fill", "eye", "see watch"),
@@ -192,7 +232,11 @@ pub const OFFERED: &[Row] = &[
     ("face.smiling.fill", "face-grinning", "happy smile"),
     ("face.smiling", "face-slightly-smiling", "happy smile"),
     ("questionmark.circle.fill", "badge-question-mark", "help"),
-    ("questionmark.circle", "circle-question-mark", "help question"),
+    (
+        "questionmark.circle",
+        "circle-question-mark",
+        "help question",
+    ),
     ("info.circle.fill", "badge-info", "about"),
     ("info.circle", "info", "about"),
     ("exclamationmark.triangle", "triangle-alert", "alert danger"),
@@ -309,7 +353,10 @@ const DESKTOP: &[(&str, &[&str])] = &[
     ("doc.on.clipboard", &["edit-paste"]),
     ("doc.on.doc", &["edit-copy"]),
     ("ellipsis", &["view-more-horizontal", "overflow-menu"]),
-    ("gearshape", &["configure", "emblem-system", "preferences-system"]),
+    (
+        "gearshape",
+        &["configure", "emblem-system", "preferences-system"],
+    ),
     ("line.3.horizontal", &["open-menu", "application-menu"]),
     ("magnifyingglass", &["edit-find"]),
     ("minus", &["list-remove"]),
@@ -329,7 +376,10 @@ static ALL: LazyLock<HashMap<&'static str, SharedString>> = LazyLock::new(|| {
         Some(icon) => format!("{FILLED}{icon}.svg").into(),
         None => format!("{PLAIN}{icon}.svg").into(),
     };
-    offered.chain(OWN.iter().copied()).map(|(name, icon)| (name, path(icon))).collect()
+    offered
+        .chain(OWN.iter().copied())
+        .map(|(name, icon)| (name, path(icon)))
+        .collect()
 });
 
 /// The same in the theme of GNOME, whose apps have nothing else.
@@ -367,9 +417,15 @@ const STRONG: &[(&str, &[&str])] = &[
 /// The names in the icon theme for a symbol, if that is to come from there.
 fn named(name: &str) -> Option<&'static [&'static str]> {
     let find = |all: &'static [(&'static str, &'static [&'static str])]| {
-        all.iter().find(|(own, _)| *own == name).map(|(_, names)| *names)
+        all.iter()
+            .find(|(own, _)| *own == name)
+            .map(|(_, names)| *names)
     };
-    STRONG_ON.load(Relaxed).then(|| find(STRONG)).flatten().or_else(|| find(DESKTOP))
+    STRONG_ON
+        .load(Relaxed)
+        .then(|| find(STRONG))
+        .flatten()
+        .or_else(|| find(DESKTOP))
 }
 
 /// Whether symbols are drawn as strongly as those of GNOME.
@@ -393,7 +449,9 @@ pub fn set_theme(name: Option<&str>) {
 pub fn path(name: &str) -> Option<SharedString> {
     let mut start = name;
     loop {
-        let own = ALL.get(start).or_else(|| ALL.get(format!("{start}.fill").as_str()));
+        let own = ALL
+            .get(start)
+            .or_else(|| ALL.get(format!("{start}.fill").as_str()));
         if let Some(own) = own {
             return Some(own.clone());
         }
@@ -432,8 +490,13 @@ pub struct Symbols;
 /// An icon in the desktop's theme that is a mere shape, which takes on the colour of the text around it.
 fn from_desktop(theme: &str, name: &str) -> Option<Cow<'static, [u8]>> {
     let names = named(name)?;
-    let shape = |icon: &IconData| matches!(icon, IconData::Svg(_)) && mask_drawable(icon) == Some(true);
-    match FreedesktopLoader::any(names).theme(theme).size(16).load_where(shape)? {
+    let shape =
+        |icon: &IconData| matches!(icon, IconData::Svg(_)) && mask_drawable(icon) == Some(true);
+    match FreedesktopLoader::any(names)
+        .theme(theme)
+        .size(16)
+        .load_where(shape)?
+    {
         IconData::Svg(svg) => Some(svg),
         _ => None,
     }
@@ -447,16 +510,25 @@ impl AssetSource for Symbols {
         } else if let Some(name) = path.strip_prefix(THICK) {
             let thicken = |svg: Cow<'static, [u8]>| {
                 let svg = String::from_utf8_lossy(&svg);
-                Cow::Owned(svg.replacen("stroke-width=\"2\"", "stroke-width=\"2.75\"", 1).into_bytes())
+                Cow::Owned(
+                    svg.replacen("stroke-width=\"2\"", "stroke-width=\"2.75\"", 1)
+                        .into_bytes(),
+                )
             };
             Ok(lucide(name)?.map(thicken))
         } else if let Some(name) = path.strip_prefix(FILLED) {
             let fill = |svg: Cow<'static, [u8]>| {
                 let svg = String::from_utf8_lossy(&svg);
-                Cow::Owned(svg.replacen("fill=\"none\"", "fill=\"currentColor\"", 1).into_bytes())
+                Cow::Owned(
+                    svg.replacen("fill=\"none\"", "fill=\"currentColor\"", 1)
+                        .into_bytes(),
+                )
             };
             Ok(lucide(name)?.map(fill))
-        } else if let Some((theme, name)) = path.strip_prefix(THEMED).and_then(|path| path.split_once('/')) {
+        } else if let Some((theme, name)) = path
+            .strip_prefix(THEMED)
+            .and_then(|path| path.split_once('/'))
+        {
             match (from_desktop(theme, name), self::path(name)) {
                 (Some(icon), _) => Ok(Some(icon)),
                 (None, Some(path)) => self.load(&strong(path)),
@@ -484,9 +556,18 @@ mod tests {
     #[test]
     fn the_nearest_symbol_stands_in_for_one_there_is_not() {
         assert_eq!(path("house.fill").as_deref(), Some("filled/house.svg"));
-        assert_eq!(path("house.circle.fill").as_deref(), Some("symbols/house.svg"));
-        assert_eq!(path("calendar.day.timeline.left").as_deref(), Some("symbols/calendar-days.svg"));
-        assert_eq!(path("chevron.right").as_deref(), Some("symbols/chevron-right.svg"));
+        assert_eq!(
+            path("house.circle.fill").as_deref(),
+            Some("symbols/house.svg")
+        );
+        assert_eq!(
+            path("calendar.day.timeline.left").as_deref(),
+            Some("symbols/calendar-days.svg")
+        );
+        assert_eq!(
+            path("chevron.right").as_deref(),
+            Some("symbols/chevron-right.svg")
+        );
         assert_eq!(path("no.such.symbol"), None);
     }
 
@@ -499,7 +580,13 @@ mod tests {
     fn a_button_has_a_symbol_whatever_the_theme_lacks() {
         for (name, _) in DESKTOP.iter().chain(STRONG) {
             assert!(path(name).is_some(), "{name}");
-            assert!(Symbols.load(&format!("{THEMED}no such theme/{name}")).unwrap().is_some(), "{name}");
+            assert!(
+                Symbols
+                    .load(&format!("{THEMED}no such theme/{name}"))
+                    .unwrap()
+                    .is_some(),
+                "{name}"
+            );
         }
     }
 
@@ -509,7 +596,11 @@ mod tests {
             let file = Symbols.load(path).unwrap();
             let file = file.unwrap_or_else(|| panic!("{name} has no file {path}"));
             // What is within may be filled anyway, as the hole of a tag is.
-            let whole = String::from_utf8_lossy(&file).split_once('>').unwrap().0.to_owned();
+            let whole = String::from_utf8_lossy(&file)
+                .split_once('>')
+                .unwrap()
+                .0
+                .to_owned();
             let filled = whole.contains("fill=\"currentColor\"");
             assert_eq!(filled, path.starts_with(FILLED), "{name}");
         }

@@ -1,7 +1,7 @@
 //! What the desktop lets the app do as long as the person agrees: whether that is so, and where to change it.
 //! It never asks by itself. Only the settings of the desktop can allow what has been turned off.
 
-use gpui::{AnyElement, App, Context, Entity, Subscription, Window, div, prelude::*, px};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, Subscription, Window};
 use quire_core::Color;
 
 use crate::controls::button;
@@ -73,7 +73,11 @@ impl Permission {
         let allowed = match self {
             Self::Notifications => system::may_notify(),
         };
-        if allowed { Access::Allowed } else { Access::Refused }
+        if allowed {
+            Access::Allowed
+        } else {
+            Access::Refused
+        }
     }
 }
 
@@ -93,7 +97,10 @@ impl Permissions {
                 permissions.look(cx);
             }
         });
-        Self { access: Permission::ALL.map(Permission::access), _back: back }
+        Self {
+            access: Permission::ALL.map(Permission::access),
+            _back: back,
+        }
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
@@ -108,25 +115,27 @@ impl Permissions {
 /// A row for each, with what there is to do about it.
 pub fn rows(permissions: &Entity<Permissions>, cx: &App) -> Vec<AnyElement> {
     let access = permissions.read(cx).access;
-    let rows = Permission::ALL.into_iter().zip(access).map(|(permission, access)| {
-        let text = div()
-            .flex_1()
-            .min_w_0()
-            .child(permission.title())
-            .child(
-                div().text_size(px(12.)).text_color(theme::secondary()).child(permission.reason()),
+    let rows = Permission::ALL
+        .into_iter()
+        .zip(access)
+        .map(|(permission, access)| {
+            let text = div().flex_1().min_w_0().child(permission.title()).child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::secondary())
+                    .child(permission.reason()),
             );
-        let symbol = theme::symbol(permission.symbol(), px(16.), SystemColor::SecondaryLabel);
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .min_h(px(52.))
-            .child(div().flex().justify_center().w(px(22.)).child(symbol))
-            .child(text)
-            .child(control(permission, access))
-            .into_any_element()
-    });
+            let symbol = theme::symbol(permission.symbol(), px(16.), SystemColor::SecondaryLabel);
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .min_h(px(52.))
+                .child(div().flex().justify_center().w(px(22.)).child(symbol))
+                .child(text)
+                .child(control(permission, access))
+                .into_any_element()
+        });
     rows.collect()
 }
 
@@ -135,13 +144,20 @@ fn control(permission: Permission, access: Access) -> AnyElement {
         Access::Refused if permission.has_place() => button(permission.title(), "Open Settings")
             .on_click(move |_, _, cx| permission.open_place(cx))
             .into_any_element(),
-        Access::Refused => div().text_color(theme::secondary()).child("Not available").into_any_element(),
+        Access::Refused => div()
+            .text_color(theme::secondary())
+            .child("Not available")
+            .into_any_element(),
         Access::Allowed => div()
             .flex()
             .items_center()
             .gap(px(6.))
             .text_color(theme::secondary())
-            .child(theme::symbol_inked("checkmark.circle.fill", px(16.), Color::Green))
+            .child(theme::symbol_inked(
+                "checkmark.circle.fill",
+                px(16.),
+                Color::Green,
+            ))
             .child("Allowed")
             .into_any_element(),
     }

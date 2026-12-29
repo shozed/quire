@@ -7,7 +7,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Entity, IntoElement, MouseButton, RenderOnce, ScrollHandle, SharedString, Window, div, prelude::*, px,
+    div, prelude::*, px, App, Entity, IntoElement, MouseButton, RenderOnce, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::float::card;
@@ -112,7 +113,11 @@ impl List {
             if row.apart {
                 top += 2. * APART + 1.;
             }
-            let height = if row.below.is_empty() { sizes.row } else { sizes.tall };
+            let height = if row.below.is_empty() {
+                sizes.row
+            } else {
+                sizes.tall
+            };
             top += height;
             (top - height, height)
         };
@@ -146,7 +151,10 @@ pub fn pick_list(
     list: List,
     tell: impl Fn(&ListEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    PickList { list, tell: Rc::new(tell) }
+    PickList {
+        list,
+        tell: Rc::new(tell),
+    }
 }
 
 #[derive(IntoElement)]
@@ -248,20 +256,37 @@ fn draw_row(
     let sizes = dress.sizes();
     let faint = theme::secondary();
     let small = |text: &str| {
-        div().text_size(px(sizes.small)).line_height(px(16.)).text_color(faint).truncate().child(text.to_owned())
+        div()
+            .text_size(px(sizes.small))
+            .line_height(px(16.))
+            .text_color(faint)
+            .truncate()
+            .child(text.to_owned())
     };
     let first = div()
         .flex()
         .items_center()
         .gap(px(2. * sizes.gap))
-        .child(div().flex_1().min_w(gpui::relative(0.4)).truncate().child(row.title.clone()))
-        .when(!row.detail.is_empty(), |line| line.child(small(&row.detail)));
+        .child(
+            div()
+                .flex_1()
+                .min_w(gpui::relative(0.4))
+                .truncate()
+                .child(row.title.clone()),
+        )
+        .when(!row.detail.is_empty(), |line| {
+            line.child(small(&row.detail))
+        });
     let text = div()
         .flex_1()
         .min_w_0()
         .child(first)
         .when(!row.below.is_empty(), |text| text.child(small(&row.below)));
-    let height = if row.below.is_empty() { sizes.row } else { sizes.tall };
+    let height = if row.below.is_empty() {
+        sizes.row
+    } else {
+        sizes.tall
+    };
     let (over, pick) = (tell.clone(), tell.clone());
     let kept = kept.clone();
     // Not when it is entered, as a list that opens under the pointer was not pointed at.
@@ -290,7 +315,11 @@ fn draw_row(
             pick(&ListEvent::Pick(index), window, cx);
         });
     let line = row.apart.then(|| {
-        div().h(px(1.)).mx(px(-sizes.inset)).my(px(APART)).bg(theme::separator())
+        div()
+            .h(px(1.))
+            .mx(px(-sizes.inset))
+            .my(px(APART))
+            .bg(theme::separator())
     });
     div().flex_none().children(line).child(slot)
 }
@@ -312,15 +341,27 @@ mod tests {
     #[test]
     fn rows_follow_one_another_with_room_for_lines_and_groups() {
         let rows = vec![row("", false), row("More", false), row("", true)];
-        let list = List { dress: Dress::Menu, rows, chosen: 0, none: "".into() };
+        let list = List {
+            dress: Dress::Menu,
+            rows,
+            chosen: 0,
+            none: "".into(),
+        };
         assert_eq!(list.spans(), [(4., 32.), (36., 48.), (93., 32.)]);
         assert_eq!(list.height(), 129.);
     }
 
     #[test]
     fn without_rows_there_is_room_to_say_so() {
-        let dress = Dress::Search { symbol: "magnifyingglass" };
-        let list = List { dress, rows: Vec::new(), chosen: 0, none: "Nothing found".into() };
+        let dress = Dress::Search {
+            symbol: "magnifyingglass",
+        };
+        let list = List {
+            dress,
+            rows: Vec::new(),
+            chosen: 0,
+            none: "Nothing found".into(),
+        };
         assert_eq!(list.height(), 52. + 6. + 40. + 6.);
     }
 }

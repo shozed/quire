@@ -8,8 +8,8 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyDownEvent, Pixels, Render, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, canvas, div, img, point, prelude::*, px, size,
+    KeyDownEvent, Pixels, Render, ScrollHandle, SharedString, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, canvas, div, img, point, prelude::*, px, size,
 };
 use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_family};
 use native_gpui::{
@@ -33,8 +33,8 @@ use crate::keys::{CloseTab, CloseWindow, Escape, FindInPage};
 use crate::line::Face;
 use crate::page::icon;
 use crate::permissions::{self, Permissions};
-use crate::settings_sidebar::{self, SettingsSidebar, SidebarEvent};
 use crate::prefs::{Fill, Prefs};
+use crate::settings_sidebar::{self, SettingsSidebar, SidebarEvent};
 use crate::shortcuts::{self, Shortcuts};
 use crate::{prefs, theme, updates};
 
@@ -75,7 +75,12 @@ const PORTRAIT: f32 = 32.;
 /// Someone's name, page, and picture.
 type Person = (&'static str, &'static str, &'static str, &'static [u8]);
 
-const MAKER: Person = ("ben", "shoze.co", "https://shoze.co", include_bytes!("../../../assets/shozed.png"));
+const MAKER: Person = (
+    "ben",
+    "shoze.co",
+    "https://shoze.co",
+    include_bytes!("../../../assets/shozed.png"),
+);
 
 /// Who tried it out before others did, with their pages and pictures.
 const TESTERS: [Person; 4] = [
@@ -109,11 +114,17 @@ const TESTERS: [Person; 4] = [
 fn portraits() -> impl Iterator<Item = AnyElement> {
     static PICTURES: LazyLock<Vec<Arc<Image>>> = LazyLock::new(|| {
         let people = std::iter::once(MAKER).chain(TESTERS);
-        people.map(|person| Arc::new(Image::from_bytes(ImageFormat::Png, person.3.to_vec()))).collect()
+        people
+            .map(|person| Arc::new(Image::from_bytes(ImageFormat::Png, person.3.to_vec())))
+            .collect()
     });
     PICTURES.iter().map(|picture| {
         let picture = img(picture.clone()).size_full().rounded_full();
-        let round = div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08));
+        let round = div()
+            .flex_none()
+            .size(px(PORTRAIT))
+            .rounded_full()
+            .bg(theme::label().opacity(0.08));
         round.child(picture).into_any_element()
     })
 }
@@ -125,7 +136,10 @@ fn fill_at(index: usize) -> Fill {
     match index {
         0 => Fill::Usual,
         1 => Fill::Nothing,
-        _ => index.checked_sub(3).and_then(|index| Color::ALL.get(index).copied()).map_or(Fill::Usual, Fill::Of),
+        _ => index
+            .checked_sub(3)
+            .and_then(|index| Color::ALL.get(index).copied())
+            .map_or(Fill::Usual, Fill::Of),
     }
 }
 
@@ -373,7 +387,8 @@ impl SettingsView {
         if self.pane != pane {
             self.icons = None;
         }
-        self.shortcuts.update(cx, |shortcuts, cx| shortcuts.stop(cx));
+        self.shortcuts
+            .update(cx, |shortcuts, cx| shortcuts.stop(cx));
         (self.pane, self.found) = (pane, found);
         self.scroll.set_offset(Default::default());
         self.bounce = Bounce::default();
@@ -479,21 +494,31 @@ impl SettingsView {
                 })
         };
         let small = |text: &'static str| {
-            div().text_size(px(11.)).text_color(theme::secondary()).child(text)
+            div()
+                .text_size(px(11.))
+                .text_color(theme::secondary())
+                .child(text)
         };
         // The wells are as wide as the row, so what they are for stands above them.
-        let sides = [("Light", Appearance::Light), ("Dark", Appearance::Dark)].map(|(name, appearance)| {
-            let wells = Color::ALL.map(|color| {
-                let well = well(color, appearance, prefs::side(appearance));
-                div().flex().flex_col().items_center().gap(px(4.)).child(well).child(small(color.label()))
+        let sides =
+            [("Light", Appearance::Light), ("Dark", Appearance::Dark)].map(|(name, appearance)| {
+                let wells = Color::ALL.map(|color| {
+                    let well = well(color, appearance, prefs::side(appearance));
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(well)
+                        .child(small(color.label()))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(name)
+                    .child(div().flex().justify_between().children(wells))
             });
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(name)
-                .child(div().flex().justify_between().children(wells))
-        });
         let reset = native_button("reset-colors", "Reset")
             .enabled(changed)
             .on_click(|_, _, cx| prefs::change(cx, |prefs| prefs.colors = Default::default()));
@@ -511,24 +536,31 @@ impl SettingsView {
         let current = new.icon(&mut (*prefs::get()).clone()).clone();
         let view = cx.weak_entity();
         let place = self.icon_places[new as usize].clone();
-        self.icons = icon_picker::open(&place, current, Kinds::Signs, window, cx, move |event, _, cx| {
-            let icon = match event {
-                IconEvent::Picked { icon, .. } => Some(Some(icon.clone())),
-                IconEvent::Removed => Some(None),
-                _ => None,
-            };
-            if let Some(icon) = icon {
-                prefs::change(cx, |prefs| *new.icon(prefs) = icon);
-            }
-            let done = !matches!(event, IconEvent::Picked { done: false, .. });
-            view.update(cx, |view, cx| {
-                if done {
-                    view.icons = None;
+        self.icons = icon_picker::open(
+            &place,
+            current,
+            Kinds::Signs,
+            window,
+            cx,
+            move |event, _, cx| {
+                let icon = match event {
+                    IconEvent::Picked { icon, .. } => Some(Some(icon.clone())),
+                    IconEvent::Removed => Some(None),
+                    _ => None,
+                };
+                if let Some(icon) = icon {
+                    prefs::change(cx, |prefs| *new.icon(prefs) = icon);
                 }
-                cx.notify();
-            })
-            .ok();
-        });
+                let done = !matches!(event, IconEvent::Picked { done: false, .. });
+                view.update(cx, |view, cx| {
+                    if done {
+                        view.icons = None;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
     }
 
     fn draw_code_fill(&self) -> AnyElement {
@@ -541,22 +573,39 @@ impl SettingsView {
         let first = [Fill::Usual, Fill::Nothing].map(|fill| MenuEntry::item(fill.label()));
         let colors = Color::ALL.map(|color| MenuEntry::item(color.label()).dot(theme::dot(color)));
         let popup = native_popup("code-fill", place)
-            .entries(first.into_iter().chain([MenuEntry::separator()]).chain(colors))
+            .entries(
+                first
+                    .into_iter()
+                    .chain([MenuEntry::separator()])
+                    .chain(colors),
+            )
             .width(px(CHOICE))
             .on_change(|index, _, cx| prefs::change(cx, |prefs| prefs.code_fill = fill_at(*index)));
         row("Background", popup).into_any_element()
     }
 
     fn draw_themes(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        let browse = native_button("themes-browse", "Browse…").on_click(|_, _, cx| cx.open_url(THEMES));
-        let import = native_button("themes-import", "Import…").on_click(cx.listener(|view, _, _, cx| view.import(cx)));
+        let browse =
+            native_button("themes-browse", "Browse…").on_click(|_, _, cx| cx.open_url(THEMES));
+        let import = native_button("themes-import", "Import…")
+            .on_click(cx.listener(|view, _, _, cx| view.import(cx)));
         let what: SharedString = match &self.trouble {
             Some(trouble) => trouble.clone(),
             None => "Colours for light or dark, from a .conf file".into(),
         };
-        let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
+        let what = div()
+            .text_size(px(12.))
+            .text_color(theme::secondary())
+            .child(what);
         let words = div().flex_1().min_w_0().child("Kitty Themes").child(what);
-        let row = div().flex().items_center().gap_3().py(px(6.)).child(words).child(browse).child(import);
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .py(px(6.))
+            .child(words)
+            .child(browse)
+            .child(import);
         vec![row.into_any_element()]
     }
 
@@ -574,11 +623,17 @@ impl SettingsView {
             view.update(cx, |view, cx| {
                 view.trouble = None;
                 for path in paths {
-                    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let name = path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     let text = std::fs::read(&path).unwrap_or_default();
                     match Scheme::read(&String::from_utf8_lossy(&text)) {
                         Some(theme) => prefs::change(cx, |prefs| prefs.dress(&theme)),
-                        None => view.trouble = Some(format!("“{name}” is no theme of kitty").into()),
+                        None => {
+                            view.trouble = Some(format!("“{name}” is no theme of kitty").into())
+                        }
                     }
                 }
                 cx.notify();
@@ -595,7 +650,8 @@ impl SettingsView {
             Some(own) => icon(own, Path::new(""), px(20.)),
             None => theme::symbol("doc.text", px(16.), SystemColor::SecondaryLabel),
         };
-        let button = native_button(new.title(),
+        let button = native_button(
+            new.title(),
             if own.is_some() {
                 "Change…"
             } else {
@@ -718,27 +774,31 @@ impl SettingsView {
     }
 
     fn draw_about(&self) -> AnyElement {
-        let line =
-            |face: Option<AnyElement>, name: &'static str, what: &'static str, does: &'static str, place: &'static str| {
-                let button = native_button(name, does).on_click(move |_, _, cx| cx.open_url(place));
-                let what = div()
-                    .text_size(px(12.))
-                    .text_color(theme::secondary())
-                    .child(what);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .min_h(px(48.))
-                    .children(face)
-                    .child(div().flex_1().min_w_0().child(name).child(what))
-                    .child(button)
-                    .into_any_element()
-            };
-        let parts = PARTS.map(|(name, what, place)| line(None, name, what, "View on GitHub", place));
-        let mut people = std::iter::once(MAKER).chain(TESTERS).zip(portraits()).map(|((name, page, place, _), face)| {
-            line(Some(face), name, page, "Visit Website", place)
-        });
+        let line = |face: Option<AnyElement>,
+                    name: &'static str,
+                    what: &'static str,
+                    does: &'static str,
+                    place: &'static str| {
+            let button = native_button(name, does).on_click(move |_, _, cx| cx.open_url(place));
+            let what = div()
+                .text_size(px(12.))
+                .text_color(theme::secondary())
+                .child(what);
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .min_h(px(48.))
+                .children(face)
+                .child(div().flex_1().min_w_0().child(name).child(what))
+                .child(button)
+                .into_any_element()
+        };
+        let parts =
+            PARTS.map(|(name, what, place)| line(None, name, what, "View on GitHub", place));
+        let mut people = std::iter::once(MAKER).chain(TESTERS).zip(portraits()).map(
+            |((name, page, place, _), face)| line(Some(face), name, page, "Visit Website", place),
+        );
         let maker = people.next().into_iter().collect();
         let testers = people.collect();
         let name = div()
@@ -766,7 +826,10 @@ impl SettingsView {
             .child(about)
             .child(section("Made By", self.mark(0, maker)))
             .child(section("Made With", self.mark(1, parts.into())))
-            .child(section("Early Testers", self.mark(1 + PARTS.len(), testers)))
+            .child(section(
+                "Early Testers",
+                self.mark(1 + PARTS.len(), testers),
+            ))
             .into_any_element()
     }
 
@@ -774,7 +837,17 @@ impl SettingsView {
         let sections = match self.pane {
             Page::General => vec![
                 section("Appearance", self.mark(0, vec![Self::draw_look()])).into_any_element(),
-                section("Icons", self.mark(1, vec![self.draw_icon(New::Page, cx), self.draw_icon(New::Entry, cx)])).into_any_element(),
+                section(
+                    "Icons",
+                    self.mark(
+                        1,
+                        vec![
+                            self.draw_icon(New::Page, cx),
+                            self.draw_icon(New::Entry, cx),
+                        ],
+                    ),
+                )
+                .into_any_element(),
                 section("Writing", self.mark(3, vec![Self::draw_spelling()])).into_any_element(),
                 section("Updates", self.mark(4, Self::draw_updates())).into_any_element(),
             ],
@@ -786,7 +859,11 @@ impl SettingsView {
             }
             Page::Colors => vec![
                 group(self.mark(0, vec![self.draw_colors()])).into_any_element(),
-                section("Inline Code", self.mark(1, vec![self.draw_code(), self.draw_code_fill()])).into_any_element(),
+                section(
+                    "Inline Code",
+                    self.mark(1, vec![self.draw_code(), self.draw_code_fill()]),
+                )
+                .into_any_element(),
                 section("Colour Theme", self.mark(3, self.draw_themes(cx))).into_any_element(),
             ],
             Page::Shortcuts => {
@@ -818,7 +895,9 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let stretch = self.bounce.stretch(self.scroll.bounds().size.height, window);
+        let stretch = self
+            .bounce
+            .stretch(self.scroll.bounds().size.height, window);
         // The sidebar and the title bar lie over what is drawn here.
         let covered = self.frame.metrics();
         native_root(

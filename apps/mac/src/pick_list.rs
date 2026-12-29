@@ -7,11 +7,15 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-use gpui::{App, AsyncWindowContext, Bounds, IntoElement, Point, SharedString, Styled, Window, canvas, px};
+use gpui::{
+    App, AsyncWindowContext, Bounds, IntoElement, Point, SharedString, Styled, Window, canvas, px,
+};
 use native_gpui::{Layer, NativeHost};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityElement, NSAccessibilityListRole,
     NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSGlassEffectView, NSScrollView,
@@ -137,7 +141,11 @@ impl List {
             if row.apart {
                 top += 2. * APART + 1.;
             }
-            let height = if row.below.is_empty() { sizes.row } else { sizes.tall };
+            let height = if row.below.is_empty() {
+                sizes.row
+            } else {
+                sizes.tall
+            };
             top += height;
             (top - height, height)
         };
@@ -179,7 +187,9 @@ pub fn pick_list(
             let host = NativeHost::get(window, cx);
             let key = list.dress.key();
             let view = host.place(key, Layer::Above, around, mask, |mtm, _| PickList::new(mtm));
-            view.ivars().tell.replace(Some((window.to_async(cx), Rc::new(tell))));
+            view.ivars()
+                .tell
+                .replace(Some((window.to_async(cx), Rc::new(tell))));
             view.show(list);
         },
     )
@@ -515,7 +525,15 @@ impl PickList {
         shade.setWantsLayer(true);
         this.addSubview(&shade);
         this.addSubview(&glass);
-        let parts = Parts { shade, glass, content, head, line, scroll, rows };
+        let parts = Parts {
+            shade,
+            glass,
+            content,
+            head,
+            line,
+            scroll,
+            rows,
+        };
         this.ivars().parts.set(parts).ok();
         this
     }
@@ -557,7 +575,9 @@ impl PickList {
         let last = list.chosen + 1 == list.rows.len();
         let to = if last { list.length() } else { top + height };
         let width = parts.rows.bounds().size.width;
-        parts.rows.scrollRectToVisible(rect(0., from, width, to - from));
+        parts
+            .rows
+            .scrollRectToVisible(rect(0., from, width, to - from));
     }
 
     fn arrange(&self, parts: &Parts, list: &List) {
@@ -582,9 +602,13 @@ impl PickList {
         parts.line.setHidden(sizes.head == 0.);
         parts.head.setFrame(rect(0., below, width, sizes.head));
         let margin = sizes.inset + sizes.pad;
-        parts.line.setFrame(rect(margin, below - 0.5, width - 2. * margin, 1.));
+        parts
+            .line
+            .setFrame(rect(margin, below - 0.5, width - 2. * margin, 1.));
         parts.scroll.setFrame(rect(0., 0., width, below));
-        parts.rows.setFrameSize(NSSize::new(width, list.length().max(below)));
+        parts
+            .rows
+            .setFrameSize(NSSize::new(width, list.length().max(below)));
     }
 
     // ------------------------------------------------------------ drawing
@@ -595,9 +619,16 @@ impl PickList {
             return;
         };
         let side = SEARCH.icon;
-        let into = rect(SEARCH.inset + SEARCH.pad, (SEARCH.head - side) / 2., side, side);
+        let into = rect(
+            SEARCH.inset + SEARCH.pad,
+            (SEARCH.head - side) / 2.,
+            side,
+            side,
+        );
         let color = NSColor::secondaryLabelColor();
-        self.ivars().icons.draw(&Icon::Symbol(symbol), into, 19., &color);
+        self.ivars()
+            .icons
+            .draw(&Icon::Symbol(symbol), into, 19., &color);
     }
 
     fn draw_rows(&self, width: f64) {
@@ -648,7 +679,12 @@ impl PickList {
             (NSColor::labelColor(), NSColor::secondaryLabelColor())
         };
         let middle = origin.y + size.height / 2.;
-        let icon = rect(origin.x + sizes.pad, middle - sizes.icon / 2., sizes.icon, sizes.icon);
+        let icon = rect(
+            origin.x + sizes.pad,
+            middle - sizes.icon / 2.,
+            sizes.icon,
+            sizes.icon,
+        );
         let points = if menu { sizes.text } else { sizes.text + 1. };
         // A colour of its own could be lost on the accent colour.
         let shown = match &row.icon {
@@ -659,14 +695,21 @@ impl PickList {
 
         let left = icon.origin.x + sizes.icon + sizes.gap;
         let right = origin.x + size.width - sizes.pad;
-        let (title, detail) = (attributes(sizes.text, &strong), attributes(sizes.small, &faint));
+        let (title, detail) = (
+            attributes(sizes.text, &strong),
+            attributes(sizes.small, &faint),
+        );
         let write = |text: &str, look, left: f64, width: f64, middle: f64| {
             let text = NSString::from_str(text);
             let height = unsafe { text.sizeWithAttributes(Some(look)) }.height;
             let into = rect(left, middle - height / 2., width, height);
             unsafe { text.drawInRect_withAttributes(into, Some(look)) };
         };
-        let first = if row.below.is_empty() { middle } else { middle - 9. };
+        let first = if row.below.is_empty() {
+            middle
+        } else {
+            middle - 9.
+        };
         let mut end = right;
         if !row.detail.is_empty() {
             let wide = |text: &str, look| {
@@ -704,15 +747,27 @@ mod tests {
     #[test]
     fn rows_follow_one_another_with_room_for_lines_and_groups() {
         let rows = vec![row("", false), row("More", false), row("", true)];
-        let list = List { dress: Dress::Menu, rows, chosen: 0, none: "".into() };
+        let list = List {
+            dress: Dress::Menu,
+            rows,
+            chosen: 0,
+            none: "".into(),
+        };
         assert_eq!(list.spans(), [(5., 24.), (29., 40.), (80., 24.)]);
         assert_eq!(list.height(), 109.);
     }
 
     #[test]
     fn without_rows_there_is_room_to_say_so() {
-        let dress = Dress::Search { symbol: "magnifyingglass" };
-        let list = List { dress, rows: Vec::new(), chosen: 0, none: "Nothing found".into() };
+        let dress = Dress::Search {
+            symbol: "magnifyingglass",
+        };
+        let list = List {
+            dress,
+            rows: Vec::new(),
+            chosen: 0,
+            none: "Nothing found".into(),
+        };
         assert_eq!(list.height(), 56. + 10. + 38. + 10.);
     }
 }

@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{Bounds, DevicePixels, FontRun, PlatformTextSystem, RenderGlyphParams, font, px};
+use gpui::{font, px, Bounds, DevicePixels, FontRun, PlatformTextSystem, RenderGlyphParams};
 use gpui_wgpu::CosmicTextSystem;
 
 const SIDE: usize = 100;
@@ -18,7 +18,9 @@ struct Drawn(Bounds<DevicePixels>, Vec<u8>);
 impl Drawn {
     fn new(character: char) -> Self {
         let system = CosmicTextSystem::new_without_system_fonts("Quire Test Emoji");
-        system.add_fonts(vec![Cow::Borrowed(include_bytes!("colours.ttf"))]).unwrap();
+        system
+            .add_fonts(vec![Cow::Borrowed(include_bytes!("colours.ttf"))])
+            .unwrap();
         // It has no letters, and can be asked for all the same.
         let font_id = system.font_id(&font("Quire Test Emoji")).unwrap();
         let glyph = RenderGlyphParams {
@@ -47,7 +49,10 @@ impl Drawn {
 
     fn is_near(&self, x: usize, y: usize, color: [u8; 4]) {
         let found = self.at(x, y);
-        let near = found.iter().zip(color).all(|(found, color)| found.abs_diff(color) <= 12);
+        let near = found
+            .iter()
+            .zip(color)
+            .all(|(found, color)| found.abs_diff(color) <= 12);
         assert!(near, "{found:?} at {x}, {y}, which should be {color:?}");
     }
 }
@@ -55,7 +60,10 @@ impl Drawn {
 #[test]
 fn a_glyph_stands_on_the_line_in_its_colour() {
     let drawn = Drawn::new('😀');
-    assert_eq!((drawn.0.origin.x.0, drawn.0.origin.y.0), (0, -(SIDE as i32)));
+    assert_eq!(
+        (drawn.0.origin.x.0, drawn.0.origin.y.0),
+        (0, -(SIDE as i32))
+    );
     drawn.is_near(0, 0, RED);
     drawn.is_near(99, 99, RED);
 }
@@ -101,13 +109,26 @@ fn shapes_are_blended_moved_and_clipped() {
 #[test]
 fn emoji_in_text_come_from_the_font_with_colours() {
     let system = CosmicTextSystem::new_without_system_fonts("Quire Test Letters");
-    let fonts = [&include_bytes!("letters.ttf")[..], include_bytes!("colours.ttf")];
+    let fonts = [
+        &include_bytes!("letters.ttf")[..],
+        include_bytes!("colours.ttf"),
+    ];
     system.add_fonts(fonts.map(Cow::Borrowed).into()).unwrap();
     let font_id = system.font_id(&font("Quire Test Letters")).unwrap();
     let is_coloured = |text: &str| -> Vec<bool> {
-        let line = system.layout_line(text, px(20.), &[FontRun { len: text.len(), font_id }]);
+        let line = system.layout_line(
+            text,
+            px(20.),
+            &[FontRun {
+                len: text.len(),
+                font_id,
+            }],
+        );
         assert_eq!(line.len, text.len());
-        line.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| glyph.is_emoji)).collect()
+        line.runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.is_emoji))
+            .collect()
     };
     // The font of the text has the face and the heart too.
     assert_eq!(is_coloured("m😀m"), [false, true, false]);

@@ -5,16 +5,16 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, Render, SharedString, UTF16Selection, Window, canvas, div, prelude::*, size,
+    canvas, div, prelude::*, size, App, Bounds, ClipboardItem, Context, CursorStyle,
+    ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, SharedString, UTF16Selection, Window,
 };
-use quire_core::{Block, RichText};
 use quire_core::edit::{Document, Pos, Unit};
+use quire_core::{Block, RichText};
 
 use crate::follow::follow;
 use crate::keys::*;
-use crate::line::{Laid, Look, text_line};
+use crate::line::{text_line, Laid, Look};
 use crate::menu::Menu;
 use crate::spelling::{self, Mend, Spelling};
 use crate::system;
@@ -383,7 +383,8 @@ impl Render for Field {
         let slot = self.laid.clone();
         let typed = self.typed.filter(|at| focused && *at == selection.head.at);
         let wrong = if self.spelled {
-            self.spelling.wrong((), self.rich(), typed, cx.entity_id(), cx)
+            self.spelling
+                .wrong((), self.rich(), typed, cx.entity_id(), cx)
         } else {
             Vec::new()
         };
@@ -397,7 +398,11 @@ impl Render for Field {
             .report(move |laid| *slot.borrow_mut() = Some(laid));
         // Without the keys, it shows how it starts.
         let seen = if focused { selection.head.at } else { 0 };
-        let line = if self.single { line.scrolled(self.scroll.clone(), seen) } else { line };
+        let line = if self.single {
+            line.scrolled(self.scroll.clone(), seen)
+        } else {
+            line
+        };
         let entity = cx.entity();
         let focus = self.focus.clone();
         div()

@@ -20,8 +20,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{AnyThread, sel};
 use objc2_core_spotlight::{
-    CSSearchableIndex, CSSearchableItem, CSSearchableItemActionType, CSSearchableItemActivityIdentifier,
-    CSSearchableItemAttributeSet,
+    CSSearchableIndex, CSSearchableItem, CSSearchableItemActionType,
+    CSSearchableItemActivityIdentifier, CSSearchableItemAttributeSet,
 };
 use objc2_foundation::{NSArray, NSBundle, NSError, NSString, NSUserActivity};
 use objc2_uniform_type_identifiers::UTTypeText;
@@ -68,13 +68,24 @@ impl Spotlight {
         if !unsafe { CSSearchableIndex::isIndexingAvailable() } {
             return None;
         }
-        let text = file().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default();
+        let text = file()
+            .and_then(|file| fs::read_to_string(file).ok())
+            .unwrap_or_default();
         let json: Json = serde_json::from_str(&text).unwrap_or_default();
-        let whole = json["whole"].as_str().and_then(|day| day.parse::<NaiveDate>().ok());
-        let whole = whole.filter(|day| (0..DAYS).contains(&(Local::now().date_naive() - *day).num_days()));
+        let whole = json["whole"]
+            .as_str()
+            .and_then(|day| day.parse::<NaiveDate>().ok());
+        let whole =
+            whole.filter(|day| (0..DAYS).contains(&(Local::now().date_naive() - *day).num_days()));
         let pages = json["pages"].as_object().into_iter().flatten();
         // Those that are too old are still known to be there, for when they are to go.
-        let mark = |mark: &Json| if whole.is_some() { mark.as_u64().unwrap_or(0) } else { 0 };
+        let mark = |mark: &Json| {
+            if whole.is_some() {
+                mark.as_u64().unwrap_or(0)
+            } else {
+                0
+            }
+        };
         Some(Self {
             index: unsafe { CSSearchableIndex::defaultSearchableIndex() },
             known: pages.map(|(page, own)| (page.clone(), mark(own))).collect(),
@@ -112,18 +123,27 @@ impl Spotlight {
             .filter(|node| !workspace.is_template(&node.row.id))
             .map(|node| (node.row.id.as_str(), mark(node, workspace)))
             .collect();
-        let gone: Vec<String> =
-            self.known.keys().filter(|page| !marks.contains_key(page.as_str())).cloned().collect();
+        let gone: Vec<String> = self
+            .known
+            .keys()
+            .filter(|page| !marks.contains_key(page.as_str()))
+            .cloned()
+            .collect();
         if !gone.is_empty() {
             let names: Vec<_> = gone.iter().map(|page| NSString::from_str(page)).collect();
             let names = NSArray::from_retained_slice(&names);
             unsafe {
                 self.index
-                    .deleteSearchableItemsWithIdentifiers_completionHandler(&names, Some(&self.done()));
+                    .deleteSearchableItemsWithIdentifiers_completionHandler(
+                        &names,
+                        Some(&self.done()),
+                    );
             }
             self.known.retain(|page, _| !gone.contains(page));
         }
-        let mut new = marks.into_iter().filter(|(page, mark)| self.known.get(*page) != Some(mark));
+        let mut new = marks
+            .into_iter()
+            .filter(|(page, mark)| self.known.get(*page) != Some(mark));
         let some: Vec<(&str, u64)> = new.by_ref().take(MOST).collect();
         let more = new.next().is_some();
         if !some.is_empty() {
@@ -131,9 +151,11 @@ impl Spotlight {
             let items: Vec<_> = nodes.map(|node| item(node, workspace)).collect();
             let items = NSArray::from_retained_slice(&items);
             unsafe {
-                self.index.indexSearchableItems_completionHandler(&items, Some(&self.done()));
+                self.index
+                    .indexSearchableItems_completionHandler(&items, Some(&self.done()));
             }
-            self.known.extend(some.iter().map(|(page, mark)| ((*page).to_owned(), *mark)));
+            self.known
+                .extend(some.iter().map(|(page, mark)| ((*page).to_owned(), *mark)));
         }
         if !more && !(some.is_empty() && gone.is_empty()) {
             self.whole = self.whole.or_else(|| Some(Local::now().date_naive()));
@@ -146,7 +168,11 @@ impl Spotlight {
 /// The pages that a page is in, as `Quire › Release Notes`.
 fn place(node: &Node, workspace: &Workspace) -> String {
     let above = workspace.ancestors(&node.row.id);
-    above.iter().map(|node| node.title()).collect::<Vec<_>>().join(" › ")
+    above
+        .iter()
+        .map(|node| node.title())
+        .collect::<Vec<_>>()
+        .join(" › ")
 }
 
 /// Stands for all that Spotlight is told of a page.
@@ -165,10 +191,19 @@ fn words(blocks: &[Block]) -> String {
             break;
         }
         let texts: Vec<&str> = match &block.kind {
-            BlockKind::Table(table) => table.rows.iter().flatten().map(|cell| cell.as_str()).collect(),
+            BlockKind::Table(table) => table
+                .rows
+                .iter()
+                .flatten()
+                .map(|cell| cell.as_str())
+                .collect(),
             _ => vec![block.text.as_str()],
         };
-        for text in texts.into_iter().map(str::trim).filter(|text| !text.is_empty()) {
+        for text in texts
+            .into_iter()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
             if !out.is_empty() {
                 out.push('\n');
             }
@@ -182,11 +217,19 @@ fn words(blocks: &[Block]) -> String {
 fn line(place: &str, words: &str) -> String {
     let start: String = words.replace('\n', " ").chars().take(LINE).collect();
     let parts = [place, start.trim()];
-    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" — ")
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" — ")
 }
 
 fn item(node: &Node, workspace: &Workspace) -> Retained<CSSearchableItem> {
-    let words = if node.is_database() { node.body.clone() } else { words(&workspace.blocks(&node.row.id)) };
+    let words = if node.is_database() {
+        node.body.clone()
+    } else {
+        words(&workspace.blocks(&node.row.id))
+    };
     let title = NSString::from_str(node.title());
     let edited = node.row.edited;
     // SAFETY: These only set what the item says, all of the types that it declares.
@@ -197,9 +240,14 @@ fn item(node: &Node, workspace: &Workspace) -> Retained<CSSearchableItem> {
         );
         about.setTitle(Some(&title));
         about.setDisplayName(Some(&title));
-        about.setContentDescription(Some(&NSString::from_str(&line(&place(node, workspace), &words))));
+        about.setContentDescription(Some(&NSString::from_str(&line(
+            &place(node, workspace),
+            &words,
+        ))));
         about.setTextContent(Some(&NSString::from_str(&words)));
-        about.setContentModificationDate(Some(&moment(edited.date.and_time(edited.time.unwrap_or_default()))));
+        about.setContentModificationDate(Some(&moment(
+            edited.date.and_time(edited.time.unwrap_or_default()),
+        )));
         let item = CSSearchableItem::initWithUniqueIdentifier_domainIdentifier_attributeSet(
             CSSearchableItem::alloc(),
             Some(&NSString::from_str(&node.row.id)),
@@ -221,7 +269,10 @@ impl Library {
         spotlight.soon = Some(cx.spawn(async move |library, cx| {
             cx.background_executor().timer(SOON).await;
             let update = |library: &mut Library, _: &mut Context<Library>| {
-                library.spotlight.as_mut().is_some_and(|spotlight| spotlight.update(&library.workspace))
+                library
+                    .spotlight
+                    .as_mut()
+                    .is_some_and(|spotlight| spotlight.update(&library.workspace))
             };
             while library.update(cx, update).unwrap_or(false) {
                 cx.background_executor().timer(PAUSE).await;
@@ -233,8 +284,13 @@ impl Library {
 // ---------------------------------------------------------------- what was clicked
 
 type Tell = Box<dyn Fn(&str) + Send + Sync>;
-type Continue =
-    unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject, &NSUserActivity, *mut AnyObject) -> Bool;
+type Continue = unsafe extern "C-unwind" fn(
+    &AnyObject,
+    Sel,
+    *mut AnyObject,
+    &NSUserActivity,
+    *mut AnyObject,
+) -> Bool;
 
 static TELL: OnceLock<Tell> = OnceLock::new();
 
@@ -265,7 +321,12 @@ unsafe extern "C-unwind" fn go_on(
     activity: &NSUserActivity,
     _: *mut AnyObject,
 ) -> Bool {
-    let (found, key) = unsafe { (CSSearchableItemActionType, CSSearchableItemActivityIdentifier) };
+    let (found, key) = unsafe {
+        (
+            CSSearchableItemActionType,
+            CSSearchableItemActivityIdentifier,
+        )
+    };
     if *activity.activityType() != *found {
         return Bool::NO;
     }
@@ -295,7 +356,10 @@ mod tests {
             Block::new(BlockKind::Table(table), ""),
         ];
         assert_eq!(words(&blocks), "First\nleft\nright");
-        assert_eq!(line("Quire › Bugs", "First\nleft"), "Quire › Bugs — First left");
+        assert_eq!(
+            line("Quire › Bugs", "First\nleft"),
+            "Quire › Bugs — First left"
+        );
         assert_eq!(line("", "First"), "First");
         assert_eq!(line("Quire", ""), "Quire");
     }

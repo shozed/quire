@@ -7,7 +7,11 @@ use std::path::PathBuf;
 pub const MAC: bool = cfg!(target_os = "macos");
 
 /// What the folders of the app are called on Linux. One that is worked on has others than the one that is used.
-pub const NAME: &str = if cfg!(debug_assertions) { "quire-devel" } else { "quire" };
+pub const NAME: &str = if cfg!(debug_assertions) {
+    "quire-devel"
+} else {
+    "quire"
+};
 
 /// The folder for what the app remembers on this computer.
 pub fn home() -> Option<PathBuf> {
@@ -22,12 +26,16 @@ pub fn home() -> Option<PathBuf> {
 
 /// One of the folders of the XDG specification: what `variable` says, or else `usual` in the home folder.
 pub fn folder(variable: &str, usual: &str) -> Option<PathBuf> {
-    let own = env::var_os(variable).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let own = env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute());
     own.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(usual)))
 }
 
 /// A program, if it is there.
 pub fn program(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
-    env::split_paths(&path).map(|place| place.join(name)).find(|file| file.is_file())
+    env::split_paths(&path)
+        .map(|place| place.join(name))
+        .find(|file| file.is_file())
 }

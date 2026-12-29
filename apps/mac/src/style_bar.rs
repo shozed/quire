@@ -90,7 +90,9 @@ pub fn place(selected: Bounds<Pixels>, width: f32, page: Bounds<Pixels>) -> Opti
         highest
     };
     let left = selected.center().x - px(width / 2.);
-    let left = left.min(page.right() - SIDE - px(width)).max(page.left() + SIDE);
+    let left = left
+        .min(page.right() - SIDE - px(width))
+        .max(page.left() + SIDE);
     Some(point(left.round(), top.round()))
 }
 
@@ -214,7 +216,9 @@ impl Face {
         let NSRect { origin, size } = slot;
         let (left, up) = ((size.width - ICON) / 2., (size.height - ICON) / 2.);
         let into = rect(origin.x + left, origin.y + up, ICON, ICON);
-        self.ivars().icons.draw(&Icon::Plain(symbol), into, TEXT, color);
+        self.ivars()
+            .icons
+            .draw(&Icon::Plain(symbol), into, TEXT, color);
     }
 
     /// Draws the letter that shows a colour, higher by `up` than the middle of a button.
@@ -236,7 +240,12 @@ impl Face {
             slot.origin.y + slot.size.height / 2.,
         );
         let fill = |paint: Paint, (width, high): (f64, f64), down: f64, corner: f64| {
-            let area = rect(middle.x - width / 2., middle.y - down - high / 2., width, high);
+            let area = rect(
+                middle.x - width / 2.,
+                middle.y - down - high / 2.,
+                width,
+                high,
+            );
             painted(paint).setFill();
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, corner, corner).fill();
         };
@@ -268,7 +277,8 @@ impl Face {
                 let area = rect(origin.x + 1., up, size.width - 2., HOVER);
                 let corner = HOVER / 2.;
                 label.colorWithAlphaComponent(0.08).setFill();
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, corner, corner).fill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, corner, corner)
+                    .fill();
             }
             // The one that the pointer is over is parted from the others by what is behind it.
             let next = hovered.is_some_and(|hovered| hovered == index || hovered == index + 1);
@@ -277,7 +287,11 @@ impl Face {
                 let left = origin.x + size.width - 0.5;
                 NSBezierPath::fillRect(rect(left, (size.height - LINE) / 2., 1., LINE));
             }
-            let color = if button.on { &NSColor::controlAccentColor() } else { &label };
+            let color = if button.on {
+                &NSColor::controlAccentColor()
+            } else {
+                &label
+            };
             self.draw_sign(button.sign, slot(index), color);
         }
     }
@@ -324,7 +338,9 @@ impl StyleBar {
         let panel = panel(self);
         if parts.glass.frame() != panel {
             parts.glass.setFrame(panel);
-            parts.face.setFrame(rect(0., 0., panel.size.width, panel.size.height));
+            parts
+                .face
+                .setFrame(rect(0., 0., panel.size.width, panel.size.height));
             cast_shadow(&parts.shade, self, f64::from(HEIGHT) / 2., 0.12);
         }
         if *parts.face.ivars().contents.borrow() != contents {

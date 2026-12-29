@@ -30,7 +30,11 @@ impl Sight {
     }
 
     fn walk(&mut self, root: &Path, folder: &Path) {
-        for entry in fs::read_dir(root.join(folder)).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(root.join(folder))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let name = entry.file_name();
             if name.to_string_lossy().starts_with('.') {
                 continue;
@@ -42,7 +46,10 @@ impl Sight {
                 self.walk(root, &path);
             }
             let about = about.filter(|about| !about.is_dir());
-            self.0.insert(path, about.map(|about| (about.len(), about.modified().ok())));
+            self.0.insert(
+                path,
+                about.map(|about| (about.len(), about.modified().ok())),
+            );
         }
     }
 
@@ -54,7 +61,10 @@ impl Sight {
         if !self.0.keys().eq(before.0.keys()) {
             return Some(Change::More);
         }
-        let changed = self.0.iter().filter(|(path, about)| before.0.get(*path) != Some(*about));
+        let changed = self
+            .0
+            .iter()
+            .filter(|(path, about)| before.0.get(*path) != Some(*about));
         let changed: Vec<&PathBuf> = changed.map(|(path, _)| path).collect();
         if changed.len() > MOST {
             return Some(Change::More);

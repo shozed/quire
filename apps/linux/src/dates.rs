@@ -5,17 +5,17 @@ use std::rc::Rc;
 
 use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, Pixels, Render, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    div, prelude::*, px, AnyElement, App, Context, Entity, Focusable, Pixels, Render, SharedString,
+    Subscription, Window,
 };
 use native_theme_gpui::widgets::Switch;
-use quire_core::date::{DateRange, Remind, Repeat, Stamp, month_grid};
+use quire_core::date::{month_grid, DateRange, Remind, Repeat, Stamp};
 
-use crate::controls::{text, button, drop_down, field_look, text_box, tool};
+use crate::controls::{button, drop_down, field_look, text, text_box, tool};
 use crate::field::{Field, FieldEvent};
 use crate::float::{self, Floating, Side, SurfaceAnchor};
 use crate::menu::Menu;
-use crate::month::{Step, first_of};
+use crate::month::{first_of, Step};
 use crate::theme;
 use crate::timing::{self, Timing};
 
@@ -28,7 +28,11 @@ pub use paired::*;
 /// A quarter of an hour later or earlier, on the quarters, round at midnight.
 fn quarter(time: NaiveTime, later: bool) -> NaiveTime {
     let minutes = time.hour() * 60 + time.minute();
-    let to = if later { (minutes / 15 + 1) * 15 } else { minutes.div_ceil(15) * 15 + 24 * 60 - 15 };
+    let to = if later {
+        (minutes / 15 + 1) * 15
+    } else {
+        minutes.div_ceil(15) * 15 + 24 * 60 - 15
+    };
     let to = to % (24 * 60);
     NaiveTime::from_hms_opt(to / 60, to % 60, 0).unwrap_or(time)
 }
@@ -68,8 +72,7 @@ pub struct DatePicker {
     view: Entity<Picker>,
 }
 
-impl DatePicker {
-}
+impl DatePicker {}
 
 struct Picker {
     field: Entity<Field>,
@@ -99,10 +102,17 @@ impl Picker {
     ) -> Self {
         let text = range.map(as_typed).unwrap_or_default();
         let mut field = |text: &str, hint: &'static str| {
-            cx.new(|cx| Field::new(text, field_look(), window, cx).placeholder(hint).single())
+            cx.new(|cx| {
+                Field::new(text, field_look(), window, cx)
+                    .placeholder(hint)
+                    .single()
+            })
         };
-        let (field, from, until) =
-            (field(&text, "31/01/2026, or “tomorrow”"), field("", "18:00"), field("", "18:00"));
+        let (field, from, until) = (
+            field(&text, "31/01/2026, or “tomorrow”"),
+            field("", "18:00"),
+            field("", "18:00"),
+        );
         field.update(cx, |field, cx| field.caret_to_end(cx));
         let events = [
             cx.subscribe_in(&field, window, Self::field_event),
@@ -189,10 +199,13 @@ impl Picker {
             .when(within, |cell| cell.bg(theme::accent().opacity(0.16)))
             .when(is_end, |cell| cell.bg(theme::accent()))
             .when(!is_end && !within, |cell| {
-                cell.hover(|cell| cell.bg(theme::hover())).active(|cell| cell.bg(theme::pressed()))
+                cell.hover(|cell| cell.bg(theme::hover()))
+                    .active(|cell| cell.bg(theme::pressed()))
             })
             // The field keeps the keys.
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
             .on_click(cx.listener(move |picker, _, window, cx| {
                 let range = day_picked(picker.range, day);
                 picker.pick(Some(range), window, cx);
@@ -212,19 +225,45 @@ impl Picker {
                 });
             }
         };
-        let title = div().flex_1().pl(px(8.)).font_weight(gpui::FontWeight::SEMIBOLD);
+        let title = div()
+            .flex_1()
+            .pl(px(8.))
+            .font_weight(gpui::FontWeight::SEMIBOLD);
         let bar = div()
             .flex()
             .items_center()
             .child(title.child(self.month.format("%B %Y").to_string()))
-            .child(tool("date-earlier", "chevron.left", "Previous month", true, turn(Step::Back)))
-            .child(tool("date-later", "chevron.right", "Next month", true, turn(Step::Onward)));
+            .child(tool(
+                "date-earlier",
+                "chevron.left",
+                "Previous month",
+                true,
+                turn(Step::Back),
+            ))
+            .child(tool(
+                "date-later",
+                "chevron.right",
+                "Next month",
+                true,
+                turn(Step::Onward),
+            ));
         let names = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(|name| {
-            div().flex_1().flex().justify_center().text_size(px(12.)).text_color(theme::secondary()).child(name)
+            div()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(theme::secondary())
+                .child(name)
         });
         let weeks: Vec<_> = month_grid(self.month.year(), self.month.month())
             .into_iter()
-            .map(|week| div().flex().gap(px(2.)).children(week.map(|day| self.draw_day(day, cx))))
+            .map(|week| {
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .children(week.map(|day| self.draw_day(day, cx)))
+            })
             .collect();
         div()
             .flex()
@@ -244,9 +283,12 @@ impl Picker {
     ) -> AnyElement {
         let picker = cx.entity();
         let switch = Switch::new(id).checked(on).accessibility_label(name);
-        Self::line(name, switch.on_change(move |_, window, cx| {
-            picker.update(cx, |picker, cx| act(picker, window, cx));
-        }))
+        Self::line(
+            name,
+            switch.on_change(move |_, window, cx| {
+                picker.update(cx, |picker, cx| act(picker, window, cx));
+            }),
+        )
     }
 }
 
@@ -261,30 +303,50 @@ impl Render for Picker {
             (true, Some(_)) => "Starts",
             (true, None) => "At",
         };
-        let from = start.time.map(|_| Self::line(first, time(&self.from, window, cx)));
+        let from = start
+            .time
+            .map(|_| Self::line(first, time(&self.from, window, cx)));
         let until = end.and_then(|end| end.time);
         let until = until.map(|_| Self::line("Ends", time(&self.until, window, cx)));
         let switches = self.whole.then(|| {
-            let has_end = Self::switch("date-end", "End Date", end.is_some(), cx, |picker, window, cx| {
-                picker.pick(Some(end_toggled(picker.range())), window, cx);
-            });
-            let has_time = Self::switch("date-time", "Time", start.time.is_some(), cx, |picker, window, cx| {
-                let range = time_toggled(picker.range());
-                picker.pick(Some(range), window, cx);
-                // The time is only a first guess, so another can be typed at once.
-                if range.start.time.is_some() {
-                    window.focus(&picker.from.focus_handle(cx), cx);
-                    picker.from.update(cx, |field, cx| field.select_all(cx));
-                }
-            });
+            let has_end = Self::switch(
+                "date-end",
+                "End Date",
+                end.is_some(),
+                cx,
+                |picker, window, cx| {
+                    picker.pick(Some(end_toggled(picker.range())), window, cx);
+                },
+            );
+            let has_time = Self::switch(
+                "date-time",
+                "Time",
+                start.time.is_some(),
+                cx,
+                |picker, window, cx| {
+                    let range = time_toggled(picker.range());
+                    picker.pick(Some(range), window, cx);
+                    // The time is only a first guess, so another can be typed at once.
+                    if range.start.time.is_some() {
+                        window.focus(&picker.from.focus_handle(cx), cx);
+                        picker.from.update(cx, |field, cx| field.select_all(cx));
+                    }
+                },
+            );
             [has_end, has_time]
         });
         let due = self.due.map(|due| {
-            let rule = div().h(px(1.)).my(px(4.)).mx(-MARGIN).bg(theme::separator());
+            let rule = div()
+                .h(px(1.))
+                .my(px(4.))
+                .mx(-MARGIN)
+                .bg(theme::separator());
             div()
                 .child(rule)
                 .child(self.draw_menu(false, due, cx))
-                .when(due.doable, |lines| lines.child(self.draw_menu(true, due, cx)))
+                .when(due.doable, |lines| {
+                    lines.child(self.draw_menu(true, due, cx))
+                })
         });
         let clear = self.whole.then(|| {
             let clear = button("date-clear", "Clear")
@@ -339,9 +401,15 @@ mod tests {
         let today = Stamp::today().date;
         let tomorrow = Stamp::day(today + Days::new(1));
         assert_eq!(read(" Tomorrow "), Some(DateRange::on(tomorrow)));
-        let evening = Stamp { time: NaiveTime::from_hms_opt(18, 0, 0), ..tomorrow };
+        let evening = Stamp {
+            time: NaiveTime::from_hms_opt(18, 0, 0),
+            ..tomorrow
+        };
         assert_eq!(read("tomorrow 18:00"), Some(DateRange::on(evening)));
-        let range = DateRange { start: Stamp::day(today), end: Some(evening) };
+        let range = DateRange {
+            start: Stamp::day(today),
+            end: Some(evening),
+        };
         assert_eq!(read("today to tomorrow 18:00"), Some(range));
         assert_eq!(read("tomorrow evening"), None);
     }
@@ -350,7 +418,10 @@ mod tests {
     fn a_time_is_added_to_both_ends_and_taken_from_both() {
         for (plain, timed) in [
             ("01/03/2026", "01/03/2026 09:00"),
-            ("01/03/2026 → 04/03/2026", "01/03/2026 09:00 → 04/03/2026 09:00"),
+            (
+                "01/03/2026 → 04/03/2026",
+                "01/03/2026 09:00 → 04/03/2026 09:00",
+            ),
         ] {
             let with = time_toggled(read(plain).unwrap());
             assert_eq!(as_typed(with), timed);
@@ -382,9 +453,18 @@ mod tests {
     fn within_a_day_no_end_comes_before_its_start() {
         let range = read("01/03/2026 09:00 → 01/03/2026 10:00").unwrap();
         let at = |hour| NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
-        assert_eq!(as_typed(timed(range, at(12), false)), "01/03/2026 12:00 → 01/03/2026 12:00");
-        assert_eq!(as_typed(timed(range, at(8), true)), "01/03/2026 08:00 → 01/03/2026 08:00");
-        assert_eq!(as_typed(timed(range, at(11), true)), "01/03/2026 09:00 → 01/03/2026 11:00");
+        assert_eq!(
+            as_typed(timed(range, at(12), false)),
+            "01/03/2026 12:00 → 01/03/2026 12:00"
+        );
+        assert_eq!(
+            as_typed(timed(range, at(8), true)),
+            "01/03/2026 08:00 → 01/03/2026 08:00"
+        );
+        assert_eq!(
+            as_typed(timed(range, at(11), true)),
+            "01/03/2026 09:00 → 01/03/2026 11:00"
+        );
     }
 
     #[test]

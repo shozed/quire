@@ -8,10 +8,10 @@ use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontDescriptorSystemDesignRounded, NSFontWeight,
-    NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
-    NSImageSymbolConfiguration, NSLineBreakMode, NSMutableParagraphStyle,
-    NSParagraphStyleAttributeName, NSStringDrawing,
+    NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontDescriptorSystemDesignRounded,
+    NSFontWeight, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
+    NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageSymbolConfiguration,
+    NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringDrawing,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use quire_core::Color;
@@ -47,7 +47,10 @@ pub fn icon_of(node: &Node, workspace: &Workspace) -> Icon {
 }
 
 pub fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
-    NSRect::new(NSPoint::new(x, y), NSSize::new(width.max(0.), height.max(0.)))
+    NSRect::new(
+        NSPoint::new(x, y),
+        NSSize::new(width.max(0.), height.max(0.)),
+    )
 }
 
 pub fn contains(rect: NSRect, point: NSPoint) -> bool {
@@ -97,13 +100,21 @@ fn written(font: &NSFont, color: &NSColor) -> Look {
 }
 
 pub fn symbol(name: &str, points: f64, color: &NSColor) -> Option<Retained<NSImage>> {
-    tinted(name, points, &NSImageSymbolConfiguration::configurationWithHierarchicalColor(color))
+    tinted(
+        name,
+        points,
+        &NSImageSymbolConfiguration::configurationWithHierarchicalColor(color),
+    )
 }
 
 /// Without the parts of it that are meant to be fainter.
 fn plain(name: &str, points: f64, color: &NSColor) -> Option<Retained<NSImage>> {
     let colors = NSArray::from_slice(&[color]);
-    tinted(name, points, &NSImageSymbolConfiguration::configurationWithPaletteColors(&colors))
+    tinted(
+        name,
+        points,
+        &NSImageSymbolConfiguration::configurationWithPaletteColors(&colors),
+    )
 }
 
 /// A disc with a tick on it.
@@ -113,11 +124,7 @@ pub fn checked(points: f64, tick: &NSColor, disc: &NSColor) -> Option<Retained<N
     tinted("checkmark.circle.fill", points, &tint)
 }
 
-fn tinted(
-    name: &str,
-    points: f64,
-    tint: &NSImageSymbolConfiguration,
-) -> Option<Retained<NSImage>> {
+fn tinted(name: &str, points: f64, tint: &NSImageSymbolConfiguration) -> Option<Retained<NSImage>> {
     let weight = unsafe { NSFontWeightRegular };
     let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(points, weight);
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?
@@ -178,7 +185,11 @@ impl Icons {
         let is_picture = matches!(icon, Icon::Picture(_));
         // Symbols keep their size; pictures fill the square, with what does not fit cut off.
         let (across, down) = (side / size.width, side / size.height);
-        let scale = if is_picture { across.max(down) } else { across.min(down).min(1.) };
+        let scale = if is_picture {
+            across.max(down)
+        } else {
+            across.min(down).min(1.)
+        };
         let (width, height) = (size.width * scale, size.height * scale);
         let at = rect(
             into.origin.x + (side - width) / 2.,

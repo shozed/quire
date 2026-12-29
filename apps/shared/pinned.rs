@@ -4,8 +4,8 @@
 //! lies over anything, what is under the mouse and what is seen there are always the same.
 
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, ScrollHandle, Window, point, px,
+    point, px, AnyElement, App, Bounds, ContentMask, Element, ElementId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, ScrollHandle, Window,
 };
 
 /// Where the column is in what scrolls, if nothing does.
@@ -29,12 +29,20 @@ impl Column {
 
     /// Something in the column.
     pub fn hold(&self, child: impl IntoElement) -> Pinned {
-        Pinned { child: child.into_any_element(), column: self.clone(), within: true }
+        Pinned {
+            child: child.into_any_element(),
+            column: self.clone(),
+            within: true,
+        }
     }
 
     /// Something beside it.
     pub fn beside(&self, child: impl IntoElement) -> Pinned {
-        Pinned { child: child.into_any_element(), column: self.clone(), within: false }
+        Pinned {
+            child: child.into_any_element(),
+            column: self.clone(),
+            within: false,
+        }
     }
 }
 
@@ -53,7 +61,9 @@ impl Pinned {
         let view = self.column.scroll.bounds();
         let from = point(view.left() + self.column.width, view.top() - px(10_000.));
         let to = point(view.right().max(from.x), view.bottom() + px(10_000.));
-        Some(ContentMask { bounds: Bounds::from_corners(from, to) })
+        Some(ContentMask {
+            bounds: Bounds::from_corners(from, to),
+        })
     }
 }
 
@@ -98,7 +108,11 @@ impl Element for Pinned {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let shift = if self.within { self.column.shift() } else { px(0.) };
+        let shift = if self.within {
+            self.column.shift()
+        } else {
+            px(0.)
+        };
         let mask = self.mask();
         window.with_content_mask(mask, |window| {
             window.with_element_offset(point(shift, px(0.)), |window| {

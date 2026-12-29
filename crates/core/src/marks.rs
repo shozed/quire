@@ -18,7 +18,13 @@ pub enum Emphasis {
 }
 
 impl Emphasis {
-    const ALL: [Emphasis; 5] = [Self::Strike, Self::Bold, Self::Italic, Self::Code, Self::Math];
+    const ALL: [Emphasis; 5] = [
+        Self::Strike,
+        Self::Bold,
+        Self::Italic,
+        Self::Code,
+        Self::Math,
+    ];
 
     fn sign(self) -> &'static str {
         match self {
@@ -101,18 +107,33 @@ pub fn around(block: &Block, touched: RangeInclusive<usize>) -> Vec<Mark> {
                 continue;
             }
             // What opens last closes first.
-            let opens = Mark { at: span.start, role: Role::Opens(emphasis) };
+            let opens = Mark {
+                at: span.start,
+                role: Role::Opens(emphasis),
+            };
             out.push(((span.start, 1, Reverse(span.end), Reverse(0), depth), opens));
-            let closes = Mark { at: span.end, role: Role::Closes(emphasis) };
-            out.push(((span.end, 0, Reverse(span.start), Reverse(depth), 0), closes));
+            let closes = Mark {
+                at: span.end,
+                role: Role::Closes(emphasis),
+            };
+            out.push((
+                (span.end, 0, Reverse(span.start), Reverse(depth), 0),
+                closes,
+            ));
         }
     }
     out.sort_by_key(|(order, _)| *order);
     let heading = match block.kind {
-        BlockKind::Heading { level, .. } => Some(Mark { at: 0, role: Role::Heading(level) }),
+        BlockKind::Heading { level, .. } => Some(Mark {
+            at: 0,
+            role: Role::Heading(level),
+        }),
         _ => None,
     };
-    heading.into_iter().chain(out.into_iter().map(|(_, mark)| mark)).collect()
+    heading
+        .into_iter()
+        .chain(out.into_iter().map(|(_, mark)| mark))
+        .collect()
 }
 
 #[cfg(test)]
@@ -144,7 +165,14 @@ mod tests {
 
     #[test]
     fn marks_nest() {
-        for source in ["***both***", "**a *b***", "***a** b*", "~~**`x`**~~", "**a *b* c**", "$x^2$"] {
+        for source in [
+            "***both***",
+            "**a *b***",
+            "***a** b*",
+            "~~**`x`**~~",
+            "**a *b* c**",
+            "$x^2$",
+        ] {
             let block = &markdown::read(source)[0];
             let mut text = block.text.as_str().to_owned();
             for mark in around(block, 0..=text.len()).into_iter().rev() {

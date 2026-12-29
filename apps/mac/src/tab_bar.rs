@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2::{available, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send,
+    sel,
+};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityElement, NSAccessibilityRadioButtonRole,
     NSAccessibilityTabGroupRole, NSAppearanceCustomization, NSAppearanceNameAqua,
@@ -72,7 +75,11 @@ pub struct Shown {
 
 #[derive(Clone, Copy)]
 enum Press {
-    Tab { index: usize, from: f64, moving: bool },
+    Tab {
+        index: usize,
+        from: f64,
+        moving: bool,
+    },
     Close(usize),
 }
 
@@ -446,13 +453,26 @@ impl TabBar {
         this.addSubview(&track);
         this.addSubview(&canvas);
         this.addSubview(&pill);
-        this.ivars().layers.set(Layers { track, shade, canvas, pill, front }).ok();
+        this.ivars()
+            .layers
+            .set(Layers {
+                track,
+                shade,
+                canvas,
+                pill,
+                front,
+            })
+            .ok();
         this.setAccessibilityRole(Some(unsafe { NSAccessibilityTabGroupRole }));
         this.setAccessibilityLabel(Some(&NSString::from_str("Tabs")));
         // Takes all the room the buttons leave it. The capsule finds its own place in that.
         this.setTranslatesAutoresizingMaskIntoConstraints(false);
-        this.heightAnchor().constraintEqualToConstant(HEIGHT).setActive(true);
-        this.widthAnchor().constraintGreaterThanOrEqualToConstant(100.).setActive(true);
+        this.heightAnchor()
+            .constraintEqualToConstant(HEIGHT)
+            .setActive(true);
+        this.widthAnchor()
+            .constraintGreaterThanOrEqualToConstant(100.)
+            .setActive(true);
         let wide = this.widthAnchor().constraintEqualToConstant(5000.);
         wide.setPriority(200.);
         wide.setActive(true);
@@ -528,7 +548,9 @@ impl TabBar {
     fn scene(&self) -> Scene {
         let shown = self.ivars().shown.borrow();
         let capsule = self.capsule();
-        let slots: Vec<NSRect> = (0..shown.faces.len()).map(|index| self.slot(index)).collect();
+        let slots: Vec<NSRect> = (0..shown.faces.len())
+            .map(|index| self.slot(index))
+            .collect();
         let still = Scene {
             capsule,
             pill: self.slot(shown.open),
@@ -564,10 +586,21 @@ impl TabBar {
 
     /// Puts the glass where the tabs are drawn.
     fn arrange(&self) {
-        let Some(Layers { track, shade, canvas, pill, front }) = self.ivars().layers.get() else {
+        let Some(Layers {
+            track,
+            shade,
+            canvas,
+            pill,
+            front,
+        }) = self.ivars().layers.get()
+        else {
             return;
         };
-        let Scene { capsule, pill: slot, .. } = self.scene();
+        let Scene {
+            capsule,
+            pill: slot,
+            ..
+        } = self.scene();
         // Not the bar itself, which the toolbar would give no room, and which moves the window.
         let hidden = !self.has_several();
         track.setHidden(hidden);
@@ -658,7 +691,15 @@ impl TabBar {
         self.close_button(self.slot(index)).is_some_and(|button| {
             // A little more than what is drawn.
             let NSRect { origin, size } = button;
-            contains(rect(origin.x - 3., origin.y - 3., size.width + 6., size.height + 6.), place)
+            contains(
+                rect(
+                    origin.x - 3.,
+                    origin.y - 3.,
+                    size.width + 6.,
+                    size.height + 6.,
+                ),
+                place,
+            )
         })
     }
 
@@ -721,7 +762,11 @@ impl TabBar {
         }
         let dark = self.is_dark();
         let label = |strength: f64| {
-            let strength = if shown.active { strength } else { strength * 0.6 };
+            let strength = if shown.active {
+                strength
+            } else {
+                strength * 0.6
+            };
             NSColor::labelColor().colorWithAlphaComponent(strength)
         };
         let hover = self.ivars().hover.get();
@@ -737,10 +782,13 @@ impl TabBar {
             let open = index == shown.open;
             let over = hover.filter(|(over, _)| *over == index);
             if !open && over.is_some() {
-                NSColor::labelColor().colorWithAlphaComponent(0.06).setFill();
+                NSColor::labelColor()
+                    .colorWithAlphaComponent(0.06)
+                    .setFill();
                 round(slot).fill();
             }
-            let beside = |other: usize| other == shown.open || hover.is_some_and(|(over, _)| over == other);
+            let beside =
+                |other: usize| other == shown.open || hover.is_some_and(|(over, _)| over == other);
             if index > 0 && !beside(index) && !beside(index - 1) {
                 NSColor::separatorColor().setFill();
                 NSBezierPath::fillRect(rect(slot.origin.x - 0.5, HEIGHT / 2. - 8., 1., 16.));
@@ -775,7 +823,11 @@ impl TabBar {
         let title = NSString::from_str(&face.title);
         let look = attributes(13., color);
         let wants = unsafe { title.sizeWithAttributes(Some(&look)) };
-        let width = if narrow { 0. } else { wants.width.ceil().min(room).max(0.) };
+        let width = if narrow {
+            0.
+        } else {
+            wants.width.ceil().min(room).max(0.)
+        };
         let whole = if narrow { ICON } else { ICON + GAP + width };
         let x = if narrow {
             origin.x + (size.width - whole) / 2.
@@ -785,7 +837,12 @@ impl TabBar {
         let square = rect(x, middle - ICON / 2., ICON, ICON);
         self.ivars().icons.draw(&face.icon, square, 13., color);
         if !narrow {
-            let line = rect(x + ICON + GAP, middle - wants.height / 2., width, wants.height);
+            let line = rect(
+                x + ICON + GAP,
+                middle - wants.height / 2.,
+                width,
+                wants.height,
+            );
             unsafe { title.drawInRect_withAttributes(line, Some(&look)) };
         }
     }

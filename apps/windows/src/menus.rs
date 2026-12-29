@@ -2,8 +2,8 @@
 
 use gpui::{Action, App, FocusHandle, Window};
 use gpui_winui::{
-    MenuBar, MenuBarItem, MenuFlyoutItem, MenuFlyoutItemBase as Entry, MenuFlyoutSeparator, MenuFlyoutSubItem,
-    ToggleMenuFlyoutItem,
+    MenuBar, MenuBarItem, MenuFlyoutItem, MenuFlyoutItemBase as Entry, MenuFlyoutSeparator,
+    MenuFlyoutSubItem, ToggleMenuFlyoutItem,
 };
 use quire_core::store::{Look, Typeface};
 
@@ -77,16 +77,51 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
     } else if action.is::<CheckForUpdates>() {
         here.updates
     } else if any!(
-        ToggleSmallText, ToggleFullWidth, FontSystem, FontSerif, FontMono, Bold, Italic, Underline,
-        Strikethrough, InlineCode, InlineEquation, AddLink, PlainText, Heading1, Heading2, Heading3, TodoList,
-        BulletList, NumberedList, ToggleList, CodeBlock, QuoteBlock, CalloutBlock, ToggleDone, Duplicate,
-        MoveUp, MoveDown, NextMisspelt
+        ToggleSmallText,
+        ToggleFullWidth,
+        FontSystem,
+        FontSerif,
+        FontMono,
+        Bold,
+        Italic,
+        Underline,
+        Strikethrough,
+        InlineCode,
+        InlineEquation,
+        AddLink,
+        PlainText,
+        Heading1,
+        Heading2,
+        Heading3,
+        TodoList,
+        BulletList,
+        NumberedList,
+        ToggleList,
+        CodeBlock,
+        QuoteBlock,
+        CalloutBlock,
+        ToggleDone,
+        Duplicate,
+        MoveUp,
+        MoveDown,
+        NextMisspelt
     ) {
         here.text
     } else if any!(
-        ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
-        NewSubpage, Reveal, ExportMarkdown, ExportHtml, ExportPdf,
-        ToggleTemplate, FindInPage, ReplaceInPage
+        ToggleFavorite,
+        EditIcon,
+        DuplicatePage,
+        MovePage,
+        CopyPageLink,
+        MoveToTrash,
+        NewSubpage,
+        Reveal,
+        ExportMarkdown,
+        ExportHtml,
+        ExportPdf,
+        ToggleTemplate,
+        FindInPage,
+        ReplaceInPage
     ) {
         here.page
     } else {
@@ -106,7 +141,10 @@ impl Rows<'_> {
         let act = move |window: &mut Window, cx: &mut App| {
             // The bar has taken the keys from the text that this is for. With them at something that went with
             // its page, nothing would hear of this.
-            let there = |focus: &&FocusHandle| root.as_ref().is_some_and(|root| root.contains(focus, window));
+            let there = |focus: &&FocusHandle| {
+                root.as_ref()
+                    .is_some_and(|root| root.contains(focus, window))
+            };
             if let Some(focus) = focus.as_ref().filter(there).or(root.as_ref()) {
                 window.focus(focus, cx);
             }
@@ -272,9 +310,17 @@ pub fn settings() -> &'static str {
 }
 
 fn star(favorite: bool) -> &'static str {
-    if favorite { "Remove from Favourites" } else { "Add to Favourites" }
+    if favorite {
+        "Remove from Favourites"
+    } else {
+        "Add to Favourites"
+    }
 }
 
 pub fn split(open: bool) -> &'static str {
-    if open { "Close Split View" } else { "Open Split View…" }
+    if open {
+        "Close Split View"
+    } else {
+        "Open Split View…"
+    }
 }

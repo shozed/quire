@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use chrono::{Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
+use chrono::{
+    Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Stamp {
@@ -57,7 +59,10 @@ impl Stamp {
             }
             None => (text, None),
         };
-        Some(Self { date: day(date)?, time })
+        Some(Self {
+            date: day(date)?,
+            time,
+        })
     }
 
     /// A date to filter by: one that `parse` reads, or one relative to `today`.
@@ -141,7 +146,8 @@ impl DateRange {
     }
 
     pub fn last_day(self) -> NaiveDate {
-        self.end.map_or(self.start.date, |end| end.date.max(self.start.date))
+        self.end
+            .map_or(self.start.date, |end| end.date.max(self.start.date))
     }
 
     /// The same time for as long, but starting on `day`.
@@ -183,7 +189,9 @@ impl DateRange {
             return format!("{} → {}", self.start.label(today), until.format("%H:%M"));
         }
         let shared = self.start.date.year() == end.date.year() && !end.is_near(today);
-        let start = self.start.written(today, if shared { "%-d %b" } else { "%-d %b %Y" });
+        let start = self
+            .start
+            .written(today, if shared { "%-d %b" } else { "%-d %b %Y" });
         format!("{start} → {}", end.label(today))
     }
 }
@@ -216,7 +224,13 @@ pub enum Span {
 }
 
 impl Span {
-    const ALL: [Self; 5] = [Self::Day, Self::Weekday, Self::Week, Self::Month, Self::Year];
+    const ALL: [Self; 5] = [
+        Self::Day,
+        Self::Weekday,
+        Self::Week,
+        Self::Month,
+        Self::Year,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -334,7 +348,8 @@ impl Remind {
             Remind::Before(DAY),
             Remind::Before(WEEK),
         ];
-        const WHOLE_DAY: [Remind; 3] = [Remind::Before(0), Remind::Before(DAY), Remind::Before(WEEK)];
+        const WHOLE_DAY: [Remind; 3] =
+            [Remind::Before(0), Remind::Before(DAY), Remind::Before(WEEK)];
         if timed { &ALL } else { &WHOLE_DAY }
     }
 
@@ -352,7 +367,11 @@ impl Remind {
             "week" => WEEK,
             _ => return None,
         };
-        count.parse::<u32>().ok()?.checked_mul(unit).map(Self::Before)
+        count
+            .parse::<u32>()
+            .ok()?
+            .checked_mul(unit)
+            .map(Self::Before)
     }
 
     pub fn label(self, timed: bool) -> String {
@@ -392,14 +411,23 @@ impl Remind {
 /// So many minutes in the largest unit that fits.
 fn units(minutes: u32) -> (u32, &'static str) {
     let units = [(WEEK, "week"), (DAY, "day"), (HOUR, "hour")];
-    let fits = units.into_iter().find(|(unit, _)| minutes > 0 && minutes % unit == 0);
+    let fits = units
+        .into_iter()
+        .find(|(unit, _)| minutes > 0 && minutes % unit == 0);
     fits.map_or((minutes, "minute"), |(unit, name)| (minutes / unit, name))
 }
 
 impl fmt::Display for Remind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::At(then) => write!(f, "{}", Stamp { date: then.date(), time: Some(then.time()) }),
+            Self::At(then) => write!(
+                f,
+                "{}",
+                Stamp {
+                    date: then.date(),
+                    time: Some(then.time())
+                }
+            ),
             Self::Before(minutes) => {
                 let (count, unit) = units(minutes);
                 write!(f, "{count} {unit}{}", if count == 1 { "" } else { "s" })
@@ -451,10 +479,20 @@ mod tests {
     #[test]
     fn typed_days_are_read_in_the_usual_ways() {
         let read = |text: &str| Stamp::parse_typed(text).map(|stamp| stamp.to_string());
-        for text in ["2026-05-12", "20260512", "12052026", "12/05/2026", "12/5/2026", " 20260512 "] {
+        for text in [
+            "2026-05-12",
+            "20260512",
+            "12052026",
+            "12/05/2026",
+            "12/5/2026",
+            " 20260512 ",
+        ] {
             assert_eq!(read(text).as_deref(), Some("2026-05-12"), "{text}");
         }
-        assert_eq!(read("12/05/2026 09:30").as_deref(), Some("2026-05-12T09:30"));
+        assert_eq!(
+            read("12/05/2026 09:30").as_deref(),
+            Some("2026-05-12T09:30")
+        );
         // 2011 has no twentieth month, so this is a day in November.
         assert_eq!(read("20112014").as_deref(), Some("2014-11-20"));
         assert_eq!(read("20101112").as_deref(), Some("2010-11-12"));
@@ -486,7 +524,10 @@ mod tests {
         assert_eq!(label("2026-12-30/2027-01-02"), "30 Dec 2026 → 2 Jan 2027");
         assert_eq!(label("2026-12-01/2026-12-23"), "1 Dec 2026 → Tomorrow");
         assert_eq!(label("2026-12-22/2026-12-28"), "Today → 28 Dec 2026");
-        assert_eq!(label("2026-08-01T14:00/2026-08-01T15:30"), "1 Aug 2026 14:00 → 15:30");
+        assert_eq!(
+            label("2026-08-01T14:00/2026-08-01T15:30"),
+            "1 Aug 2026 14:00 → 15:30"
+        );
     }
 
     #[test]
@@ -506,7 +547,11 @@ mod tests {
         let next = |rule: &str, from: &str, today: &str| {
             let range = DateRange::parse(from).unwrap();
             let today = Stamp::parse(today).unwrap().date;
-            Repeat::parse(rule).unwrap().next(range, today).unwrap().to_string()
+            Repeat::parse(rule)
+                .unwrap()
+                .next(range, today)
+                .unwrap()
+                .to_string()
         };
         assert_eq!(next("day", "2026-12-22", "2026-12-22"), "2026-12-23");
         // Done early or late, it goes by the day it was due, but not to one that has been.
@@ -516,7 +561,10 @@ mod tests {
         assert_eq!(next("weekday", "2026-12-25", "2026-12-25"), "2026-12-28");
         assert_eq!(next("month", "2026-01-31", "2026-01-31"), "2026-02-28");
         assert_eq!(next("month", "2026-01-31", "2026-03-10"), "2026-03-31");
-        assert_eq!(next("year", "2028-02-29T10:00", "2028-03-01"), "2029-02-28T10:00");
+        assert_eq!(
+            next("year", "2028-02-29T10:00", "2028-03-01"),
+            "2029-02-28T10:00"
+        );
         let days = next("2 weeks", "2026-12-22/2026-12-24", "2026-12-22");
         assert_eq!(days, "2027-01-05/2027-01-07");
     }
@@ -532,18 +580,35 @@ mod tests {
         assert_eq!(Repeat::parse("10 days").unwrap().label(), "Every 10 Days");
         assert_eq!(Repeat::parse("0 days"), None);
         assert_eq!(Repeat::parse("now and then"), None);
-        assert_eq!(Remind::parse("90 minutes").unwrap().label(true), "90 Minutes Before");
+        assert_eq!(
+            Remind::parse("90 minutes").unwrap().label(true),
+            "90 Minutes Before"
+        );
         assert_eq!(Remind::Before(24 * 60).label(false), "1 Day Before");
         assert_eq!(Remind::parse("soon"), None);
-        let when = |minutes, start| Remind::Before(minutes).when(Stamp::parse(start).unwrap()).unwrap().to_string();
+        let when = |minutes, start| {
+            Remind::Before(minutes)
+                .when(Stamp::parse(start).unwrap())
+                .unwrap()
+                .to_string()
+        };
         assert_eq!(when(10, "2026-12-22T00:05"), "2026-12-21 23:55:00");
         assert_eq!(when(24 * 60, "2026-12-22"), "2026-12-21 09:00:00");
 
         let then = Remind::parse("2026-12-20T18:30").unwrap();
-        assert_eq!((then.to_string(), then.label(false)), ("2026-12-20T18:30".into(), "20 Dec 2026 18:30".into()));
+        assert_eq!(
+            (then.to_string(), then.label(false)),
+            ("2026-12-20T18:30".into(), "20 Dec 2026 18:30".into())
+        );
         let told = then.when(Stamp::parse("2026-12-22").unwrap()).unwrap();
         assert_eq!(told.to_string(), "2026-12-20 18:30:00");
-        assert_eq!(then.moved(TimeDelta::days(7)).to_string(), "2026-12-27T18:30");
-        assert_eq!(Remind::parse("2026-12-20").unwrap().to_string(), "2026-12-20T09:00");
+        assert_eq!(
+            then.moved(TimeDelta::days(7)).to_string(),
+            "2026-12-27T18:30"
+        );
+        assert_eq!(
+            Remind::parse("2026-12-20").unwrap().to_string(),
+            "2026-12-20T09:00"
+        );
     }
 }

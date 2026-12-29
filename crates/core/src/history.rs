@@ -48,7 +48,11 @@ impl Picture {
         // All that could be, so that one its filters no longer let through is not taken for gone.
         let rows = workspace.within_reach(id);
         let rows = rows.iter().map(|row| (row.id.clone(), Kept::of(row)));
-        Some(Self { id: id.to_owned(), database, rows: rows.collect() })
+        Some(Self {
+            id: id.to_owned(),
+            database,
+            rows: rows.collect(),
+        })
     }
 
     pub fn id(&self) -> &str {
@@ -73,17 +77,27 @@ struct Step {
 
 impl Step {
     fn between(before: Picture, after: Picture) -> Option<Self> {
-        let ids = |rows: &[(String, Kept)]| -> Vec<String> { rows.iter().map(|(id, _)| id.clone()).collect() };
+        let ids = |rows: &[(String, Kept)]| -> Vec<String> {
+            rows.iter().map(|(id, _)| id.clone()).collect()
+        };
         let order = (ids(&before.rows), ids(&after.rows));
         let mut old: HashMap<String, Kept> = before.rows.into_iter().collect();
         let mut rows = Vec::new();
         for (row, now) in after.rows {
             let was = old.remove(&row);
             if was.as_ref() != Some(&now) {
-                rows.push(Change { row, before: was, after: Some(now) });
+                rows.push(Change {
+                    row,
+                    before: was,
+                    after: Some(now),
+                });
             }
         }
-        rows.extend(old.into_iter().map(|(row, was)| Change { row, before: Some(was), after: None }));
+        rows.extend(old.into_iter().map(|(row, was)| Change {
+            row,
+            before: Some(was),
+            after: None,
+        }));
         let step = Self {
             database: before.id,
             about: (before.database != after.database).then_some((before.database, after.database)),
@@ -100,7 +114,10 @@ impl Step {
 pub enum Scope<'a> {
     Database(&'a str),
     /// The properties of one row, on its page.
-    Row { database: &'a str, row: &'a str },
+    Row {
+        database: &'a str,
+        row: &'a str,
+    },
     /// The rows of several databases together.
     Rows(&'a [String]),
 }
@@ -150,7 +167,12 @@ impl History {
     }
 
     /// Takes back the last step, or does it again. Says whether there was one.
-    pub fn step(&mut self, workspace: &mut Workspace, scope: Scope, back: bool) -> io::Result<bool> {
+    pub fn step(
+        &mut self,
+        workspace: &mut Workspace,
+        scope: Scope,
+        back: bool,
+    ) -> io::Result<bool> {
         let (from, to) = if back {
             (&mut self.done, &mut self.undone)
         } else {
@@ -173,7 +195,9 @@ fn go(workspace: &mut Workspace, step: &Step, back: bool) -> io::Result<()> {
             result = done;
         }
     };
-    let gathers = workspace.node(&step.database).is_some_and(|node| node.gathers());
+    let gathers = workspace
+        .node(&step.database)
+        .is_some_and(|node| node.gathers());
     let there = |workspace: &Workspace, row: &str| {
         let node = workspace.node(row);
         node.is_some_and(|node| gathers || node.parent.as_deref() == Some(&step.database))
@@ -182,11 +206,17 @@ fn go(workspace: &mut Workspace, step: &Step, back: bool) -> io::Result<()> {
     let same_kind = |id: &str| {
         step.about.as_ref().is_none_or(|(before, after)| {
             let kinds = before.property(id).zip(after.property(id));
-            kinds.is_some_and(|(a, b)| std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind))
+            kinds.is_some_and(|(a, b)| {
+                std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
+            })
         })
     };
     for Change { row, before, after } in &step.rows {
-        match if back { (after, before) } else { (before, after) } {
+        match if back {
+            (after, before)
+        } else {
+            (before, after)
+        } {
             (Some(_), None) if there(workspace, row) => note(workspace.move_to_trash(row)),
             (None, Some(_)) if !there(workspace, row) => note(workspace.restore(row)),
             _ => {}
@@ -200,7 +230,11 @@ fn go(workspace: &mut Workspace, step: &Step, back: bool) -> io::Result<()> {
         }));
     }
     for Change { row, before, after } in &step.rows {
-        let (Some(from), Some(to)) = (if back { (after, before) } else { (before, after) }) else {
+        let (Some(from), Some(to)) = (if back {
+            (after, before)
+        } else {
+            (before, after)
+        }) else {
             continue;
         };
         if !there(workspace, row) {
@@ -210,8 +244,10 @@ fn go(workspace: &mut Workspace, step: &Step, back: bool) -> io::Result<()> {
             note(workspace.rename(row, &to.title));
         }
         let keys: HashSet<&String> = from.values.keys().chain(to.values.keys()).collect();
-        let differ: Vec<&String> =
-            keys.into_iter().filter(|key| from.values.get(*key) != to.values.get(*key)).collect();
+        let differ: Vec<&String> = keys
+            .into_iter()
+            .filter(|key| from.values.get(*key) != to.values.get(*key))
+            .collect();
         if differ.is_empty() && from.repeat == to.repeat && from.remind == to.remind {
             continue;
         }
@@ -267,7 +303,12 @@ mod tests {
             for title in ["a", "b", "c"] {
                 workspace.add_page(Some(&tasks), title).unwrap();
             }
-            Self { folder, workspace, history: History::default(), tasks }
+            Self {
+                folder,
+                workspace,
+                history: History::default(),
+                tasks,
+            }
         }
 
         fn change<T>(&mut self, act: impl FnOnce(&mut Workspace, &str) -> io::Result<T>) -> T {
@@ -283,11 +324,20 @@ mod tests {
         }
 
         fn row(&self, title: &str) -> String {
-            self.workspace.rows(&self.tasks).find(|row| row.title == title).unwrap().id.clone()
+            self.workspace
+                .rows(&self.tasks)
+                .find(|row| row.title == title)
+                .unwrap()
+                .id
+                .clone()
         }
 
         fn titles(&self) -> String {
-            self.workspace.rows(&self.tasks).map(|row| row.title.as_str()).collect::<Vec<_>>().join(" ")
+            self.workspace
+                .rows(&self.tasks)
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
         }
 
         /// What there is, as someone would find who opens the folder anew.
@@ -308,15 +358,29 @@ mod tests {
     fn a_note_that_a_base_no_longer_shows_is_not_gone() {
         let mut it = Try::new();
         let write = |name: &str, text: &str| std::fs::write(it.folder.join(name), text).unwrap();
-        write("Some.base", "filters: status == \"open\"\nviews:\n  - type: table\n    name: All\n    order: [file.name, status]\n");
+        write(
+            "Some.base",
+            "filters: status == \"open\"\nviews:\n  - type: table\n    name: All\n    order: [file.name, status]\n",
+        );
         write("One.md", "---\nstatus: open\n---\nText\n");
         let read = |it: &Try, name: &str| std::fs::read_to_string(it.folder.join(name)).unwrap();
         it.workspace.refresh().unwrap();
-        let some = it.workspace.nodes().find(|node| node.title() == "Some").unwrap().row.id.clone();
+        let some = it
+            .workspace
+            .nodes()
+            .find(|node| node.title() == "Some")
+            .unwrap()
+            .row
+            .id
+            .clone();
         it.tasks = some;
         let one = it.row("One");
-        let status = it.workspace.database(&it.tasks).unwrap().properties[1].id.clone();
-        it.change(|workspace, id| workspace.set_value_in(id, &one, &status, Value::Text("shut".into())));
+        let status = it.workspace.database(&it.tasks).unwrap().properties[1]
+            .id
+            .clone();
+        it.change(|workspace, id| {
+            workspace.set_value_in(id, &one, &status, Value::Text("shut".into()))
+        });
         assert_eq!(it.titles(), "");
         assert!(it.step(true));
         assert_eq!(read(&it, "One.md"), "---\nstatus: \"open\"\n---\nText\n");
@@ -348,7 +412,9 @@ mod tests {
         let mut states = vec![it.on_disk()];
         let mut text = String::new();
         it.change(|workspace, id| {
-            workspace.update_database(id, |data| text = data.add_property("Note", PropertyKind::Text))
+            workspace.update_database(id, |data| {
+                text = data.add_property("Note", PropertyKind::Text)
+            })
         });
         states.push(it.on_disk());
         let (a, b) = (it.row("a"), it.row("b"));
@@ -366,16 +432,22 @@ mod tests {
         states.push(it.on_disk());
         it.change(|workspace, id| {
             workspace.update_database(id, |data| {
-                data.property_mut(&text).unwrap().kind = PropertyKind::Number { format: Default::default() };
+                data.property_mut(&text).unwrap().kind = PropertyKind::Number {
+                    format: Default::default(),
+                };
             })
         });
         states.push(it.on_disk());
         it.change(|workspace, id| {
-            workspace.update_database(id, |data| data.property_mut(&text).unwrap().name = "Count".into())
+            workspace.update_database(id, |data| {
+                data.property_mut(&text).unwrap().name = "Count".into()
+            })
         });
         states.push(it.on_disk());
         it.change(|workspace, id| {
-            workspace.update_database(id, |data| data.properties.retain(|property| property.id != text))
+            workspace.update_database(id, |data| {
+                data.properties.retain(|property| property.id != text)
+            })
         });
         states.push(it.on_disk());
         for _ in 0..2 {
@@ -410,7 +482,9 @@ mod tests {
         let mut it = Try::new();
         let a = it.row("a");
         it.change(|workspace, _| workspace.rename(&a, "x"));
-        it.workspace.update(&a, |node| node.body = "Some words\n".into()).unwrap();
+        it.workspace
+            .update(&a, |node| node.body = "Some words\n".into())
+            .unwrap();
         assert!(it.step(true));
         assert_eq!(it.workspace.node(&a).unwrap().body, "Some words\n");
         assert_eq!(it.titles(), "a b c");
@@ -423,7 +497,10 @@ mod tests {
         it.change(|workspace, _| workspace.rename(&a, "x"));
         it.change(|workspace, _| workspace.rename(&b, "y"));
         let tasks = it.tasks.clone();
-        let scope = Scope::Row { database: &tasks, row: &a };
+        let scope = Scope::Row {
+            database: &tasks,
+            row: &a,
+        };
         assert!(it.history.step(&mut it.workspace, scope, true).unwrap());
         assert_eq!(it.titles(), "a y c");
         assert!(!it.history.step(&mut it.workspace, scope, true).unwrap());
@@ -434,9 +511,17 @@ mod tests {
             })
         });
         let all = [tasks.clone()];
-        assert!(!it.history.step(&mut it.workspace, Scope::Rows(&all), true).unwrap());
+        assert!(
+            !it.history
+                .step(&mut it.workspace, Scope::Rows(&all), true)
+                .unwrap()
+        );
         assert!(it.step(true));
-        assert!(it.history.step(&mut it.workspace, Scope::Rows(&all), true).unwrap());
+        assert!(
+            it.history
+                .step(&mut it.workspace, Scope::Rows(&all), true)
+                .unwrap()
+        );
         assert_eq!(it.titles(), "a b c");
     }
 }

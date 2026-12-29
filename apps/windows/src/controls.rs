@@ -1,15 +1,17 @@
 //! The controls of WinUI, as far as this app needs them in a way of its own.
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, Entity, Focusable, FontWeight, IntoElement, Pixels, ScrollHandle,
-    SharedString, Window, div, prelude::*, px,
+    div, prelude::*, px, AnyElement, App, Bounds, ElementId, Entity, Focusable, FontWeight,
+    IntoElement, Pixels, ScrollHandle, SharedString, Window,
 };
 use gpui_winui::common::animated_visual::{icon as moving_icon, state_name};
 use gpui_winui::common::animated_visuals::GLOBAL_NAVIGATION_BUTTON;
 use gpui_winui::common::pointer::{pointer_state, track_pointer};
 use gpui_winui::theme::keys;
 pub use gpui_winui::Button;
-use gpui_winui::{ScrollBar, SelectorBar, SelectorBarItem, ToolTip, ToolTipPlacement, ToolTipService};
+use gpui_winui::{
+    ScrollBar, SelectorBar, SelectorBarItem, ToolTip, ToolTipPlacement, ToolTipService,
+};
 
 use crate::field::Field;
 use crate::float::{self, SurfaceAnchor};
@@ -30,20 +32,37 @@ pub fn button(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Butto
 
 /// The look of what is typed into a text box.
 pub fn field_look() -> Look {
-    Look { line_height: px(20.), ..Look::new(text()) }
+    Look {
+        line_height: px(20.),
+        ..Look::new(text())
+    }
 }
 
 /// A text box as those of WinUI, around a field with `field_look`. A magnifying glass says that it is to
 /// look for something.
-pub fn text_box(field: &Entity<Field>, search: bool, window: &Window, cx: &App) -> gpui::Stateful<gpui::Div> {
+pub fn text_box(
+    field: &Entity<Field>,
+    search: bool,
+    window: &Window,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
     let handle = field.focus_handle(cx);
     let focused = handle.is_focused(window);
     let (fill, line) = if focused {
         (keys::TEXT_CONTROL_BACKGROUND_FOCUSED, theme::accent())
     } else {
-        (keys::TEXT_CONTROL_BACKGROUND, theme::key(keys::CONTROL_STRONG_STROKE_COLOR_DEFAULT))
+        (
+            keys::TEXT_CONTROL_BACKGROUND,
+            theme::key(keys::CONTROL_STRONG_STROKE_COLOR_DEFAULT),
+        )
     };
-    let under = div().absolute().left_0().right_0().bottom_0().h(px(if focused { 2. } else { 1. })).bg(line);
+    let under = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(if focused { 2. } else { 1. }))
+        .bg(line);
     div()
         .id(("text-box", field.entity_id()))
         .relative()
@@ -58,14 +77,20 @@ pub fn text_box(field: &Entity<Field>, search: bool, window: &Window, cx: &App) 
         .bg(theme::key(fill))
         .border_1()
         .border_color(theme::key(keys::CONTROL_STROKE_COLOR_DEFAULT))
-        .when(!focused, |shape| shape.hover(|shape| shape.bg(theme::key(keys::CONTROL_FILL_COLOR_SECONDARY))))
+        .when(!focused, |shape| {
+            shape.hover(|shape| shape.bg(theme::key(keys::CONTROL_FILL_COLOR_SECONDARY)))
+        })
         .cursor(gpui::CursorStyle::IBeam)
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
             window.focus(&handle, cx);
             window.prevent_default();
         })
         .when(search, |shape| {
-            shape.child(theme::symbol("magnifyingglass", px(14.), SystemColor::SecondaryLabel))
+            shape.child(theme::symbol(
+                "magnifyingglass",
+                px(14.),
+                SystemColor::SecondaryLabel,
+            ))
         })
         .child(div().flex_1().min_w_0().child(field.clone()))
         .child(under)
@@ -80,7 +105,11 @@ pub fn drop_down(
     entries: impl Fn(&App) -> Vec<MenuEntry> + 'static,
     act: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
-    let ink = if enabled { theme::label() } else { theme::key(keys::TEXT_FILL_COLOR_DISABLED) };
+    let ink = if enabled {
+        theme::label()
+    } else {
+        theme::key(keys::TEXT_FILL_COLOR_DISABLED)
+    };
     let anchor = place.clone();
     let button = div()
         .id(id)
@@ -98,7 +127,11 @@ pub fn drop_down(
         .line_height(px(20.))
         .text_color(ink)
         .child(div().flex_1().min_w_0().truncate().child(title.into()))
-        .child(theme::symbol_in("chevron.down", px(12.), theme::secondary()))
+        .child(theme::symbol_in(
+            "chevron.down",
+            px(12.),
+            theme::secondary(),
+        ))
         .when(enabled, |button| {
             button
                 .hover(|button| button.bg(theme::key(keys::CONTROL_FILL_COLOR_SECONDARY)))
@@ -120,7 +153,11 @@ pub fn tool(
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let hint = hint.into();
-    let ink = if enabled { theme::label() } else { theme::key(keys::TEXT_FILL_COLOR_DISABLED) };
+    let ink = if enabled {
+        theme::label()
+    } else {
+        theme::key(keys::TEXT_FILL_COLOR_DISABLED)
+    };
     let button = tool_shape(id, &hint, enabled, act).child(theme::symbol_in(symbol, px(16.), ink));
     ToolTipService::new((id, 0_usize), ToolTip::new(hint), button).into_any_element()
 }
@@ -136,8 +173,17 @@ pub fn pane_button(
     let hint = hint.into();
     let pointer = pointer_state((id, 1_usize), window, cx);
     let state = state_name(pointer.read(cx).common_state(false));
-    let lines = moving_icon((id, 2_usize), &GLOBAL_NAVIGATION_BUTTON, state, 16., window, cx);
-    let button = tool_shape(id, &hint, true, act).text_color(theme::label()).child(lines);
+    let lines = moving_icon(
+        (id, 2_usize),
+        &GLOBAL_NAVIGATION_BUTTON,
+        state,
+        16.,
+        window,
+        cx,
+    );
+    let button = tool_shape(id, &hint, true, act)
+        .text_color(theme::label())
+        .child(lines);
     let button = track_pointer(button, &pointer);
     ToolTipService::new((id, 0_usize), ToolTip::new(hint), button).into_any_element()
 }
@@ -190,12 +236,21 @@ pub fn scroll_bar(id: &'static str, scroll: &ScrollHandle) -> impl IntoElement {
 }
 
 pub fn strong(title: impl Into<SharedString>) -> gpui::Div {
-    div().text_size(text()).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title.into())
+    div()
+        .text_size(text())
+        .line_height(px(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title.into())
 }
 
 /// What a page is made with, in the accent colour.
 pub fn new_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
-    new_frame().id(id).px(px(12.)).py(px(5.)).hover(|style| style.opacity(0.9)).child("New")
+    new_frame()
+        .id(id)
+        .px(px(12.))
+        .py(px(5.))
+        .hover(|style| style.opacity(0.9))
+        .child("New")
 }
 
 /// The same for a button of two halves.
@@ -224,11 +279,17 @@ pub fn new_half(id: &'static str, left: bool, right: bool) -> gpui::Stateful<gpu
 
 /// Between the halves, and in the right one.
 pub fn new_line() -> gpui::Div {
-    div().w(px(1.)).my(px(6.)).bg(theme::on_accent().opacity(0.3))
+    div()
+        .w(px(1.))
+        .my(px(6.))
+        .bg(theme::on_accent().opacity(0.3))
 }
 
 pub fn new_arrow() -> gpui::Div {
-    div().pl(px(6.)).pr(px(9.)).child(theme::symbol_white("chevron.down", px(9.)))
+    div()
+        .pl(px(6.))
+        .pr(px(9.))
+        .child(theme::symbol_white("chevron.down", px(9.)))
 }
 
 /// The same button, which can be pressed only if there is something to do.
@@ -259,19 +320,34 @@ pub enum ShortcutKind {
 /// The keys of a command, to be clicked for others.
 pub fn shortcut_button(index: usize, _: &str, keys: String, kind: ShortcutKind) -> Button {
     let keys = button(("keys", index), keys);
-    if kind == ShortcutKind::Listening { keys.accent() } else { keys }
+    if kind == ShortcutKind::Listening {
+        keys.accent()
+    } else {
+        keys
+    }
 }
 
 /// Something with a word of what it is.
-pub fn hinted(id: impl Into<ElementId>, text: impl Into<SharedString>, on: gpui::Stateful<gpui::Div>) -> AnyElement {
+pub fn hinted(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    on: gpui::Stateful<gpui::Div>,
+) -> AnyElement {
     ToolTipService::new(id, ToolTip::new(text.into()), on).into_any_element()
 }
 
 /// The same for something of `size`, below which it is to be. By the pointer it would be in the corner of the window
 /// until that has moved.
-pub fn hinted_below(id: String, text: SharedString, size: gpui::Size<Pixels>, on: gpui::Stateful<gpui::Div>) -> AnyElement {
+pub fn hinted_below(
+    id: String,
+    text: SharedString,
+    size: gpui::Size<Pixels>,
+    on: gpui::Stateful<gpui::Div>,
+) -> AnyElement {
     let own = Bounds::new(gpui::Point::default(), size);
-    let hint = ToolTip::new(text).placement(ToolTipPlacement::Bottom).placement_rect(own);
+    let hint = ToolTip::new(text)
+        .placement(ToolTipPlacement::Bottom)
+        .placement_rect(own);
     ToolTipService::new(ElementId::Name(id.into()), hint, on).into_any_element()
 }
 
@@ -282,6 +358,8 @@ pub fn choice(
     chosen: usize,
     act: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
-    let bar = titles.iter().fold(SelectorBar::new(id), |bar, title| bar.item(SelectorBarItem::new(*title)));
+    let bar = titles.iter().fold(SelectorBar::new(id), |bar, title| {
+        bar.item(SelectorBarItem::new(*title))
+    });
     bar.selected_index(Some(chosen)).on_selection_changed(act)
 }

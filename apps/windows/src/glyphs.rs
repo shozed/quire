@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use gpui_winui::icons::Glyph;
 use gpui_winui::icons::glyphs as g;
+use gpui_winui::icons::Glyph;
 
 /// A name, the glyph for it, and words that describe it to those who look for one.
 type Row = (&'static str, Glyph, &'static str);
@@ -19,7 +19,11 @@ pub const OFFERED: &[Row] = &[
     ("doc.richtext", g::REPORT_DOCUMENT, "page document report"),
     ("book.fill", g::DICTIONARY, "reading library"),
     ("book", g::LIBRARY, "reading library books"),
-    ("book.closed.fill", g::KNOWLEDGE_ARTICLE, "reading article wiki"),
+    (
+        "book.closed.fill",
+        g::KNOWLEDGE_ARTICLE,
+        "reading article wiki",
+    ),
     ("books.vertical.fill", g::BOOKMARKS, "library shelf"),
     ("bookmark.fill", g::READING_LIST, "reading save"),
     ("text.book.closed", g::READING_MODE, "reading open book"),
@@ -38,13 +42,21 @@ pub const OFFERED: &[Row] = &[
     ("pin.fill", g::PIN_FILL, "important"),
     ("tag.fill", g::TAG, "label price"),
     ("calendar", g::CALENDAR, "date month day"),
-    ("calendar.badge.clock", g::DATE_TIME, "appointment date time"),
+    (
+        "calendar.badge.clock",
+        g::DATE_TIME,
+        "appointment date time",
+    ),
     ("clock.fill", g::CLOCK, "time hour"),
     ("clock.arrow.circlepath", g::HISTORY, "past time"),
     ("stopwatch", g::STOPWATCH, "time timer"),
     ("bell.fill", g::RINGER, "reminder alarm"),
     ("alarm", g::REMINDER, "reminder clock"),
-    ("checkmark.circle.fill", g::COMPLETED_SOLID, "done todo task tick"),
+    (
+        "checkmark.circle.fill",
+        g::COMPLETED_SOLID,
+        "done todo task tick",
+    ),
     ("checkmark.circle", g::COMPLETED, "done todo task tick"),
     ("checkmark", g::CHECK_MARK, "done todo task tick"),
     ("checklist", g::CHECK_LIST, "todo tasks"),
@@ -70,7 +82,11 @@ pub const OFFERED: &[Row] = &[
     ("drop.fill", g::DROP, "water weather rain"),
     ("wind", g::WIND_DIRECTION, "weather"),
     ("leaf.fill", g::LEAF_TWO, "plant nature garden"),
-    ("leaf.arrow.circlepath", g::SUSTAINABLE, "nature green recycle"),
+    (
+        "leaf.arrow.circlepath",
+        g::SUSTAINABLE,
+        "nature green recycle",
+    ),
     ("globe.europe.africa.fill", g::GLOBE, "world earth travel"),
     ("globe", g::WORLD, "world internet web"),
     ("map.fill", g::MAP_LAYERS, "travel place"),
@@ -78,7 +94,11 @@ pub const OFFERED: &[Row] = &[
     ("location.fill", g::LOCATION, "place"),
     ("safari", g::MAP_COMPASS_TOP, "compass travel"),
     ("signpost.right.fill", g::DIRECTIONS, "way travel"),
-    ("airplane", g::AIRPLANE_SOLID, "aeroplane travel trip flight"),
+    (
+        "airplane",
+        g::AIRPLANE_SOLID,
+        "aeroplane travel trip flight",
+    ),
     ("car.fill", g::CAR, "travel drive"),
     ("bus.fill", g::BUS_SOLID, "travel transport"),
     ("tram.fill", g::TRAIN_SOLID, "travel railway transport"),
@@ -90,9 +110,17 @@ pub const OFFERED: &[Row] = &[
     ("house", g::HOME, "home"),
     ("building.2.fill", g::CITY_NEXT, "city office town"),
     ("building.fill", g::CITY_NEXT2, "city office town"),
-    ("building.columns.fill", g::COURTHOUSE, "museum university law"),
+    (
+        "building.columns.fill",
+        g::COURTHOUSE,
+        "museum university law",
+    ),
     ("banknote.fill", g::BANK, "money finance budget"),
-    ("graduationcap.fill", g::EDUCATION, "school university study"),
+    (
+        "graduationcap.fill",
+        g::EDUCATION,
+        "school university study",
+    ),
     ("studentdesk", g::LEARNING_TOOLS, "school study"),
     ("paintpalette.fill", g::COLOR, "colour art"),
     ("photo.fill", g::PICTURE, "picture image"),
@@ -108,10 +136,18 @@ pub const OFFERED: &[Row] = &[
     ("megaphone.fill", g::MEGAPHONE, "announcement news"),
     ("gamecontroller.fill", g::GAME, "games play"),
     ("puzzlepiece.fill", g::PUZZLE, "games extension"),
-    ("theatermasks.fill", g::EMOJI_TAB_CELEBRATION_OBJECTS, "party theatre celebration"),
+    (
+        "theatermasks.fill",
+        g::EMOJI_TAB_CELEBRATION_OBJECTS,
+        "party theatre celebration",
+    ),
     ("crown.fill", g::CHESS, "chess games"),
     ("cup.and.saucer.fill", g::CAFE, "coffee tea"),
-    ("fork.knife", g::EMOJI_TAB_FOOD_PLANTS, "food restaurant recipe"),
+    (
+        "fork.knife",
+        g::EMOJI_TAB_FOOD_PLANTS,
+        "food restaurant recipe",
+    ),
     ("cart.fill", g::SHOPPING_CART, "trolley shopping groceries"),
     ("bag.fill", g::SHOP, "shopping store"),
     ("basket.fill", g::GROCERIES, "shopping food groceries"),
@@ -119,9 +155,21 @@ pub const OFFERED: &[Row] = &[
     ("creditcard.fill", g::PAYMENT_CARD, "money budget"),
     ("chart.bar.fill", g::FOUR_BARS, "statistics report"),
     ("chart.pie.fill", g::PIE_SINGLE, "statistics report"),
-    ("chart.xyaxis.line", g::AREA_CHART, "statistics report graph"),
-    ("chart.line.uptrend.xyaxis", g::STOCK_UP, "statistics finance growth"),
-    ("chart.line.downtrend.xyaxis", g::STOCK_DOWN, "statistics finance loss"),
+    (
+        "chart.xyaxis.line",
+        g::AREA_CHART,
+        "statistics report graph",
+    ),
+    (
+        "chart.line.uptrend.xyaxis",
+        g::STOCK_UP,
+        "statistics finance growth",
+    ),
+    (
+        "chart.line.downtrend.xyaxis",
+        g::STOCK_DOWN,
+        "statistics finance loss",
+    ),
     ("waveform.path.ecg", g::DIAGNOSTIC, "health medicine pulse"),
     ("cross.case.fill", g::HEALTH, "doctor medicine first aid"),
     ("function", g::CALCULATOR, "maths sum"),
@@ -145,7 +193,11 @@ pub const OFFERED: &[Row] = &[
     ("ladybug.fill", g::BUG, "insect error"),
     ("pawprint.fill", g::EMOJI_TAB_SMILES_ANIMALS, "animal pet"),
     ("hammer.fill", g::REPAIR, "tools"),
-    ("wrench.and.screwdriver.fill", g::DEVELOPER_TOOLS, "spanner tools"),
+    (
+        "wrench.and.screwdriver.fill",
+        g::DEVELOPER_TOOLS,
+        "spanner tools",
+    ),
     ("cone.fill", g::CONSTRUCTION_CONE, "building works"),
     ("gearshape.fill", g::SETTINGS_SOLID, "settings"),
     ("gearshape", g::SETTINGS, "settings"),
@@ -160,7 +212,11 @@ pub const OFFERED: &[Row] = &[
     ("keyboard", g::KEYBOARD_CLASSIC, "type"),
     ("printer.fill", g::PRINT, "paper"),
     ("terminal.fill", g::COMMAND_PROMPT, "code command"),
-    ("chevron.left.forwardslash.chevron.right", g::CODE, "program"),
+    (
+        "chevron.left.forwardslash.chevron.right",
+        g::CODE,
+        "program",
+    ),
     ("cpu.fill", g::CPU, "chip processor"),
     ("server.rack", g::NETWORK_TOWER, "computer network"),
     ("externaldrive.fill", g::HARD_DRIVE, "disk storage"),
@@ -169,12 +225,20 @@ pub const OFFERED: &[Row] = &[
     ("link", g::LINK, "web url"),
     ("qrcode", g::QR_CODE, "scan"),
     ("cube.fill", g::PRINTER3_D, "box 3d"),
-    ("shippingbox.fill", g::PROVISIONING_PACKAGE, "parcel delivery box"),
+    (
+        "shippingbox.fill",
+        g::PROVISIONING_PACKAGE,
+        "parcel delivery box",
+    ),
     ("square.stack.3d.up.fill", g::MAP_DRIVE, "layers"),
     ("tablecells", g::GRID_VIEW, "table database"),
     ("square.grid.2x2.fill", g::TILES, "dashboard apps"),
     ("rectangle.3.group.fill", g::VIEW_DASHBOARD, "board kanban"),
-    ("point.3.connected.trianglepath.dotted", g::RELATIONSHIP, "graph network"),
+    (
+        "point.3.connected.trianglepath.dotted",
+        g::RELATIONSHIP,
+        "graph network",
+    ),
     ("arrow.triangle.branch", g::FLOW, "process diagram"),
     ("magnifyingglass", g::SEARCH, "search find"),
     ("eye.fill", g::VIEW, "see watch"),
@@ -185,7 +249,11 @@ pub const OFFERED: &[Row] = &[
     ("hand.raised.fill", g::TOUCH, "touch"),
     ("face.smiling.fill", g::EMOJI2, "happy smile"),
     ("face.smiling", g::EMOJI, "happy smile"),
-    ("questionmark.circle.fill", g::STATUS_CIRCLE_QUESTION_MARK, "help"),
+    (
+        "questionmark.circle.fill",
+        g::STATUS_CIRCLE_QUESTION_MARK,
+        "help",
+    ),
     ("questionmark.circle", g::HELP, "help question"),
     ("info.circle.fill", g::INFO_SOLID, "about"),
     ("info.circle", g::INFO, "about"),
@@ -296,7 +364,9 @@ pub fn glyph(name: &str) -> Option<Glyph> {
     let mut start = name;
     loop {
         let kinds = [String::new(), ".fill".to_owned()];
-        let own = kinds.iter().find_map(|end| ALL.get(format!("{start}{end}").as_str()));
+        let own = kinds
+            .iter()
+            .find_map(|end| ALL.get(format!("{start}{end}").as_str()));
         if let Some(own) = own {
             return Some(*own);
         }

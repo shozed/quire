@@ -14,7 +14,14 @@ pub enum Paper {
 }
 
 impl Paper {
-    pub const ALL: [Self; 6] = [Self::A3, Self::A4, Self::A5, Self::Letter, Self::Legal, Self::Tabloid];
+    pub const ALL: [Self; 6] = [
+        Self::A3,
+        Self::A4,
+        Self::A5,
+        Self::Letter,
+        Self::Legal,
+        Self::Tabloid,
+    ];
 
     /// What it is called in the preferences.
     pub fn name(self) -> &'static str {
@@ -77,7 +84,11 @@ pub struct Sheet {
 
 impl Default for Sheet {
     fn default() -> Self {
-        Self { paper: None, landscape: false, text: TEXT }
+        Self {
+            paper: None,
+            landscape: false,
+            text: TEXT,
+        }
     }
 }
 
@@ -89,7 +100,11 @@ impl Sheet {
     /// The width and the height as it lies, in points.
     pub fn size(self) -> (f64, f64) {
         let (width, height) = self.paper().size();
-        if self.landscape { (height, width) } else { (width, height) }
+        if self.landscape {
+            (height, width)
+        } else {
+            (width, height)
+        }
     }
 
     /// How much larger than usual text is.
@@ -116,8 +131,8 @@ mod dialog {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
-        FileSaveDialog, IFileDialogCustomize, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
-        SIGDN_FILESYSPATH,
+        FileSaveDialog, IFileDialogCustomize, IFileSaveDialog, IShellItem,
+        SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
     };
     use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, Result, w};
 
@@ -144,11 +159,21 @@ mod dialog {
         }
     }
 
-    pub fn ask(name: &str, folder: PathBuf, last: Sheet) -> std::result::Result<Option<(PathBuf, Sheet)>, String> {
+    pub fn ask(
+        name: &str,
+        folder: PathBuf,
+        last: Sheet,
+    ) -> std::result::Result<Option<(PathBuf, Sheet)>, String> {
         show(name, folder, last).map_err(|error| error.message())
     }
 
-    fn add(to: &IFileDialogCustomize, id: u32, name: PCWSTR, rows: &[String], chosen: usize) -> Result<()> {
+    fn add(
+        to: &IFileDialogCustomize,
+        id: u32,
+        name: PCWSTR,
+        rows: &[String],
+        chosen: usize,
+    ) -> Result<()> {
         // SAFETY: the texts live until each call returns.
         unsafe {
             to.StartVisualGroup(GROUP + id, name)?;
@@ -170,21 +195,44 @@ mod dialog {
         }
         // SAFETY: all that is handed over lives until each call returns.
         unsafe {
-            let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-            let place: Result<IShellItem> = SHCreateItemFromParsingName(&HSTRING::from(folder.as_path()), None);
+            let dialog: IFileSaveDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+            let place: Result<IShellItem> =
+                SHCreateItemFromParsingName(&HSTRING::from(folder.as_path()), None);
             if let Ok(place) = place {
                 dialog.SetFolder(&place).ok();
             }
             dialog.SetFileName(&HSTRING::from(name))?;
-            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("PDF"), pszSpec: w!("*.pdf") }])?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: w!("PDF"),
+                pszSpec: w!("*.pdf"),
+            }])?;
             dialog.SetDefaultExtension(w!("pdf"))?;
             let own: IFileDialogCustomize = dialog.cast()?;
-            let paper = Paper::ALL.iter().position(|paper| *paper == last.paper()).unwrap_or_default();
-            add(&own, PAPER, w!("Paper size:"), &Paper::ALL.map(|paper| paper.label().to_owned()), paper)?;
+            let paper = Paper::ALL
+                .iter()
+                .position(|paper| *paper == last.paper())
+                .unwrap_or_default();
+            add(
+                &own,
+                PAPER,
+                w!("Paper size:"),
+                &Paper::ALL.map(|paper| paper.label().to_owned()),
+                paper,
+            )?;
             let ways = ["Portrait".to_owned(), "Landscape".to_owned()];
-            add(&own, WAY, w!("Orientation:"), &ways, usize::from(last.landscape))?;
+            add(
+                &own,
+                WAY,
+                w!("Orientation:"),
+                &ways,
+                usize::from(last.landscape),
+            )?;
             let sizes: Vec<String> = texts.iter().map(|text| format!("{text} pt")).collect();
-            let size = texts.iter().position(|text| *text == last.text).unwrap_or_default();
+            let size = texts
+                .iter()
+                .position(|text| *text == last.text)
+                .unwrap_or_default();
             add(&own, TEXT, w!("Text size:"), &sizes, size)?;
             if let Err(error) = dialog.Show(Some(GetActiveWindow())) {
                 let cancelled = error.code() == HRESULT::from_win32(ERROR_CANCELLED.0);
@@ -234,7 +282,11 @@ mod tests {
         }
         assert_eq!(Paper::parse("a9"), None);
         assert_eq!(Sheet::default().scale(), 1.);
-        let lying = Sheet { paper: Some(Paper::A4), landscape: true, text: TEXT };
+        let lying = Sheet {
+            paper: Some(Paper::A4),
+            landscape: true,
+            text: TEXT,
+        };
         assert_eq!(lying.size(), (842., 595.));
     }
 }

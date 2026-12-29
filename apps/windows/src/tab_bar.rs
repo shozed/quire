@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, DragMoveEvent, Empty, IntoElement, MouseButton, Pixels, Role, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, App, Bounds, DragMoveEvent, Empty, IntoElement, MouseButton, Pixels, Role,
+    SharedString, Window, div, prelude::*, px,
 };
 use gpui_winui::TitleBar;
 use gpui_winui::theme::keys;
@@ -51,7 +51,13 @@ type Tell = Rc<dyn Fn(TabEvent, &mut Window, &mut App)>;
 
 /// Where the tab `key` goes when the pointer is at `x`, over the tab `over`. Only once it is beyond the
 /// middle of that, or two of different widths would change places for ever.
-fn target(keys: &[u64], key: u64, over: usize, bounds: Bounds<Pixels>, x: Pixels) -> Option<(usize, usize)> {
+fn target(
+    keys: &[u64],
+    key: u64,
+    over: usize,
+    bounds: Bounds<Pixels>,
+    x: Pixels,
+) -> Option<(usize, usize)> {
     let from = keys.iter().position(|other| *other == key)?;
     let beyond = match from.cmp(&over) {
         std::cmp::Ordering::Less => x > bounds.center().x,
@@ -78,20 +84,51 @@ pub fn tab_bar(
     let tabs: Vec<_> = faces
         .into_iter()
         .enumerate()
-        .map(|(index, face)| tab(index, face, index == shown, several, &keys, &tell, window, cx))
+        .map(|(index, face)| {
+            tab(
+                index,
+                face,
+                index == shown,
+                several,
+                &keys,
+                &tell,
+                window,
+                cx,
+            )
+        })
         .collect();
     let new = tell.clone();
-    let add = tool("new-tab", "plus", crate::keys::hint("New tab", "NewTab"), true, move |window, cx| {
-        new(TabEvent::New, window, cx);
-    });
+    let add = tool(
+        "new-tab",
+        "plus",
+        crate::keys::hint("New tab", "NewTab"),
+        true,
+        move |window, cx| {
+            new(TabEvent::New, window, cx);
+        },
+    );
     div()
         .flex()
         .flex_1()
         .min_w_0()
         .items_end()
         .h(BAR)
-        .child(div().id("tabs").flex().min_w_0().items_end().role(Role::TabList).children(tabs))
-        .child(div().flex_none().px(px(4.)).pb(px(2.)).child(TitleBar::interactive(add)))
+        .child(
+            div()
+                .id("tabs")
+                .flex()
+                .min_w_0()
+                .items_end()
+                .role(Role::TabList)
+                .children(tabs),
+        )
+        .child(
+            div()
+                .flex_none()
+                .px(px(4.))
+                .pb(px(2.))
+                .child(TitleBar::interactive(add)),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -119,8 +156,11 @@ fn tab(
         move |window: &mut Window, cx: &mut App| tell(event.clone(), window, cx)
     };
     let group = SharedString::from(format!("tab-{key}"));
-    let (show, close, middle) =
-        (telling(TabEvent::Show(index)), telling(TabEvent::Close(index)), telling(TabEvent::Close(index)));
+    let (show, close, middle) = (
+        telling(TabEvent::Show(index)),
+        telling(TabEvent::Close(index)),
+        telling(TabEvent::Close(index)),
+    );
     let hover = tell.clone();
     let middle_of = place.clone();
     let mover = tell.clone();
@@ -136,7 +176,11 @@ fn tab(
         .rounded(theme::corner())
         .role(Role::Button)
         .aria_label("Close tab")
-        .when(!open, |cross| cross.invisible().group_hover(group.clone(), |cross| cross.visible()))
+        .when(!open, |cross| {
+            cross
+                .invisible()
+                .group_hover(group.clone(), |cross| cross.visible())
+        })
         .hover(|cross| cross.bg(theme::hover()))
         .active(|cross| cross.bg(theme::pressed()))
         // The tab is not to be shown first.
@@ -167,7 +211,11 @@ fn tab(
         .text_color(ink)
         .when(open, |tab| tab.bg(theme::bar()))
         .when(!open, |tab| {
-            tab.hover(|tab| tab.bg(theme::key(keys::TAB_VIEW_ITEM_HEADER_BACKGROUND_POINTER_OVER)))
+            tab.hover(|tab| {
+                tab.bg(theme::key(
+                    keys::TAB_VIEW_ITEM_HEADER_BACKGROUND_POINTER_OVER,
+                ))
+            })
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| show(window, cx))
         .when(several, |tab| {
@@ -191,7 +239,13 @@ fn tab(
         })
         .child(measure(place))
         .child(div().flex_none().child(face.icon.draw(ICON, ink)))
-        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(face.title)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(face.title)),
+        )
         .when(closes, |tab| tab.child(cross));
     let picks = tell.clone();
     let menu = move |_: &App| {
@@ -203,7 +257,9 @@ fn tab(
                     .item("Close Other Tabs", "", TabEvent::CloseOthers(index))
             })
     };
-    let body = menu_on(("tab-menu", key), body, menu, move |event, window, cx| picks(event.clone(), window, cx));
+    let body = menu_on(("tab-menu", key), body, menu, move |event, window, cx| {
+        picks(event.clone(), window, cx)
+    });
     div()
         .flex_1()
         .w(WIDEST)

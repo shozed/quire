@@ -153,7 +153,11 @@ fn tokens(source: &str) -> Result<(Vec<Token>, bool)> {
             let mut set = false;
             let end = rest.char_indices().skip(1).find(|&(_, c)| {
                 let ends = c == '/' && !guarded && !set;
-                set = if guarded { set } else { (set || c == '[') && c != ']' };
+                set = if guarded {
+                    set
+                } else {
+                    (set || c == '[') && c != ']'
+                };
                 guarded = c == '\\' && !guarded;
                 ends
             });
@@ -162,7 +166,9 @@ fn tokens(source: &str) -> Result<(Vec<Token>, bool)> {
             };
             let pattern = rest[1..end].to_owned();
             rest = &rest[end + 1..];
-            let flags = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
+            let flags = rest
+                .find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(rest.len());
             out.push(Token::Pattern(pattern, rest[..flags].to_owned()));
             rest = &rest[flags..];
         } else if let Some(mark) = MARKS.into_iter().find(|mark| rest.starts_with(mark)) {
@@ -487,9 +493,9 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
             Some(value) => Ok(value),
             None => fail(format!("“file.{name}” is not known here")),
         },
-        Expr::Field(Scope::Formula, name) => {
-            Ok(look_up(&format!("formula.{name}")).or_else(|| look_up(name)).unwrap_or_default())
-        }
+        Expr::Field(Scope::Formula, name) => Ok(look_up(&format!("formula.{name}"))
+            .or_else(|| look_up(name))
+            .unwrap_or_default()),
         Expr::Field(_, name) => match look_up(name) {
             Some(value) => Ok(value),
             // Rows in Obsidian need not all have the same properties.
@@ -503,9 +509,9 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
             Ok(Value::Choices(list))
         }
         Expr::Pattern(..) => fail("A pattern has to be asked whether it matches something"),
-        Expr::Member(..) | Expr::Index(..) if of_this(expr).is_some() => {
-            Ok(of_this(expr).and_then(|name| look_up(&name)).unwrap_or_default())
-        }
+        Expr::Member(..) | Expr::Index(..) if of_this(expr).is_some() => Ok(of_this(expr)
+            .and_then(|name| look_up(&name))
+            .unwrap_or_default()),
         Expr::Member(..) | Expr::Index(..) if of_linked(expr).is_some() => {
             let Some((link, what)) = of_linked(expr) else {
                 return Ok(Value::Empty);
@@ -520,7 +526,11 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
                 return Ok(Value::Empty);
             };
             let items = list.items();
-            let at = if index < 0. { items.len() as f64 + index } else { index };
+            let at = if index < 0. {
+                items.len() as f64 + index
+            } else {
+                index
+            };
             let item = (at >= 0.).then(|| items.get(at as usize)).flatten();
             Ok(item.map_or(Value::Empty, |item| Value::Text(item.clone())))
         }
@@ -533,7 +543,10 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
                 if name != "matches" {
                     return fail(format!("There is no function “{name}” for a pattern"));
                 }
-                let whole = work_out(arguments, look_up)?.first().map(text).unwrap_or_default();
+                let whole = work_out(arguments, look_up)?
+                    .first()
+                    .map(text)
+                    .unwrap_or_default();
                 return Ok(Value::Checked(regex(pattern, flags)?.is_match(&whole)));
             }
             let subject = run(inner, look_up)?;
@@ -610,10 +623,10 @@ fn run(expr: &Expr, look_up: LookUp) -> Result<Value> {
             match (name.as_str(), values.as_slice()) {
                 ("date", [Value::Text(text)]) => Ok(Stamp::parse(text)
                     .map_or(Value::Empty, |stamp| Value::Date(DateRange::on(stamp)))),
-                ("date", [value]) if is_foreign(look_up) => {
-                    Ok(value.clone())
-                }
-                ("min" | "max", values) if values.contains(&Value::Empty) && is_foreign(look_up) => {
+                ("date", [value]) if is_foreign(look_up) => Ok(value.clone()),
+                ("min" | "max", values)
+                    if values.contains(&Value::Empty) && is_foreign(look_up) =>
+                {
                     Ok(Value::Empty)
                 }
                 _ => call(name, &values),
@@ -640,7 +653,9 @@ fn of_this(expr: &Expr) -> Option<String> {
     match &**inner {
         inner if this(inner) && name == "file" => Some("this.file.file".into()),
         inner if this(inner) => Some(format!("this.{name}")),
-        Expr::Member(outer, file) if this(outer) && file == "file" => Some(format!("this.file.{name}")),
+        Expr::Member(outer, file) if this(outer) && file == "file" => {
+            Some(format!("this.file.{name}"))
+        }
         _ => None,
     }
 }
@@ -663,7 +678,9 @@ fn of_linked(expr: &Expr) -> Option<(&Expr, String)> {
         return (name != "properties").then(|| (link, format!("file.{name}")));
     }
     match &**inner {
-        Expr::Member(outer, middle) if middle == "properties" => Some((file(&**outer)?, name.clone())),
+        Expr::Member(outer, middle) if middle == "properties" => {
+            Some((file(&**outer)?, name.clone()))
+        }
         _ => None,
     }
 }
@@ -673,14 +690,19 @@ fn relative(then: Stamp) -> String {
     let now = Stamp::now();
     let minutes = |stamp: Stamp| {
         let time = stamp.time.unwrap_or_default();
-        i64::from(stamp.date.num_days_from_ce()) * 1440 + i64::from(time.hour() * 60 + time.minute())
+        i64::from(stamp.date.num_days_from_ce()) * 1440
+            + i64::from(time.hour() * 60 + time.minute())
     };
     let past = minutes(then) - minutes(now);
     let far = past.abs() as f64;
     let (hours, days) = (far / 60., far / 1440.);
     let some = |number: f64, one: &str, many: &str| {
         let number = number.round() as i64;
-        if number <= 1 { one.to_owned() } else { format!("{number} {many}") }
+        if number <= 1 {
+            one.to_owned()
+        } else {
+            format!("{number} {many}")
+        }
     };
     let words = match far {
         far if far < 1. => "a few seconds".to_owned(),
@@ -690,7 +712,11 @@ fn relative(then: Stamp) -> String {
         _ if days < 320. => some(days / 30.4, "a month", "months"),
         _ => some(days / 365., "a year", "years"),
     };
-    if past > 0 { format!("in {words}") } else { format!("{words} ago") }
+    if past > 0 {
+        format!("in {words}")
+    } else {
+        format!("{words} ago")
+    }
 }
 
 fn regex(pattern: &str, flags: &str) -> Result<regex::Regex> {
@@ -703,18 +729,34 @@ fn regex(pattern: &str, flags: &str) -> Result<regex::Regex> {
     built.map_err(|_| Error(format!("“/{pattern}/” is not a pattern")))
 }
 
-fn with_pattern(whole: &str, name: &str, pattern: &regex::Regex, all: bool, rest: &[Value]) -> Value {
+fn with_pattern(
+    whole: &str,
+    name: &str,
+    pattern: &regex::Regex,
+    all: bool,
+    rest: &[Value],
+) -> Value {
     if name == "split" {
-        let most = rest.first().and_then(Value::number).map_or(usize::MAX, |most| most.max(0.) as usize);
+        let most = rest
+            .first()
+            .and_then(Value::number)
+            .map_or(usize::MAX, |most| most.max(0.) as usize);
         return Value::Choices(pattern.split(whole).take(most).map(str::to_owned).collect());
     }
     let new = rest.first().map(text).unwrap_or_default();
-    Value::Text(pattern.replacen(whole, usize::from(!all), new.as_str()).into_owned())
+    Value::Text(
+        pattern
+            .replacen(whole, usize::from(!all), new.as_str())
+            .into_owned(),
+    )
 }
 
 /// How links are compared: by the file they lead to, however that is written.
 fn bare(text: &str) -> &str {
-    let inner = text.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]")).unwrap_or(text);
+    let inner = text
+        .strip_prefix("[[")
+        .and_then(|rest| rest.strip_suffix("]]"))
+        .unwrap_or(text);
     let path = inner.split(['|', '#']).next().unwrap_or(inner);
     path.strip_suffix(".md").unwrap_or(path)
 }
@@ -730,13 +772,17 @@ pub(crate) fn same_text(a: &str, b: &str) -> bool {
     }
     let (a, b) = (bare(a).to_lowercase(), bare(b).to_lowercase());
     let ends = |long: &str, short: &str| {
-        long.strip_suffix(short).is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+        long.strip_suffix(short)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
     };
     !a.is_empty() && !b.is_empty() && (ends(&a, &b) || ends(&b, &a))
 }
 
 fn work_out(arguments: &[Expr], look_up: LookUp) -> Result<Vec<Value>> {
-    arguments.iter().map(|argument| run(argument, look_up)).collect()
+    arguments
+        .iter()
+        .map(|argument| run(argument, look_up))
+        .collect()
 }
 
 /// `3 days` or `2h`, as Obsidian writes a length of time: how many, and of what.
@@ -816,12 +862,19 @@ fn of_file(name: &str, arguments: &[Value], look_up: LookUp) -> Result<Value> {
         }
         "hasLink" => {
             let links = look_up("file.links").unwrap_or_default();
-            let wanted: Vec<String> = arguments.iter().map(|one| format!("[[{}]]", bare(&text(one)))).collect();
+            let wanted: Vec<String> = arguments
+                .iter()
+                .map(|one| format!("[[{}]]", bare(&text(one))))
+                .collect();
             let found = |link: &String| wanted.iter().any(|wanted| same_text(link, wanted));
-            Ok(Value::Checked(wanted.first().is_some_and(|one| one != "[[]]") && links.items().iter().any(found)))
+            Ok(Value::Checked(
+                wanted.first().is_some_and(|one| one != "[[]]") && links.items().iter().any(found),
+            ))
         }
         "inFolder" => {
-            let folder = look_up("file.folder").map(|folder| text(&folder)).unwrap_or_default();
+            let folder = look_up("file.folder")
+                .map(|folder| text(&folder))
+                .unwrap_or_default();
             let wanted = arguments.first().map(text).unwrap_or_default();
             let wanted = wanted.trim_matches('/');
             let rest = folder.strip_prefix(wanted);
@@ -836,7 +889,9 @@ fn of_file(name: &str, arguments: &[Value], look_up: LookUp) -> Result<Value> {
             let there = look_up(&name).is_some_and(|value| value != Value::Empty);
             Ok(Value::Checked(there))
         }
-        "asLink" => Ok(look_up("file.file").or_else(|| look_up("file.name")).unwrap_or_default()),
+        "asLink" => Ok(look_up("file.file")
+            .or_else(|| look_up("file.name"))
+            .unwrap_or_default()),
         _ => fail(format!("“file.{name}” is not known here")),
     }
 }
@@ -929,7 +984,13 @@ fn method(subject: &Value, name: &str, arguments: &[Value]) -> Result<Value> {
             match name {
                 "format" => words(format_date(stamp, &string(0))),
                 "date" => Ok(Value::Date(DateRange::on(Stamp::day(stamp.date)))),
-                "time" => words(stamp.time.unwrap_or_default().format("%H:%M:%S").to_string()),
+                "time" => words(
+                    stamp
+                        .time
+                        .unwrap_or_default()
+                        .format("%H:%M:%S")
+                        .to_string(),
+                ),
                 "relative" => words(relative(stamp)),
                 _ => fail(format!("There is no function “{name}” for a date")),
             }
@@ -961,7 +1022,11 @@ fn method(subject: &Value, name: &str, arguments: &[Value]) -> Result<Value> {
                 "title" => {
                     let title = |word: &str| {
                         let mut rest = word.chars();
-                        let first: String = rest.next().into_iter().flat_map(char::to_uppercase).collect();
+                        let first: String = rest
+                            .next()
+                            .into_iter()
+                            .flat_map(char::to_uppercase)
+                            .collect();
                         first + &rest.as_str().to_lowercase()
                     };
                     words(whole.split(' ').map(title).collect::<Vec<_>>().join(" "))
@@ -1033,7 +1098,12 @@ fn method(subject: &Value, name: &str, arguments: &[Value]) -> Result<Value> {
                 }
                 "unique" => {
                     let mut seen = std::collections::HashSet::new();
-                    items(list.iter().filter(|item| seen.insert(*item)).cloned().collect())
+                    items(
+                        list.iter()
+                            .filter(|item| seen.insert(*item))
+                            .cloned()
+                            .collect(),
+                    )
                 }
                 "sum" => over(Calculation::Sum),
                 "mean" => over(Calculation::Average),
@@ -1059,7 +1129,9 @@ fn combine(mark: &str, left: &Value, right: &Value) -> Value {
     match (left, right, mark) {
         (Value::Date(later), Value::Date(earlier), "-") => {
             let moment = |date: &DateRange| {
-                date.start.date.and_time(date.start.time.unwrap_or_default())
+                date.start
+                    .date
+                    .and_time(date.start.time.unwrap_or_default())
             };
             let gap = (moment(later) - moment(earlier)).num_seconds();
             return finite(gap as f64 / 86400.);
@@ -1103,7 +1175,8 @@ fn combine(mark: &str, left: &Value, right: &Value) -> Value {
         },
     };
     let same = || {
-        if let (Value::Text(left) | Value::Choice(left), Value::Text(right) | Value::Choice(right)) = (left, right)
+        if let (Value::Text(left) | Value::Choice(left), Value::Text(right) | Value::Choice(right)) =
+            (left, right)
             && (is_link(left) || is_link(right))
         {
             return same_text(left, right);
@@ -1125,11 +1198,13 @@ fn combine(mark: &str, left: &Value, right: &Value) -> Value {
         "<=" => return Value::Checked(ordering().is_some_and(|order| order.is_le())),
         _ => {}
     }
-    let numeric = |value: &Value| matches!(value, Value::Number(_) | Value::Checked(_) | Value::Empty);
+    let numeric =
+        |value: &Value| matches!(value, Value::Number(_) | Value::Checked(_) | Value::Empty);
     if mark == "+" && !(numeric(left) && numeric(right)) {
         return Value::Text(text(left) + &text(right));
     }
-    if left.is_empty() && right.is_empty() && !matches!(left, Value::Number(_) | Value::Checked(_)) {
+    if left.is_empty() && right.is_empty() && !matches!(left, Value::Number(_) | Value::Checked(_))
+    {
         return Value::Empty;
     }
     let (left, right) = (left.number().unwrap_or(0.), right.number().unwrap_or(0.));
@@ -1238,7 +1313,12 @@ fn call(name: &str, values: &[Value]) -> Result<Value> {
     };
     let number = |index: usize| values.get(index).and_then(Value::number);
     let string = |index: usize| values.get(index).map(text).unwrap_or_default();
-    let stamp = |index: usize| values.get(index).and_then(Value::date).map(|date| date.start);
+    let stamp = |index: usize| {
+        values
+            .get(index)
+            .and_then(Value::date)
+            .map(|date| date.start)
+    };
     let date = |stamp: Option<Stamp>| {
         stamp.map_or(Value::Empty, |stamp| Value::Date(DateRange::on(stamp)))
     };
@@ -1310,7 +1390,9 @@ fn call(name: &str, values: &[Value]) -> Result<Value> {
             let start = number(1).unwrap_or(0.).max(0.) as usize;
             let end = number(2).map_or(usize::MAX, |end| end.max(0.) as usize);
             let length = end.saturating_sub(start);
-            Ok(Value::Text(string(0).chars().skip(start).take(length).collect()))
+            Ok(Value::Text(
+                string(0).chars().skip(start).take(length).collect(),
+            ))
         }
         "list" => {
             count(1, 1)?;
@@ -1328,7 +1410,11 @@ fn call(name: &str, values: &[Value]) -> Result<Value> {
         // The text itself: what it is added to or compared with makes sense of it.
         "duration" => {
             count(1, 1)?;
-            Ok(if duration(&string(0)).is_some() { values[0].clone() } else { Value::Empty })
+            Ok(if duration(&string(0)).is_some() {
+                values[0].clone()
+            } else {
+                Value::Empty
+            })
         }
         "toNumber" | "number" => {
             count(1, 1)?;
@@ -1346,7 +1432,9 @@ fn call(name: &str, values: &[Value]) -> Result<Value> {
             count(1, 2)?;
             let places = number(1).unwrap_or(0.).clamp(-12., 12.) as i32;
             let scale = 10f64.powi(places);
-            Ok(number(0).map_or(Value::Empty, |number| finite((number * scale).round() / scale)))
+            Ok(number(0).map_or(Value::Empty, |number| {
+                finite((number * scale).round() / scale)
+            }))
         }
         "min" | "max" | "sum" | "mean" => {
             let numbers: Vec<f64> = values.iter().filter_map(Value::number).collect();
@@ -1379,7 +1467,11 @@ fn call(name: &str, values: &[Value]) -> Result<Value> {
         }
         "end" => {
             count(1, 1)?;
-            Ok(date(values[0].date().map(|range| range.end.unwrap_or(range.start))))
+            Ok(date(
+                values[0]
+                    .date()
+                    .map(|range| range.end.unwrap_or(range.start)),
+            ))
         }
         "dateAdd" | "dateSubtract" => {
             count(3, 3)?;
@@ -1400,7 +1492,9 @@ fn call(name: &str, values: &[Value]) -> Result<Value> {
         }
         "formatDate" => {
             count(2, 2)?;
-            Ok(stamp(0).map_or(Value::Empty, |stamp| Value::Text(format_date(stamp, &string(1)))))
+            Ok(stamp(0).map_or(Value::Empty, |stamp| {
+                Value::Text(format_date(stamp, &string(1)))
+            }))
         }
         "year" => of_date(|stamp| stamp.date.year().max(0) as u32),
         "month" => of_date(|stamp| stamp.date.month()),
@@ -1521,14 +1615,22 @@ pub(crate) fn to_base(source: &str, place: &dyn Fn(&str) -> Option<Place>) -> Op
         foreign: parsed.foreign,
     };
     let (text, _) = translator.write(&parsed.expr)?;
-    Some(if translator.changed { text } else { source.trim().to_owned() })
+    Some(if translator.changed {
+        text
+    } else {
+        source.trim().to_owned()
+    })
 }
 
 impl Translator<'_> {
     /// `expr` in brackets if it holds together less tightly than `least`.
     fn within(&mut self, expr: &Expr, least: Level) -> Option<String> {
         let (text, level) = self.write(expr)?;
-        Some(if level < least { format!("({text})") } else { text })
+        Some(if level < least {
+            format!("({text})")
+        } else {
+            text
+        })
     }
 
     fn all(&mut self, list: &[Expr]) -> Option<String> {
@@ -1553,7 +1655,9 @@ impl Translator<'_> {
             Expr::Value(Value::Checked(on)) => (on.to_string(), WHOLE),
             Expr::Value(_) => ("null".into(), WHOLE),
             Expr::Property(name) => {
-                if ["value", "index", "acc", "this", "file"].contains(&name.as_str()) && self.foreign {
+                if ["value", "index", "acc", "this", "file"].contains(&name.as_str())
+                    && self.foreign
+                {
                     return Some((name.clone(), WHOLE));
                 }
                 let place = (self.place)(name)?;
@@ -1576,7 +1680,10 @@ impl Translator<'_> {
             Expr::Method(_, name, _) if name == "upper" => return None,
             Expr::Method(inner, name, arguments) => {
                 let arguments = self.all(arguments)?;
-                (format!("{}.{name}({arguments})", self.within(inner, WHOLE)?), WHOLE)
+                (
+                    format!("{}.{name}({arguments})", self.within(inner, WHOLE)?),
+                    WHOLE,
+                )
             }
             Expr::Unary(mark, inner) => (format!("{mark}{}", self.within(inner, WHOLE)?), 6),
             Expr::Binary("^", base, power) => {
@@ -1594,7 +1701,10 @@ impl Translator<'_> {
             Expr::Binary(mark, left, right) => {
                 let level = LEVELS.iter().position(|marks| marks.contains(mark))? as Level;
                 let left = self.within(left, level)?;
-                (format!("{left} {mark} {}", self.within(right, level + 1)?), level)
+                (
+                    format!("{left} {mark} {}", self.within(right, level + 1)?),
+                    level,
+                )
             }
             Expr::Call(name, arguments) => self.call(name, arguments)?,
         })
@@ -1606,9 +1716,8 @@ impl Translator<'_> {
             "if", "now", "today", "min", "max", "number", "list", "link", "duration", "file",
             "image", "icon", "html", "random",
         ];
-        let by_date = name == "date"
-            && !self.foreign
-            && !matches!(arguments, [Expr::Value(Value::Text(_))]);
+        let by_date =
+            name == "date" && !self.foreign && !matches!(arguments, [Expr::Value(Value::Text(_))]);
         if SHARED.contains(&name) || (name == "date" && !by_date) {
             return Some((format!("{name}({})", self.all(arguments)?), WHOLE));
         }
@@ -1650,7 +1759,11 @@ impl Translator<'_> {
             ("contains", [_, wanted]) => {
                 let wanted = self.within(wanted, 5)?;
                 let plain = list || literal(1).is_some();
-                let wanted = if plain { wanted } else { format!("\"\" + {wanted}") };
+                let wanted = if plain {
+                    wanted
+                } else {
+                    format!("\"\" + {wanted}")
+                };
                 whole(format!("{on}.contains({wanted})"))
             }
             ("replaceAll", [_, from, to]) => {
@@ -1682,7 +1795,9 @@ impl Translator<'_> {
             ("format", [_]) => Some((format!("\"\" + {on}"), 4)),
             ("slice", [_, rest @ ..]) => whole(format!("{on}.slice({})", self.all(rest)?)),
             ("toNumber", [_]) => whole(format!("number({on})")),
-            ("sign", [_]) => whole(format!("if({on} > 0, 1, if({on} < 0, -1, if({on} == 0, 0)))")),
+            ("sign", [_]) => whole(format!(
+                "if({on} > 0, 1, if({on} < 0, -1, if({on} == 0, 0)))"
+            )),
             ("sum" | "mean", parts) if !parts.is_empty() => {
                 let mut out = Vec::new();
                 for part in parts {
@@ -1711,7 +1826,11 @@ impl Translator<'_> {
             ("dateAdd" | "dateSubtract", [_, amount, _]) => {
                 let unit = literal(2)?;
                 let unit = unit.trim_end_matches('s');
-                let (unit, times) = if unit == "quarter" { ("month", 3.) } else { (unit, 1.) };
+                let (unit, times) = if unit == "quarter" {
+                    ("month", 3.)
+                } else {
+                    (unit, 1.)
+                };
                 duration(&format!("1 {unit}"))?;
                 let mark = if name == "dateAdd" { '+' } else { '-' };
                 let by = match amount {
@@ -1720,7 +1839,11 @@ impl Translator<'_> {
                     }
                     amount => {
                         let amount = self.within(amount, 6)?;
-                        let amount = if times == 1. { amount } else { format!("{amount} * 3") };
+                        let amount = if times == 1. {
+                            amount
+                        } else {
+                            format!("{amount} * 3")
+                        };
                         format!("duration(({amount}).round() + \" {unit}s\")")
                     }
                 };
@@ -1824,10 +1947,23 @@ mod tests {
             shows("dateBetween(parseDate(\"2026-03-30\"), Due, \"months\")"),
             "1"
         );
-        assert_eq!(shows("dateAdd(parseDate(\"2026-01-01T23:30\"), 45, \"minutes\")"), "2026-01-02T00:15");
-        assert_eq!(shows("formatDate(Due, \"dddd D MMMM YYYY [at] HH:mm\")"), "Saturday 31 January 2026 at 00:00");
+        assert_eq!(
+            shows("dateAdd(parseDate(\"2026-01-01T23:30\"), 45, \"minutes\")"),
+            "2026-01-02T00:15"
+        );
+        assert_eq!(
+            shows("formatDate(Due, \"dddd D MMMM YYYY [at] HH:mm\")"),
+            "Saturday 31 January 2026 at 00:00"
+        );
         assert_eq!(shows("year(Due) + month(Due)"), "2027");
-        assert_eq!(shows("dateAdd(Due, 1e99, \"days\")".replace("1e99", "99999999999").as_str()), "");
+        assert_eq!(
+            shows(
+                "dateAdd(Due, 1e99, \"days\")"
+                    .replace("1e99", "99999999999")
+                    .as_str()
+            ),
+            ""
+        );
         assert_eq!(shows("dateAdd(Nothing, 1, \"days\")"), "");
         assert_eq!(shows("Nothing - Due"), "");
         assert_eq!(shows("Nothing < Due"), "");
@@ -1863,8 +1999,14 @@ mod tests {
     fn what_obsidian_writes_is_understood() {
         assert_eq!(shows("Name.lower().contains(\"MIL\")"), "true");
         assert_eq!(shows("note[\"Tags\"].length + note.Price"), "14.5");
-        assert_eq!(shows("Tags.contains(\"a\") && !Tags.contains(\"c\")"), "true");
-        assert_eq!(shows("(Price / 5).toFixed(2) + \" dollars\""), "2.50 dollars");
+        assert_eq!(
+            shows("Tags.contains(\"a\") && !Tags.contains(\"c\")"),
+            "true"
+        );
+        assert_eq!(
+            shows("(Price / 5).toFixed(2) + \" dollars\""),
+            "2.50 dollars"
+        );
         assert_eq!(shows("Due.format(\"YYYY.MM\") + Due.day"), "2026.0131");
         assert_eq!(shows("Due + \"1M\""), "2026-02-28");
         assert_eq!(shows("date(\"2026-02-03\") - Due"), "3");
@@ -1875,7 +2017,10 @@ mod tests {
         assert_eq!(shows("date(Due)"), "31");
         assert_eq!(shows("date(note.Due)"), "2026-01-31/2026-02-02");
         assert_eq!(shows("Tags.map(value + index).join(\"-\")"), "a0-b1");
-        assert_eq!(shows("[3, 1, 2].filter(value > 1).reduce(acc + value, 0)"), "5");
+        assert_eq!(
+            shows("[3, 1, 2].filter(value > 1).reduce(acc + value, 0)"),
+            "5"
+        );
         assert_eq!(shows("Tags[0] + Tags[-1]"), "ab");
         assert_eq!(shows("Nothing.isEmpty()"), "true");
         assert_eq!(shows("note.Missing.lower()"), "");
@@ -1885,7 +2030,15 @@ mod tests {
         assert_eq!(shows("Name.replace(/[aeiou]/g, \"_\")"), "M_lk");
         assert_eq!(shows("Name.split(/i|l/).length"), "3");
         assert_eq!(shows("(4 / 2 / 1).toString()"), "2");
-        for source in ["/a", "/(/.matches(Name)", "/a/", "Name.frob()", "file.size", "Name.", "Tags["] {
+        for source in [
+            "/a",
+            "/(/.matches(Name)",
+            "/a/",
+            "Name.frob()",
+            "file.size",
+            "Name.",
+            "Tags[",
+        ] {
             assert!(work_out(source).is_err(), "{source}");
         }
         assert!(work_out(&format!("Name{}", ".lower()".repeat(10_000))).is_err());
@@ -1895,14 +2048,24 @@ mod tests {
     #[test]
     fn formulas_are_put_as_obsidian_does() {
         let place = |name: &str| {
-            let plain = |text: &str| Place { text: text.into(), list: false, end: None };
+            let plain = |text: &str| Place {
+                text: text.into(),
+                list: false,
+                end: None,
+            };
             Some(match name {
                 "Name" => plain("file.name"),
                 "Price" | "Done" => plain(name),
                 "Unit Cost" => plain("note[\"Unit Cost\"]"),
                 "Total" => plain("formula.Total"),
-                "Tags" => Place { list: true, ..plain("Tags") },
-                "Due" => Place { end: Some("note[\"Due (end)\"]".into()), ..plain("Due") },
+                "Tags" => Place {
+                    list: true,
+                    ..plain("Tags")
+                },
+                "Due" => Place {
+                    end: Some("note[\"Due (end)\"]".into()),
+                    ..plain("Due")
+                },
                 _ => return None,
             })
         };
@@ -1913,24 +2076,48 @@ mod tests {
             ("Tags.contains( \"a\" )", "Tags.contains( \"a\" )"),
             ("prop(\"Price\") * 1.2", "Price * 1.2"),
             ("(Price + 1) * Total", "(Price + 1) * formula.Total"),
-            ("prop(\"Unit Cost\") - (1 - Price)", "note[\"Unit Cost\"] - (1 - Price)"),
+            (
+                "prop(\"Unit Cost\") - (1 - Price)",
+                "note[\"Unit Cost\"] - (1 - Price)",
+            ),
             ("Done ? \"yes\" : Name", "if(Done, \"yes\", file.name)"),
             ("not Done and Price > 1", "!Done && Price > 1"),
             ("empty(Tags)", "if(Tags, false, true)"),
             ("round(Price / 3, 2)", "(Price / 3).round(2)"),
             ("round(2.5)", "(2.5).round()"),
             ("Price ^ 2", "Price * Price"),
-            ("dateAdd(Due, 2, \"quarters\")", "if(Due, Due + \"6 months\")"),
-            ("dateSubtract(Due, Price, \"day\")", "if(Due, Due - duration((Price).round() + \" days\"))"),
-            ("dateBetween(now(), Due, \"days\")", "(now().date() - Due.date()).days.round()"),
-            ("end(Due)", "if(note[\"Due (end)\"], note[\"Due (end)\"], Due)"),
+            (
+                "dateAdd(Due, 2, \"quarters\")",
+                "if(Due, Due + \"6 months\")",
+            ),
+            (
+                "dateSubtract(Due, Price, \"day\")",
+                "if(Due, Due - duration((Price).round() + \" days\"))",
+            ),
+            (
+                "dateBetween(now(), Due, \"days\")",
+                "(now().date() - Due.date()).days.round()",
+            ),
+            (
+                "end(Due)",
+                "if(note[\"Due (end)\"], note[\"Due (end)\"], Due)",
+            ),
             ("date(Due)", "Due.day"),
             ("formatDate(Due, \"D MMM\")", "Due.format(\"D MMM\")"),
-            ("replace(Name, \"a.b\", \"c\")", "file.name.replace(/a\\.b/, \"c\")"),
+            (
+                "replace(Name, \"a.b\", \"c\")",
+                "file.name.replace(/a\\.b/, \"c\")",
+            ),
         ] {
             assert_eq!(put(source).as_deref(), Some(wanted), "{source}");
         }
-        for source in ["sqrt(Price)", "upper(Name)", "prop(\"Gone\")", "1 +", "Price ^ Price"] {
+        for source in [
+            "sqrt(Price)",
+            "upper(Name)",
+            "prop(\"Gone\")",
+            "1 +",
+            "Price ^ Price",
+        ] {
             assert_eq!(put(source), None, "{source}");
         }
     }

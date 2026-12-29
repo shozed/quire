@@ -1,6 +1,6 @@
 //! What floats over a page, under the names that the shared files have for it. It is of AppKit, all but `card`.
 
-use gpui::{App, Bounds, Pixels, point, prelude::*, px, div};
+use gpui::{App, Bounds, Pixels, div, point, prelude::*, px};
 use native_gpui::MenuEntry;
 pub use native_gpui::{SurfaceAnchor, native_anchor as anchor};
 

@@ -4,12 +4,12 @@ use std::path::PathBuf;
 
 use chrono::Datelike;
 use gpui::{
-    AnyElement, FontWeight, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, Styled,
-    StyledImage, div, img, px,
+    div, img, px, AnyElement, FontWeight, Hsla, IntoElement, ObjectFit, ParentElement, Pixels,
+    Styled, StyledImage,
 };
-use quire_core::Color;
 use quire_core::icon::Symbol;
 use quire_core::store::{Node, Workspace};
+use quire_core::Color;
 
 use crate::theme;
 
@@ -72,13 +72,22 @@ fn leaf(side: Pixels, color: Hsla) -> AnyElement {
 impl Icon {
     /// In the middle of a square, beside text in `color`.
     pub fn draw(&self, side: Pixels, color: Hsla) -> AnyElement {
-        let square = div().size(side).flex().flex_none().items_center().justify_center();
+        let square = div()
+            .size(side)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center();
         match self {
             Self::Symbol(name) => square.child(theme::symbol_in(name, side, color)),
             Self::Chosen(name, own) => {
                 let own = own.map_or(color, theme::ink);
                 let known = crate::glyphs::has(name);
-                let name = if known { name } else { "questionmark.square.dashed" };
+                let name = if known {
+                    name
+                } else {
+                    "questionmark.square.dashed"
+                };
                 square.child(theme::symbol_chosen(name, side, own))
             }
             Self::Emoji(emoji) => {
@@ -87,7 +96,9 @@ impl Icon {
                     Some(font) => square.font_family(font),
                     None => square,
                 };
-                font.text_size(side * 0.88).line_height(side).child(emoji.clone())
+                font.text_size(side * 0.88)
+                    .line_height(side)
+                    .child(emoji.clone())
             }
             Self::Letters(letters) => square
                 .text_size(side * 0.75)
@@ -96,9 +107,14 @@ impl Icon {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(*letters),
             Self::Today => square.child(leaf(side * 0.9, color)),
-            Self::Dot(own) => square.child(div().size(side * 0.75).rounded_full().bg(theme::ink(*own))),
+            Self::Dot(own) => {
+                square.child(div().size(side * 0.75).rounded_full().bg(theme::ink(*own)))
+            }
             Self::Picture(path) => square.child(
-                img(path.clone()).size(side).rounded(side * 0.19).object_fit(ObjectFit::Cover),
+                img(path.clone())
+                    .size(side)
+                    .rounded(side * 0.19)
+                    .object_fit(ObjectFit::Cover),
             ),
         }
         .into_any_element()

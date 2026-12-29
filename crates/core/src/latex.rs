@@ -54,48 +54,127 @@ const PACKAGES: [Package; 19] = [
         "mathtools",
         &["mathtools"],
         &[
-            "coloneqq", "Coloneqq", "eqqcolon", "vcentcolon", "dblcolon", "prescript", "mathclap",
-            "mathllap", "mathrlap", "underbracket", "overbracket", "xleftrightarrow",
-            "xLeftarrow", "xRightarrow", "xLeftrightarrow", "xhookleftarrow", "xhookrightarrow",
-            "xmapsto", "splitfrac", "DeclarePairedDelimiter", "dcases", "rcases", "drcases",
-            "psmallmatrix", "bsmallmatrix", "multlined",
+            "coloneqq",
+            "Coloneqq",
+            "eqqcolon",
+            "vcentcolon",
+            "dblcolon",
+            "prescript",
+            "mathclap",
+            "mathllap",
+            "mathrlap",
+            "underbracket",
+            "overbracket",
+            "xleftrightarrow",
+            "xLeftarrow",
+            "xRightarrow",
+            "xLeftrightarrow",
+            "xhookleftarrow",
+            "xhookrightarrow",
+            "xmapsto",
+            "splitfrac",
+            "DeclarePairedDelimiter",
+            "dcases",
+            "rcases",
+            "drcases",
+            "psmallmatrix",
+            "bsmallmatrix",
+            "multlined",
         ],
     ),
-    package("xcolor", &["xcolor"], &["color", "textcolor", "colorbox", "fcolorbox", "definecolor"]),
+    package(
+        "xcolor",
+        &["xcolor"],
+        &["color", "textcolor", "colorbox", "fcolorbox", "definecolor"],
+    ),
     package("bm", &["tools"], &["bm"]),
     package("mathrsfs", &["jknapltx", "rsfs"], &["mathscr"]),
-    package("cancel", &["cancel"], &["cancel", "bcancel", "xcancel", "cancelto"]),
+    package(
+        "cancel",
+        &["cancel"],
+        &["cancel", "bcancel", "xcancel", "cancelto"],
+    ),
     package("mhchem", &["mhchem", "chemgreek"], &["ce", "pu"]),
     package(
         "physics",
         &["physics"],
         &[
-            "dv", "pdv", "fdv", "dd", "abs", "norm", "ev", "expval", "mel", "matrixel", "comm",
-            "acomm", "grad", "curl", "laplacian", "vb", "va", "vu", "qq", "ketbra", "dyad",
-            "Tr", "eval", "mqty", "pmqty", "bmqty",
+            "dv",
+            "pdv",
+            "fdv",
+            "dd",
+            "abs",
+            "norm",
+            "ev",
+            "expval",
+            "mel",
+            "matrixel",
+            "comm",
+            "acomm",
+            "grad",
+            "curl",
+            "laplacian",
+            "vb",
+            "va",
+            "vu",
+            "qq",
+            "ketbra",
+            "dyad",
+            "Tr",
+            "eval",
+            "mqty",
+            "pmqty",
+            "bmqty",
         ],
     ),
     package(
         "siunitx",
         &["siunitx"],
-        &["SI", "si", "unit", "num", "ang", "SIrange", "qtyrange", "numrange"],
+        &[
+            "SI", "si", "unit", "num", "ang", "SIrange", "qtyrange", "numrange",
+        ],
     ),
-    package("braket", &["braket"], &["bra", "ket", "braket", "Bra", "Ket", "Braket"]),
+    package(
+        "braket",
+        &["braket"],
+        &["bra", "ket", "braket", "Bra", "Ket", "Braket"],
+    ),
     package("tikz", &["pgf"], &["tikz", "tikzpicture"]),
     package("tikz-cd", &["tikz-cd"], &["tikzcd"]),
     package(
         "stmaryrd",
         &["stmaryrd"],
         &[
-            "llbracket", "rrbracket", "llparenthesis", "rrparenthesis", "llceil", "rrceil",
-            "llfloor", "rrfloor", "mapsfrom", "longmapsfrom", "Mapsto", "Mapsfrom", "lightning",
-            "shortrightarrow", "shortleftarrow", "bigsqcap", "interleave",
+            "llbracket",
+            "rrbracket",
+            "llparenthesis",
+            "rrparenthesis",
+            "llceil",
+            "rrceil",
+            "llfloor",
+            "rrfloor",
+            "mapsfrom",
+            "longmapsfrom",
+            "Mapsto",
+            "Mapsfrom",
+            "lightning",
+            "shortrightarrow",
+            "shortleftarrow",
+            "bigsqcap",
+            "interleave",
         ],
     ),
     package(
         "esint",
         &["esint", "esint-type1"],
-        &["oiint", "varoiint", "fint", "sqint", "ointctrclockwise", "varointclockwise"],
+        &[
+            "oiint",
+            "varoiint",
+            "fint",
+            "sqint",
+            "ointctrclockwise",
+            "varointclockwise",
+        ],
     ),
     package("dsfont", &["doublestroke"], &["mathds"]),
     package("bbm", &["bbm-macros", "bbm"], &["mathbbm"]),
@@ -125,7 +204,9 @@ fn words(source: &str) -> HashSet<&str> {
         let length = name(rest);
         if length == 0 {
             // `\\` or `\{`, of which the second character begins nothing.
-            rest = rest.get(rest.chars().next().map_or(0, char::len_utf8)..).unwrap_or_default();
+            rest = rest
+                .get(rest.chars().next().map_or(0, char::len_utf8)..)
+                .unwrap_or_default();
             continue;
         }
         let word = &rest[..length];
@@ -213,7 +294,10 @@ fn braces(source: &str) -> Option<&'static str> {
 /// The equation as it can stand within a line, which is where it is set, for its size to be known.
 fn formula(source: &str, display: bool) -> String {
     // An empty line would end the paragraph, and with it the equation.
-    let lines: Vec<_> = unmarked(source.trim()).lines().filter(|line| !line.trim().is_empty()).collect();
+    let lines: Vec<_> = unmarked(source.trim())
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     let mut text = lines.join("\n");
     for (from, open, close) in [
         ("align", "\\begin{aligned}", "\\end{aligned}"),
@@ -345,9 +429,14 @@ fn read_log(log: &str) -> Said {
     while let Some(line) = lines.next() {
         if let Some(name) = line.strip_prefix("QUIRE-MISSING ") {
             let known = PACKAGES.iter().find(|package| package.name == name.trim());
-            known.map_or(&[][..], |known| known.install).iter().for_each(|name| miss(name));
+            known
+                .map_or(&[][..], |known| known.install)
+                .iter()
+                .for_each(|name| miss(name));
         } else if let Some(sizes) = line.strip_prefix("QUIRE-BOX ") {
-            let mut sizes = sizes.split_whitespace().map(|size| size.trim_end_matches("pt").parse());
+            let mut sizes = sizes
+                .split_whitespace()
+                .map(|size| size.trim_end_matches("pt").parse());
             if let (Some(Ok(width)), Some(Ok(height)), Some(Ok(depth))) =
                 (sizes.next(), sizes.next(), sizes.next())
             {
@@ -358,7 +447,9 @@ fn read_log(log: &str) -> Said {
             && !error.starts_with(' ')
         {
             // A file that a package needs in turn, most often named after what has it.
-            let file = error.split_once("File `").and_then(|(_, rest)| rest.split_once("' not found"));
+            let file = error
+                .split_once("File `")
+                .and_then(|(_, rest)| rest.split_once("' not found"));
             if let Some((file, _)) = file {
                 let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
                 match PACKAGES.iter().find(|package| package.name == stem) {
@@ -374,7 +465,8 @@ fn read_log(log: &str) -> Said {
                     let (font, _) = error.split_once("not loadable")?;
                     font.split_once('=').map(|(_, font)| font)
                 });
-            let font = font.and_then(|font| FONTS.iter().find(|(start, _)| font.starts_with(start)));
+            let font =
+                font.and_then(|font| FONTS.iter().find(|(start, _)| font.starts_with(start)));
             if let Some((_, package)) = font {
                 miss(package);
             }
@@ -396,12 +488,18 @@ fn read_log(log: &str) -> Said {
 // ---------------------------------------------------------------- where it is
 
 fn folders(within: &Path) -> Vec<PathBuf> {
-    fs::read_dir(within).into_iter().flatten().flatten().map(|own| own.path()).collect()
+    fs::read_dir(within)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|own| own.path())
+        .collect()
 }
 
 /// Whether it is MiKTeX that has its programs in `bin`.
 fn is_miktex(bin: &Path) -> bool {
-    bin.join(format!("miktex{}", env::consts::EXE_SUFFIX)).is_file()
+    bin.join(format!("miktex{}", env::consts::EXE_SUFFIX))
+        .is_file()
 }
 
 /// Has a program run without a window of its own flashing up.
@@ -442,7 +540,9 @@ mod own {
         }
         places.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
         places.extend(env::var_os("PATH").iter().flat_map(env::split_paths));
-        places.into_iter().find(|place| place.join("pdflatex").is_file())
+        places
+            .into_iter()
+            .find(|place| place.join("pdflatex").is_file())
     }
 
     /// What installs `packages` in the TeX whose programs are in `bin`.
@@ -455,7 +555,10 @@ mod own {
         let real = fs::canonicalize(bin).ok()?;
         let root = real.ancestors().nth(2)?;
         // Whether the list of what is installed can be written to. Opening it changes nothing.
-        let own = fs::OpenOptions::new().append(true).open(root.join("tlpkg/texlive.tlpdb")).is_ok();
+        let own = fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("tlpkg/texlive.tlpdb"))
+            .is_ok();
         let sudo = if own { "" } else { "sudo " };
         // The installer of MacTeX and BasicTeX puts this folder on the PATH of Terminal.
         let tlmgr = if bin == Path::new("/Library/TeX/texbin") {
@@ -485,7 +588,10 @@ mod own {
 
     /// The folder with `pdflatex` in it. What was installed since the app was opened is not on its PATH yet.
     pub fn programs() -> Option<PathBuf> {
-        let mut places: Vec<PathBuf> = env::var_os("PATH").iter().flat_map(env::split_paths).collect();
+        let mut places: Vec<PathBuf> = env::var_os("PATH")
+            .iter()
+            .flat_map(env::split_paths)
+            .collect();
         let home = |name: &str| env::var_os(name).map(PathBuf::from).unwrap_or_default();
         for place in [home("LOCALAPPDATA").join("Programs"), home("ProgramFiles")] {
             let bin = place.join("MiKTeX").join("miktex").join("bin");
@@ -500,7 +606,9 @@ mod own {
         for year in years.iter().rev() {
             places.extend(folders(&year.join("bin")));
         }
-        places.into_iter().find(|place| place.join(format!("pdflatex{EXE}")).is_file())
+        places
+            .into_iter()
+            .find(|place| place.join(format!("pdflatex{EXE}")).is_file())
     }
 
     /// What installs `packages` in the TeX whose programs are in `bin`.
@@ -518,7 +626,8 @@ mod own {
         if !whole.is_file() {
             return None;
         }
-        let known = env::var_os("PATH").is_some_and(|path| env::split_paths(&path).any(|place| place == bin));
+        let known = env::var_os("PATH")
+            .is_some_and(|path| env::split_paths(&path).any(|place| place == bin));
         let program = if known {
             program.split('.').next().unwrap_or_default().to_owned()
         } else {
@@ -542,7 +651,10 @@ mod own {
 
     /// The folder with `pdflatex` in it. That of TeX Live's own installer is seldom on the PATH of a desktop.
     pub fn programs() -> Option<PathBuf> {
-        let mut places: Vec<PathBuf> = env::var_os("PATH").iter().flat_map(env::split_paths).collect();
+        let mut places: Vec<PathBuf> = env::var_os("PATH")
+            .iter()
+            .flat_map(env::split_paths)
+            .collect();
         let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
         // Newest first.
         let mut years = folders(Path::new("/usr/local/texlive"));
@@ -553,7 +665,9 @@ mod own {
         for year in years.iter().rev() {
             places.extend(folders(&year.join("bin")));
         }
-        places.into_iter().find(|place| place.join("pdflatex").is_file())
+        places
+            .into_iter()
+            .find(|place| place.join("pdflatex").is_file())
     }
 
     /// What installs `packages` in the TeX whose programs are in `bin`.
@@ -564,24 +678,38 @@ mod own {
         // From `<root>/bin/<platform>/pdflatex`, whatever links lead there. That of a distribution is made of
         // its packages, and `tlmgr` is not to be used on it.
         let real = fs::canonicalize(bin.join("pdflatex")).ok()?;
-        let own = real.ancestors().nth(4).filter(|root| root.join("tlpkg").is_dir() && root.join("bin").is_dir());
-        let (Some(root), true) = (own, bin.join("tlmgr").is_file() && !bin.starts_with("/usr/bin")) else {
+        let own = real
+            .ancestors()
+            .nth(4)
+            .filter(|root| root.join("tlpkg").is_dir() && root.join("bin").is_dir());
+        let (Some(root), true) = (
+            own,
+            bin.join("tlmgr").is_file() && !bin.starts_with("/usr/bin"),
+        ) else {
             return Manager::here().map(|manager| manager.packages(packages));
         };
-        let known = env::var_os("PATH").is_some_and(|path| env::split_paths(&path).any(|place| place == bin));
+        let known = env::var_os("PATH")
+            .is_some_and(|path| env::split_paths(&path).any(|place| place == bin));
         let mine = env::var_os("HOME").is_some_and(|home| root.starts_with(home));
         let tlmgr = match (mine, known) {
             (true, true) => "tlmgr".to_owned(),
             // `sudo` does not look where the person does.
             _ => bin.join("tlmgr").to_string_lossy().replace(' ', "\\ "),
         };
-        Some(format!("{}{tlmgr} install {}", if mine { "" } else { "sudo " }, packages.join(" ")))
+        Some(format!(
+            "{}{tlmgr} install {}",
+            if mine { "" } else { "sudo " },
+            packages.join(" ")
+        ))
     }
 }
 
 /// What MiKTeX has under a name of its own.
-const IN_MIKTEX: [(&str, &str); 3] =
-    [("tools", "latex-tools"), ("jknapltx", "jknappen"), ("bbm-macros", "bbm")];
+const IN_MIKTEX: [(&str, &str); 3] = [
+    ("tools", "latex-tools"),
+    ("jknapltx", "jknappen"),
+    ("bbm-macros", "bbm"),
+];
 
 /// The same packages as MiKTeX knows them. It installs none of them if there is one that it does not.
 fn in_miktex(packages: Vec<String>) -> Vec<String> {
@@ -609,14 +737,23 @@ enum Manager {
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
 impl Manager {
     fn here() -> Option<Self> {
-        let all = [("dnf", Self::Dnf), ("pacman", Self::Pacman), ("zypper", Self::Zypper), ("apt", Self::Apt)];
-        all.into_iter().find(|(name, _)| crate::system::program(name).is_some()).map(|(_, manager)| manager)
+        let all = [
+            ("dnf", Self::Dnf),
+            ("pacman", Self::Pacman),
+            ("zypper", Self::Zypper),
+            ("apt", Self::Apt),
+        ];
+        all.into_iter()
+            .find(|(name, _)| crate::system::program(name).is_some())
+            .map(|(_, manager)| manager)
     }
 
     /// Installs as much LaTeX as equations commonly need.
     fn latex(self) -> &'static str {
         match self {
-            Self::Dnf => "sudo dnf install texlive-scheme-basic texlive-collection-latexrecommended",
+            Self::Dnf => {
+                "sudo dnf install texlive-scheme-basic texlive-collection-latexrecommended"
+            }
             Self::Pacman => "sudo pacman -S texlive-latex texlive-latexrecommended",
             Self::Apt => "sudo apt install texlive-latex-recommended",
             Self::Zypper => "sudo zypper install texlive-collection-latexrecommended",
@@ -633,8 +770,12 @@ impl Manager {
             Self::Dnf => each("sudo dnf install"),
             Self::Zypper => each("sudo zypper install"),
             // These only have them in large bundles.
-            Self::Pacman => "sudo pacman -S texlive-latexextra texlive-mathscience texlive-fontsextra".into(),
-            Self::Apt => "sudo apt install texlive-latex-extra texlive-science texlive-fonts-extra".into(),
+            Self::Pacman => {
+                "sudo pacman -S texlive-latexextra texlive-mathscience texlive-fontsextra".into()
+            }
+            Self::Apt => {
+                "sudo apt install texlive-latex-extra texlive-science texlive-fonts-extra".into()
+            }
         }
     }
 }
@@ -676,7 +817,8 @@ fn run(bin: &Path, source: &str, display: bool, limit: Duration) -> Result<Types
 
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let scratch = Scratch(env::temp_dir().join(format!("quire-tex-{}-{count}", std::process::id())));
+    let scratch =
+        Scratch(env::temp_dir().join(format!("quire-tex-{}-{count}", std::process::id())));
     let folder = &scratch.0;
     fs::create_dir_all(folder).map_err(failed)?;
     fs::write(folder.join("equation.tex"), document(source, display)).map_err(failed)?;
@@ -690,7 +832,12 @@ fn run(bin: &Path, source: &str, display: bool, limit: Duration) -> Result<Types
     }
     command
         // Notes come from anywhere, so no equation gets to start other programs.
-        .args(["-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "equation.tex"])
+        .args([
+            "-no-shell-escape",
+            "-interaction=nonstopmode",
+            "-halt-on-error",
+            "equation.tex",
+        ])
         .current_dir(folder)
         .env("PATH", path.unwrap_or(known))
         .env("openout_any", "p")
@@ -705,7 +852,9 @@ fn run(bin: &Path, source: &str, display: bool, limit: Duration) -> Result<Types
         if start.elapsed() > limit {
             child.kill().ok();
             child.wait().ok();
-            return Err(Problem::Wrong("LaTeX did not come to an end with this.".into()));
+            return Err(Problem::Wrong(
+                "LaTeX did not come to an end with this.".into(),
+            ));
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -713,7 +862,11 @@ fn run(bin: &Path, source: &str, display: bool, limit: Duration) -> Result<Types
     let log = fs::read(folder.join("equation.log")).unwrap_or_default();
     let said = read_log(&String::from_utf8_lossy(&log));
     if !said.missing.is_empty() {
-        let packages = if is_miktex(bin) { in_miktex(said.missing) } else { said.missing };
+        let packages = if is_miktex(bin) {
+            in_miktex(said.missing)
+        } else {
+            said.missing
+        };
         let command = own::install(bin, &packages);
         return Err(Problem::Missing { packages, command });
     }
@@ -738,14 +891,21 @@ mod tests {
     use super::*;
 
     fn names(source: &str) -> Vec<&'static str> {
-        packages(source).iter().skip(2).map(|package| package.name).collect()
+        packages(source)
+            .iter()
+            .skip(2)
+            .map(|package| package.name)
+            .collect()
     }
 
     #[test]
     fn packages_are_loaded_for_what_uses_them() {
         assert!(names(r"\frac{a}{b} \\ \{x\}").is_empty());
         assert_eq!(names(r"\ce{H2O}"), ["mhchem"]);
-        assert_eq!(names(r"\begin{tikzcd} A \arrow[r] & B \end{tikzcd}"), ["tikz-cd"]);
+        assert_eq!(
+            names(r"\begin{tikzcd} A \arrow[r] & B \end{tikzcd}"),
+            ["tikz-cd"]
+        );
         assert_eq!(names(r"\cancel{x} \mathscr{L}"), ["mathrsfs", "cancel"]);
         // Not the start of another command, nor one the equation makes itself.
         assert!(names(r"\cdot \center").is_empty());
@@ -776,8 +936,14 @@ mod tests {
             r"\begin{aligned}a&=b\end{aligned}"
         );
         assert_eq!(formula(r"\begin{equation}x\end{equation}", true), "x");
-        assert_eq!(formula(r"a \\ b", true), "\\begin{gathered}\na \\\\ b\n\\end{gathered}");
-        assert_eq!(formula(r"a &= b", true), "\\begin{aligned}\na &= b\n\\end{aligned}");
+        assert_eq!(
+            formula(r"a \\ b", true),
+            "\\begin{gathered}\na \\\\ b\n\\end{gathered}"
+        );
+        assert_eq!(
+            formula(r"a &= b", true),
+            "\\begin{aligned}\na &= b\n\\end{aligned}"
+        );
         let matrix = r"\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix} \& % & \\";
         assert_eq!(formula(matrix, true), matrix);
     }
@@ -785,21 +951,32 @@ mod tests {
     #[test]
     fn braces_are_matched() {
         assert_eq!(braces(r"\frac{a}{b} \{ % {"), None);
-        assert_eq!(braces("\\frac{a"), Some("There is a { without a } after it."));
+        assert_eq!(
+            braces("\\frac{a"),
+            Some("There is a { without a } after it.")
+        );
         assert_eq!(braces("a}"), Some("There is a } without a { before it."));
     }
 
     #[test]
     fn logs_are_understood() {
-        assert_eq!(read_log("x\nQUIRE-BOX 82.6pt 14.7pt 9.1pt\n[1]").size, Some([82.6, 14.7, 9.1]));
-        let said = read_log("QUIRE-MISSING mhchem\nQUIRE-MISSING cancel\n! Undefined control sequence.\nl.9 \\ce\n");
+        assert_eq!(
+            read_log("x\nQUIRE-BOX 82.6pt 14.7pt 9.1pt\n[1]").size,
+            Some([82.6, 14.7, 9.1])
+        );
+        let said = read_log(
+            "QUIRE-MISSING mhchem\nQUIRE-MISSING cancel\n! Undefined control sequence.\nl.9 \\ce\n",
+        );
         assert_eq!(said.missing, ["mhchem", "chemgreek", "cancel"]);
         let said = read_log("! LaTeX Error: File `chemgreek.sty' not found.\n");
         assert_eq!(said.missing, ["chemgreek"]);
         assert_eq!(read_log("! I can't find file `rsfs10'.").missing, ["rsfs"]);
-        let font = "! Font U/rsfs/m/n/10=rsfs10 at 10.0pt not loadable: Metric (TFM) file not found.";
+        let font =
+            "! Font U/rsfs/m/n/10=rsfs10 at 10.0pt not loadable: Metric (TFM) file not found.";
         assert_eq!(read_log(font).missing, ["rsfs"]);
-        let said = read_log("! Undefined control sequence.\nl.15 a + \\foo\n          x\n!  ==> Fatal error\n");
+        let said = read_log(
+            "! Undefined control sequence.\nl.15 a + \\foo\n          x\n!  ==> Fatal error\n",
+        );
         assert_eq!(said.error.as_deref(), Some("LaTeX does not know \\foo."));
         assert!(said.missing.is_empty());
     }
@@ -821,10 +998,14 @@ mod tests {
             r"\text{für } f\colon A \to B",
             r"\coloneqq \bm{v}",
         ] {
-            let (width, height) = set(source).unwrap_or_else(|problem| panic!("{source}: {problem:?}"));
+            let (width, height) =
+                set(source).unwrap_or_else(|problem| panic!("{source}: {problem:?}"));
             assert!(width > 5. && height > 3., "{source}");
         }
-        assert_eq!(set(r"x + \nosuch"), Err(Problem::Wrong("LaTeX does not know \\nosuch.".into())));
+        assert_eq!(
+            set(r"x + \nosuch"),
+            Err(Problem::Wrong("LaTeX does not know \\nosuch.".into()))
+        );
         for source in [r"\frac{a", "}", r"\left( x", "x^2^3", r"\end{document}"] {
             assert!(matches!(set(source), Err(Problem::Wrong(_))), "{source}");
         }
@@ -840,7 +1021,14 @@ mod tests {
     #[test]
     fn packages_come_from_the_distribution() {
         let all = ["siunitx", "bbm"].map(str::to_owned);
-        assert_eq!(Manager::Dnf.packages(&all), "sudo dnf install texlive-siunitx texlive-bbm");
-        assert!(Manager::Pacman.packages(&all).starts_with("sudo pacman -S texlive-"));
+        assert_eq!(
+            Manager::Dnf.packages(&all),
+            "sudo dnf install texlive-siunitx texlive-bbm"
+        );
+        assert!(
+            Manager::Pacman
+                .packages(&all)
+                .starts_with("sudo pacman -S texlive-")
+        );
     }
 }

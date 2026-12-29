@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use block2::RcBlock;
 use gpui::{
-    App, FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled, div, img, px,
+    App, FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, SharedString,
+    Styled, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use native_gpui::tokens::{self, SymbolColor, sf_symbol_colored, system_color};
@@ -16,7 +17,8 @@ use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSBitmapImageRep, NSButton, NSButtonType,
-    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace,
+    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn,
+    NSDeviceRGBColorSpace,
 };
 use objc2_foundation::NSSize;
 use quire_core::Color;
@@ -99,7 +101,14 @@ pub fn paper() -> Hsla {
 /// What lies over a page, which in the dark is a little lighter than it.
 pub fn raised() -> Hsla {
     let paper = paper();
-    if paper.l > 0.5 { paper } else { Hsla { l: paper.l + 0.045, ..paper } }
+    if paper.l > 0.5 {
+        paper
+    } else {
+        Hsla {
+            l: paper.l + 0.045,
+            ..paper
+        }
+    }
 }
 
 pub fn accent() -> Hsla {
@@ -124,7 +133,13 @@ pub fn name_box() -> gpui::Div {
         spread_radius: px(3.),
         inset: false,
     };
-    let shape = div().relative().flex().items_center().h(px(21.)).px(px(3.)).rounded(px(5.));
+    let shape = div()
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(21.))
+        .px(px(3.))
+        .rounded(px(5.));
     shape.bg(paper()).text_color(label()).shadow(vec![ring])
 }
 
@@ -197,7 +212,9 @@ fn chosen_or(
 pub fn page_color(color: Color) -> Retained<NSColor> {
     let system = system(color);
     chosen_or(color, move |appearance| {
-        system.try_resolve(appearance).map_or_else(|| system.ns_color(), fixed)
+        system
+            .try_resolve(appearance)
+            .map_or_else(|| system.ns_color(), fixed)
     })
 }
 
@@ -209,7 +226,9 @@ pub fn deep_color(color: Color) -> Retained<NSColor> {
 /// The same, whatever was chosen for it in the settings.
 pub fn own_color(color: Color) -> Retained<NSColor> {
     let system = system(color);
-    system.try_resolve(Appearance::Light).map_or_else(|| system.ns_color(), fixed)
+    system
+        .try_resolve(Appearance::Light)
+        .map_or_else(|| system.ns_color(), fixed)
 }
 
 fn fixed(color: Hsla) -> Retained<NSColor> {
@@ -289,7 +308,10 @@ pub fn symbol(name: &str, size: Pixels, color: SystemColor) -> gpui::AnyElement 
 /// A circle to tick. A ticked one is as the system's are, white on the accent; the symbol by itself would
 /// only have a paler shade of it around the tick.
 pub fn tick(size: Pixels, on: bool) -> gpui::AnyElement {
-    let kind = SymbolColor::Palette(vec![SystemColor::AlternateSelectedControlText, SystemColor::ControlAccent]);
+    let kind = SymbolColor::Palette(vec![
+        SystemColor::AlternateSelectedControlText,
+        SystemColor::ControlAccent,
+    ]);
     if !on {
         return symbol("circle", size, SystemColor::TertiaryLabel);
     }
@@ -309,7 +331,11 @@ pub fn todo_tick(on: bool) -> gpui::AnyElement {
 }
 
 pub fn task_tick(on: bool, color: Color) -> gpui::AnyElement {
-    if on { tick_inked(px(16.), color) } else { symbol("circle", px(16.), SystemColor::TertiaryLabel) }
+    if on {
+        tick_inked(px(16.), color)
+    } else {
+        symbol("circle", px(16.), SystemColor::TertiaryLabel)
+    }
 }
 
 /// A box to tick, which is that of the system: AppKit draws one, and this is the picture of it. A table
@@ -319,7 +345,11 @@ pub fn tick_box(on: bool) -> gpui::AnyElement {
         return div().into_any_element();
     };
     let size = picture.size(0).map(|side| px(side.0 as f32 / SCALE as f32));
-    img(picture).flex_none().w(size.width).h(size.height).into_any_element()
+    img(picture)
+        .flex_none()
+        .w(size.width)
+        .h(size.height)
+        .into_any_element()
 }
 
 /// Pixels to a point, as on every display of today's Macs.
@@ -346,11 +376,18 @@ fn draw_tick_box(on: bool, appearance: Appearance) -> Option<Arc<RenderImage>> {
     button.setButtonType(NSButtonType::Switch);
     button.setImagePosition(NSCellImagePosition::ImageOnly);
     button.setAppearance(Some(&appearance.ns_appearance()));
-    button.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+    button.setState(if on {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    });
     let size = button.fittingSize();
     let size = NSSize::new(size.width.ceil(), size.height.ceil());
     button.setFrameSize(size);
-    let (width, height) = ((size.width * SCALE) as usize, (size.height * SCALE) as usize);
+    let (width, height) = (
+        (size.width * SCALE) as usize,
+        (size.height * SCALE) as usize,
+    );
     // SAFETY: Without planes given, it makes room for them itself.
     let picture = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
@@ -397,7 +434,12 @@ pub fn tick_inked(size: Pixels, color: Color) -> gpui::AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(symbol_weighted("checkmark", size * 0.55, FontWeight::BOLD, white)),
+                .child(symbol_weighted(
+                    "checkmark",
+                    size * 0.55,
+                    FontWeight::BOLD,
+                    white,
+                )),
         )
         .into_any_element()
 }
@@ -418,7 +460,11 @@ pub fn icon(symbol: Symbol, size: Pixels) -> gpui::AnyElement {
     let drawn = draw(points)
         .and_then(|drawn| {
             let most = drawn.size.width.max(drawn.size.height);
-            if most > size { draw((points * (size / most)).floor()) } else { Some(drawn) }
+            if most > size {
+                draw((points * (size / most)).floor())
+            } else {
+                Some(drawn)
+            }
         })
         .or_else(|| named("questionmark.square.dashed", points));
     div()

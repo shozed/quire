@@ -7,14 +7,15 @@ use std::cell::Cell;
 
 use block2::RcBlock;
 use gpui::{Bounds, Pixels};
+use native_gpui::{CheckState, MenuEntry};
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBezierPath, NSColor, NSControlStateValueOn, NSEvent, NSImage, NSMenu, NSMenuItem,
+    NSApplication, NSBezierPath, NSColor, NSControlStateValueOn, NSEvent, NSImage, NSMenu,
+    NSMenuItem,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
-use native_gpui::{CheckState, MenuEntry};
 
 /// Between the button and the menu.
 const GAP: f64 = 4.;
@@ -47,16 +48,29 @@ pub fn ask(entries: &[MenuEntry], button: Bounds<Pixels>) -> Option<usize> {
     let menu = picked.menu(entries, &mut 0);
 
     let place = |y: f64| {
-        let y = if page.isFlipped() { y } else { page.bounds().size.height - y };
+        let y = if page.isFlipped() {
+            y
+        } else {
+            page.bounds().size.height - y
+        };
         NSPoint::new(f64::from(button.left()), y)
     };
     let high = menu.size().height;
     let below = place(f64::from(button.bottom()) + GAP);
-    let lowest = window.convertPointToScreen(page.convertPoint_toView(below, None)).y - high;
+    let lowest = window
+        .convertPointToScreen(page.convertPoint_toView(below, None))
+        .y
+        - high;
     // Left to itself, it would go over the button where there is no room, and letting go of the button
     // would pick a row.
-    let fits = window.screen().is_none_or(|screen| lowest >= screen.visibleFrame().origin.y);
-    let corner = if fits { below } else { place(f64::from(button.top()) - GAP - high) };
+    let fits = window
+        .screen()
+        .is_none_or(|screen| lowest >= screen.visibleFrame().origin.y);
+    let corner = if fits {
+        below
+    } else {
+        place(f64::from(button.top()) - GAP - high)
+    };
     menu.popUpMenuPositioningItem_atLocation_inView(None, corner, Some(&page));
     picked.ivars().get()
 }
@@ -84,7 +98,16 @@ impl Picked {
         for entry in entries {
             let tag = *next;
             *next += 1;
-            let MenuEntry::Item { title, symbol, dot: color, checked, enabled, submenu, .. } = entry else {
+            let MenuEntry::Item {
+                title,
+                symbol,
+                dot: color,
+                checked,
+                enabled,
+                submenu,
+                ..
+            } = entry
+            else {
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
                 continue;
             };
@@ -123,7 +146,8 @@ fn dot((red, green, blue): (u8, u8, u8)) -> Retained<NSImage> {
     const SIDE: f64 = 13.;
     let share = |byte: u8| f64::from(byte) / 255.;
     let draw = RcBlock::new(move |area: NSRect| {
-        NSColor::colorWithSRGBRed_green_blue_alpha(share(red), share(green), share(blue), 1.).setFill();
+        NSColor::colorWithSRGBRed_green_blue_alpha(share(red), share(green), share(blue), 1.)
+            .setFill();
         NSBezierPath::bezierPathWithOvalInRect(area).fill();
         Bool::YES
     });

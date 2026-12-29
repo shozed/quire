@@ -4,12 +4,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, MouseButton, Pixels, Render, ScrollStrategy,
-    SharedString, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    div, prelude::*, px, uniform_list, AnyElement, App, ClickEvent, Context, Entity, Focusable,
+    MouseButton, Pixels, Render, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window,
 };
 use quire_core::Color;
 
-use crate::controls::{text, field_look, text_box};
+use crate::controls::{field_look, text, text_box};
 use crate::field::{Field, FieldEvent};
 use crate::float::{self, Floating, Side, SurfaceAnchor};
 use crate::ink::Icon;
@@ -78,7 +79,10 @@ pub fn open(
     let floating = float::open(anchor, Side::Below, view.clone(), window, cx, left);
     let field = view.read(cx).field.focus_handle(cx);
     window.focus(&field, cx);
-    Some(OptionList { _floating: floating, view })
+    Some(OptionList {
+        _floating: floating,
+        view,
+    })
 }
 
 impl OptionList {
@@ -132,9 +136,19 @@ struct List {
 }
 
 impl List {
-    fn new(hint: &str, offers: Vec<Offer>, tell: Tell, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        hint: &str,
+        offers: Vec<Offer>,
+        tell: Tell,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let hint: SharedString = hint.to_owned().into();
-        let field = cx.new(|cx| Field::new("", field_look(), window, cx).placeholder(hint).single());
+        let field = cx.new(|cx| {
+            Field::new("", field_look(), window, cx)
+                .placeholder(hint)
+                .single()
+        });
         let events = cx.subscribe_in(&field, window, Self::field_event);
         let scroll = UniformListScrollHandle::new();
         // What is picked is to be seen, however long the list.
@@ -142,7 +156,16 @@ impl List {
             scroll.scroll_to_item(picked, ScrollStrategy::Center);
         }
         let most = offers.len();
-        Self { field, offers, sought: String::new(), chosen: None, most, scroll, tell, _field: events }
+        Self {
+            field,
+            offers,
+            sought: String::new(),
+            chosen: None,
+            most,
+            scroll,
+            tell,
+            _field: events,
+        }
     }
 
     fn typed(&self, cx: &App) -> String {
@@ -210,7 +233,13 @@ impl List {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .child(div().size(px(12.)).rounded_full().border_1().border_color(theme::tertiary()))
+                .child(
+                    div()
+                        .size(px(12.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme::tertiary()),
+                )
                 .into_any_element(),
             Mark::Icon(icon) => icon.draw(px(16.), ink),
             Mark::New => Icon::Symbol("plus").draw(px(16.), theme::secondary()),
@@ -228,7 +257,9 @@ impl List {
             .when(self.chosen == Some(index), |row| row.bg(theme::hover()))
             .child(mark)
             .child(div().flex_1().min_w_0().truncate().child(title(offer)))
-            .when(offer.on, |row| row.child(theme::symbol_in("checkmark", px(12.), theme::accent_text())))
+            .when(offer.on, |row| {
+                row.child(theme::symbol_in("checkmark", px(12.), theme::accent_text()))
+            })
             .on_mouse_move(cx.listener(move |list, _, _, cx| {
                 if list.chosen != Some(index) {
                     list.chosen = Some(index);
@@ -240,9 +271,16 @@ impl List {
             }))
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(move |list, _, window, cx| list.tell(OptionEvent::Menu(index), window, cx)),
+                cx.listener(move |list, _, window, cx| {
+                    list.tell(OptionEvent::Menu(index), window, cx)
+                }),
             );
-        div().h(px(ROW)).px(INSET).py(px(1.)).child(row).into_any_element()
+        div()
+            .h(px(ROW))
+            .px(INSET)
+            .py(px(1.))
+            .child(row)
+            .into_any_element()
     }
 }
 
@@ -250,15 +288,25 @@ impl Render for List {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let height = px((self.most.max(1) as f32).min(DOWN) * ROW);
         let none = self.offers.is_empty().then(|| {
-            let none = if self.sought.is_empty() { "Type to make the first one" } else { "Nothing found" };
-            let none = div().px(px(15.)).py(px(6.)).text_color(theme::secondary()).child(none);
+            let none = if self.sought.is_empty() {
+                "Type to make the first one"
+            } else {
+                "Nothing found"
+            };
+            let none = div()
+                .px(px(15.))
+                .py(px(6.))
+                .text_color(theme::secondary())
+                .child(none);
             div().absolute().top_0().left_0().child(none)
         });
         let rows = uniform_list(
             "options",
             self.offers.len(),
             cx.processor(|list, range: std::ops::Range<usize>, _, cx| {
-                range.map(|index| list.draw_row(index, cx)).collect::<Vec<_>>()
+                range
+                    .map(|index| list.draw_row(index, cx))
+                    .collect::<Vec<_>>()
             }),
         );
         let field = text_box(&self.field, true, window, cx);
@@ -295,7 +343,11 @@ mod tests {
 
     #[test]
     fn what_is_to_be_made_says_so() {
-        let offer = |mark| Offer { title: "Poetry".into(), mark, on: false };
+        let offer = |mark| Offer {
+            title: "Poetry".into(),
+            mark,
+            on: false,
+        };
         assert_eq!(title(&offer(Mark::New)), "Create “Poetry”");
         assert_eq!(title(&offer(Mark::Dot(None))), "Poetry");
     }

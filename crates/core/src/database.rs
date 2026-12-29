@@ -111,7 +111,11 @@ pub fn plain_number(number: f64) -> String {
     }
     let text = format!("{number:.10}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".into() } else { text.into() }
+    if text == "-0" {
+        "0".into()
+    } else {
+        text.into()
+    }
 }
 
 fn commas(number: &str) -> String {
@@ -297,7 +301,12 @@ pub struct Property {
 
 impl Property {
     pub fn new(id: impl Into<String>, name: impl Into<String>, kind: PropertyKind) -> Self {
-        Self { id: id.into(), name: name.into(), kind, icon: None }
+        Self {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            icon: None,
+        }
     }
 
     /// The symbol that stands for it, which is that of its kind if none was chosen.
@@ -374,7 +383,11 @@ impl Value {
         match self {
             Self::Empty => String::new(),
             Self::Text(text) | Self::Choice(text) => text.clone(),
-            Self::Files(list) => list.iter().map(|file| file_parts(file).1).collect::<Vec<_>>().join(", "),
+            Self::Files(list) => list
+                .iter()
+                .map(|file| file_parts(file).1)
+                .collect::<Vec<_>>()
+                .join(", "),
             Self::Choices(list) | Self::Links(list) => list.join(", "),
             Self::Number(number) => plain_number(*number),
             Self::Date(date) => date.to_string(),
@@ -411,7 +424,10 @@ impl Value {
             Json::Array(list) => list
                 .iter()
                 .filter(|item| !item.is_null())
-                .map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned))
+                .map(|item| {
+                    item.as_str()
+                        .map_or_else(|| item.to_string(), str::to_owned)
+                })
                 .collect(),
             Json::String(text) => text
                 .split(',')
@@ -426,16 +442,16 @@ impl Value {
                 .or_else(|| text().trim().parse().ok())
                 .map_or(Self::Empty, Self::Number),
             PropertyKind::Checkbox => {
-                let on = json.as_bool().unwrap_or(matches!(json.as_str(), Some("Yes" | "true")));
+                let on = json
+                    .as_bool()
+                    .unwrap_or(matches!(json.as_str(), Some("Yes" | "true")));
                 return Self::Checked(on);
             }
             PropertyKind::Date => DateRange::parse(&text()).map_or(Self::Empty, Self::Date),
-            PropertyKind::Select { .. } | PropertyKind::Status { .. } => {
-                Self::Choice(match json {
-                    Json::Array(_) => list().into_iter().next().unwrap_or_default(),
-                    _ => text(),
-                })
-            }
+            PropertyKind::Select { .. } | PropertyKind::Status { .. } => Self::Choice(match json {
+                Json::Array(_) => list().into_iter().next().unwrap_or_default(),
+                _ => text(),
+            }),
             PropertyKind::MultiSelect { .. } => Self::Choices(list()),
             PropertyKind::Relation { .. } => Self::Links(list()),
             PropertyKind::Files => Self::Files(list()),
@@ -463,7 +479,15 @@ pub struct Row {
 impl Row {
     /// One that nothing was filled in for.
     pub(crate) fn new(id: String, title: String, created: Stamp, edited: Stamp) -> Self {
-        Self { id, title, created, edited, values: BTreeMap::new(), repeat: None, remind: None }
+        Self {
+            id,
+            title,
+            created,
+            edited,
+            values: BTreeMap::new(),
+            repeat: None,
+            remind: None,
+        }
     }
 }
 
@@ -506,7 +530,12 @@ pub trait Library {
 /// Relations can go round in circles; computed values stop looking at this depth.
 const DEPTH: usize = 6;
 
-pub fn value_of(library: &dyn Library, database: &Database, row: &Row, property: &Property) -> Value {
+pub fn value_of(
+    library: &dyn Library,
+    database: &Database,
+    row: &Row,
+    property: &Property,
+) -> Value {
     value_at(library, database, row, property, DEPTH)
 }
 
@@ -544,7 +573,11 @@ fn value_at(
             let Some(target) = related.property(target) else {
                 return Value::Empty;
             };
-            let links = row.values.get(relation).map(Value::items).unwrap_or_default();
+            let links = row
+                .values
+                .get(relation)
+                .map(Value::items)
+                .unwrap_or_default();
             let values: Vec<Value> = links
                 .iter()
                 .filter_map(|id| library.row(id))
@@ -583,7 +616,10 @@ fn known(
             None => library.note(this, name),
         };
     }
-    if let Some((what, link)) = name.strip_prefix("at:").and_then(|rest| rest.split_once(':')) {
+    if let Some((what, link)) = name
+        .strip_prefix("at:")
+        .and_then(|rest| rest.split_once(':'))
+    {
         let there = library.follow_link(&row.id, link)?;
         return match what.strip_prefix("file.") {
             Some(name) => of_file(library, library.row(&there)?, name),
@@ -626,7 +662,9 @@ fn known(
     if database.gathers {
         // It is the note's own that is meant there, just as the note has it.
         let own = library.note(&row.id, name);
-        return own.or_else(|| named(name, Some(true)).map(of)).or(Some(Value::Empty));
+        return own
+            .or_else(|| named(name, Some(true)).map(of))
+            .or(Some(Value::Empty));
     }
     named(name, None).map(of)
 }
@@ -638,11 +676,19 @@ fn of_file(library: &dyn Library, row: &Row, name: &str) -> Option<Value> {
         // Links are told apart by where they lead, which their titles need not.
         let path = library.about(id, FileField::Path);
         let path = path.map_or_else(|| id.clone(), |path| path.plain());
-        if path.starts_with("[[") { path } else { format!("[[{path}]]") }
+        if path.starts_with("[[") {
+            path
+        } else {
+            format!("[[{path}]]")
+        }
     };
     if matches!(name, "name" | "basename") {
-        let mut whole = library.file_name(&row.id).unwrap_or_else(|| row.title.clone());
-        let extension = library.about(&row.id, FileField::Extension).map(|end| end.plain());
+        let mut whole = library
+            .file_name(&row.id)
+            .unwrap_or_else(|| row.title.clone());
+        let extension = library
+            .about(&row.id, FileField::Extension)
+            .map(|end| end.plain());
         if let Some(end) = extension.filter(|end| name == "basename" && end != "md")
             && let Some(rest) = whole.strip_suffix(&format!(".{end}"))
         {
@@ -650,16 +696,17 @@ fn of_file(library: &dyn Library, row: &Row, name: &str) -> Option<Value> {
         }
         return Some(Value::Text(whole));
     }
-    let value = FileField::parse(name).and_then(|field| Some((field, library.about(&row.id, field)?)));
+    let value =
+        FileField::parse(name).and_then(|field| Some((field, library.about(&row.id, field)?)));
     match (value, name) {
         (Some((FileField::File, _)), _) => Some(Value::Text(link(&row.id))),
         (Some((_, Value::Links(ids))), _) => Some(Value::Choices(ids.iter().map(link).collect())),
         (Some((field, Value::Empty)), _) if field.is_links() || field == FileField::Tags => {
             Some(Value::Choices(Vec::new()))
         }
-        (Some((FileField::Tags, Value::Choices(tags))), _) => {
-            Some(Value::Choices(tags.iter().map(|tag| format!("#{tag}")).collect()))
-        }
+        (Some((FileField::Tags, Value::Choices(tags))), _) => Some(Value::Choices(
+            tags.iter().map(|tag| format!("#{tag}")).collect(),
+        )),
         (Some((_, value)), _) => Some(value),
         (None, "file") => Some(Value::Text(row.title.clone())),
         (None, "ext") => Some(Value::Text("md".into())),
@@ -733,7 +780,10 @@ impl Calculation {
                 let shown: Vec<String> = filled
                     .flat_map(|value| match value {
                         Value::Choices(list) | Value::Links(list) => list.clone(),
-                        Value::Files(list) => list.iter().map(|file| file_parts(file).1.to_owned()).collect(),
+                        Value::Files(list) => list
+                            .iter()
+                            .map(|file| file_parts(file).1.to_owned())
+                            .collect(),
                         other => vec![other.plain()],
                     })
                     .filter(|text| seen.insert(text.clone()))
@@ -870,7 +920,10 @@ impl Test {
 
     /// Whether it can be asked about several values at once.
     pub fn takes_several(self) -> bool {
-        matches!(self, Self::Is | Self::IsNot | Self::Contains | Self::DoesNotContain)
+        matches!(
+            self,
+            Self::Is | Self::IsNot | Self::Contains | Self::DoesNotContain
+        )
     }
 
     fn accepts(self, ordering: Ordering) -> bool {
@@ -890,7 +943,11 @@ impl Test {
     pub fn passes(self, value: &Value, operand: &str, today: NaiveDate) -> bool {
         if operand.contains(SEVERAL) && self.needs_operand() {
             let mut each = operands(operand).map(|operand| self.passes(value, operand, today));
-            return if self.is_denial() { each.all(|passes| passes) } else { each.any(|passes| passes) };
+            return if self.is_denial() {
+                each.all(|passes| passes)
+            } else {
+                each.any(|passes| passes)
+            };
         }
         match self {
             Self::Empty => return value.is_empty(),
@@ -916,7 +973,8 @@ impl Test {
                 };
             }
             Value::Date(date) => {
-                let Some(day) = Stamp::parse_relative(operand, today).map(|stamp| stamp.date) else {
+                let Some(day) = Stamp::parse_relative(operand, today).map(|stamp| stamp.date)
+                else {
                     return self == Self::IsNot;
                 };
                 return match self {
@@ -931,7 +989,11 @@ impl Test {
             Value::Empty => Vec::new(),
             Value::Checked(on) => vec![on.to_string()],
             Value::Number(_) | Value::Date(_) => vec![value.plain().to_lowercase()],
-            other => other.items().iter().map(|item| item.to_lowercase()).collect(),
+            other => other
+                .items()
+                .iter()
+                .map(|item| item.to_lowercase())
+                .collect(),
         };
         let any = |test: &dyn Fn(&String) -> bool| items.iter().any(test);
         let listed = matches!(value, Value::Choices(_) | Value::Links(_));
@@ -1045,8 +1107,14 @@ impl Filter {
             Self::Expression(source) => {
                 let look_up = |name: &str| {
                     // Obsidian goes by what the note has, and not by what we take that for.
-                    let own = || (!name.contains(['.', ':'])).then(|| library.note(&row.id, name)).flatten();
-                    own().or_else(|| known(library, database, row, name, DEPTH)).or(Some(Value::Empty))
+                    let own = || {
+                        (!name.contains(['.', ':']))
+                            .then(|| library.note(&row.id, name))
+                            .flatten()
+                    };
+                    own()
+                        .or_else(|| known(library, database, row, name, DEPTH))
+                        .or(Some(Value::Empty))
                 };
                 // One that makes no sense here should not make every row vanish, but neither
                 // should it have a base show every note there is.
@@ -1169,12 +1237,19 @@ pub struct View {
 impl View {
     /// How many rows it shows at most, if that was set in Obsidian.
     pub fn limit(&self) -> Option<usize> {
-        self.raw.get("limit")?.as_u64().filter(|limit| *limit > 0).map(|limit| limit as usize)
+        self.raw
+            .get("limit")?
+            .as_u64()
+            .filter(|limit| *limit > 0)
+            .map(|limit| limit as usize)
     }
 
     /// Whether its groups go from last to first.
     fn turned(&self) -> bool {
-        let direction = self.raw.get("groupBy").and_then(|group| group.get("direction"));
+        let direction = self
+            .raw
+            .get("groupBy")
+            .and_then(|group| group.get("direction"));
         direction.and_then(Json::as_str) == Some("DESC")
     }
 
@@ -1216,7 +1291,12 @@ impl Default for Database {
         Self {
             properties: vec![
                 property("Name", PropertyKind::Title),
-                property("Tags", PropertyKind::MultiSelect { options: Vec::new() }),
+                property(
+                    "Tags",
+                    PropertyKind::MultiSelect {
+                        options: Vec::new(),
+                    },
+                ),
             ],
             views: vec![View::new("Table", Layout::Table)],
             default_view: None,
@@ -1254,7 +1334,9 @@ impl Database {
     }
 
     pub fn property_mut(&mut self, id: &str) -> Option<&mut Property> {
-        self.properties.iter_mut().find(|property| property.id == id)
+        self.properties
+            .iter_mut()
+            .find(|property| property.id == id)
     }
 
     /// One that gathers its rows from all notes, as those of Obsidian do.
@@ -1320,7 +1402,12 @@ impl Database {
 
     /// `wanted`, or that with the first number after it that no property is called yet.
     pub fn free_name(&self, wanted: &str) -> String {
-        free(wanted, self.properties.iter().map(|property| property.name.as_str()))
+        free(
+            wanted,
+            self.properties
+                .iter()
+                .map(|property| property.name.as_str()),
+        )
     }
 
     /// The same for a view. Links know views by their names.
@@ -1368,7 +1455,10 @@ impl Database {
             .collect();
         let place = |property: &&Property| {
             let place = view.order.iter().position(|id| *id == property.id);
-            (property.kind != PropertyKind::Title, place.unwrap_or(view.order.len()))
+            (
+                property.kind != PropertyKind::Title,
+                place.unwrap_or(view.order.len()),
+            )
         };
         shown.sort_by_key(place);
         shown.into_iter()
@@ -1377,7 +1467,10 @@ impl Database {
     /// Moves a property to where another one is in a view. The names of the rows stay where they are, and
     /// nothing goes before them.
     pub fn shift(&mut self, view: &str, id: &str, to: &str) {
-        let is_title = |id: &str| self.property(id).is_some_and(|property| property.kind == PropertyKind::Title);
+        let is_title = |id: &str| {
+            self.property(id)
+                .is_some_and(|property| property.kind == PropertyKind::Title)
+        };
         if is_title(id) || is_title(to) {
             return;
         }
@@ -1389,7 +1482,11 @@ impl Database {
             }
         }
         let own = self.view(view).filter(|view| !view.order.is_empty());
-        let own = own.map(|view| self.shown(view).map(|property| property.id.clone()).collect());
+        let own = own.map(|view| {
+            self.shown(view)
+                .map(|property| property.id.clone())
+                .collect()
+        });
         match (own, self.views.iter_mut().find(|other| other.id == view)) {
             (Some(own), Some(view)) => {
                 view.order = own;
@@ -1405,9 +1502,8 @@ impl Database {
         let fallback = || {
             (view.layout == Layout::Board)
                 .then(|| {
-                    let status = |property: &&Property| {
-                        matches!(property.kind, PropertyKind::Status { .. })
-                    };
+                    let status =
+                        |property: &&Property| matches!(property.kind, PropertyKind::Status { .. });
                     let select = |property: &&Property| property.kind.options().is_some();
                     self.properties
                         .iter()
@@ -1421,10 +1517,16 @@ impl Database {
 
     /// What says when a row is, where no view does: what its calendar goes by, or its first date.
     pub fn day_property(&self) -> Option<&Property> {
-        let calendar = self.views.iter().find(|view| view.layout == Layout::Calendar);
+        let calendar = self
+            .views
+            .iter()
+            .find(|view| view.layout == Layout::Calendar);
         match calendar {
             Some(view) => self.date_property(view),
-            None => self.properties.iter().find(|property| property.kind == PropertyKind::Date),
+            None => self
+                .properties
+                .iter()
+                .find(|property| property.kind == PropertyKind::Date),
         }
     }
 
@@ -1444,9 +1546,9 @@ impl Database {
             return false;
         };
         match (&property.kind, row.values.get(&property.id)) {
-            (PropertyKind::Status { options }, Some(Value::Choice(name))) => {
-                options.iter().any(|one| one.name == *name && one.is_at(Stage::Done))
-            }
+            (PropertyKind::Status { options }, Some(Value::Choice(name))) => options
+                .iter()
+                .any(|one| one.name == *name && one.is_at(Stage::Done)),
             (_, value) => value == Some(&Value::Checked(true)),
         }
     }
@@ -1616,7 +1718,9 @@ fn compare_values(property: &Property, a: &Value, b: &Value) -> Ordering {
                 .position(|choice| Some(&choice.name) == name)
                 .unwrap_or(options.len())
         };
-        return rank(a).cmp(&rank(b)).then_with(|| a.plain().cmp(&b.plain()));
+        return rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.plain().cmp(&b.plain()));
     }
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.total_cmp(b),
@@ -1706,7 +1810,9 @@ mod tests {
         let mut database = Database::default();
         database.properties.truncate(1);
         for (id, kind) in properties {
-            database.properties.push(Property::new(*id, *id, kind.clone()));
+            database
+                .properties
+                .push(Property::new(*id, *id, kind.clone()));
         }
         database
     }
@@ -1744,7 +1850,9 @@ mod tests {
             (PropertyKind::Date, date),
             (PropertyKind::Checkbox, Value::Checked(true)),
             (
-                PropertyKind::Relation { database: "x".into() },
+                PropertyKind::Relation {
+                    database: "x".into(),
+                },
                 Value::Links(vec!["1".into()]),
             ),
             (PropertyKind::Text, Value::Empty),
@@ -1752,7 +1860,10 @@ mod tests {
             assert_eq!(Value::from_json(&kind, &value.to_json()), value);
         }
         // Changing a property's type keeps what still makes sense.
-        assert_eq!(Value::from_json(&number(), &json!("42")), Value::Number(42.));
+        assert_eq!(
+            Value::from_json(&number(), &json!("42")),
+            Value::Number(42.)
+        );
         assert_eq!(Value::from_json(&number(), &json!("many")), Value::Empty);
     }
 
@@ -1783,7 +1894,10 @@ mod tests {
         let due = |text: &str| ("due", Value::Date(DateRange::parse(text).unwrap()));
         let rows = [
             row("A", &[("n", Value::Number(1.)), due("2026-12-22")]),
-            row("B", &[("n", Value::Number(5.)), due("2026-12-20/2026-12-25")]),
+            row(
+                "B",
+                &[("n", Value::Number(5.)), due("2026-12-20/2026-12-25")],
+            ),
             row("C", &[("n", Value::Number(9.))]),
         ];
         let shown = |filter: Filter| {
@@ -1841,7 +1955,10 @@ mod tests {
         let [a, b] = ["A", "B"].map(|name| database.add_property(name, PropertyKind::Text));
         let view = database.views[0].id.clone();
         let order = |database: &Database| -> Vec<String> {
-            database.shown(&database.views[0]).map(|property| property.id.clone()).collect()
+            database
+                .shown(&database.views[0])
+                .map(|property| property.id.clone())
+                .collect()
         };
         // As it may have been left by an older version, or by Obsidian.
         database.views[0].order = vec![b.clone(), title.clone(), a.clone()];
@@ -1884,7 +2001,9 @@ mod tests {
     #[test]
     fn rollups_reach_through_relations_and_survive_loops() {
         let mut shelf = Shelf::default();
-        let relation = |to: &str| PropertyKind::Relation { database: to.into() };
+        let relation = |to: &str| PropertyKind::Relation {
+            database: to.into(),
+        };
         let rollup = |property: &str| PropertyKind::Rollup {
             relation: "links".into(),
             property: property.into(),
@@ -1905,7 +2024,10 @@ mod tests {
         let links = Value::Links(vec!["one".into(), "two".into(), "deleted".into()]);
         let project = row("P", &[("links", links)]);
         let total = projects.property("total").unwrap();
-        assert_eq!(value_of(&shelf, &projects, &project, total), Value::Number(5.5));
+        assert_eq!(
+            value_of(&shelf, &projects, &project, total),
+            Value::Number(5.5)
+        );
 
         let knot = database(&[("links", relation("knot")), ("loop", rollup("loop"))]);
         shelf.databases.insert("knot".into(), knot.clone());
@@ -1932,7 +2054,9 @@ mod tests {
         let mut database = Database::default();
         database.views.push(View::new("Board", Layout::Board));
         let (first, second) = (database.views[0].id.clone(), database.views[1].id.clone());
-        let shown = |database: &Database, id: Option<&str>| database.view_or_default(id).unwrap().id.clone();
+        let shown = |database: &Database, id: Option<&str>| {
+            database.view_or_default(id).unwrap().id.clone()
+        };
         assert_eq!(shown(&database, None), first);
         database.default_view = Some(second.clone());
         assert_eq!(shown(&database, None), second);

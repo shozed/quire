@@ -9,15 +9,15 @@ use std::rc::Rc;
 use gpui::{App, Hsla, Rgba, SharedString};
 use quire_core::keybinds::{Keybinds, System};
 use quire_core::kitty::Scheme;
-use quire_core::{Color, icon};
-use serde_json::{Value as Json, json};
+use quire_core::{icon, Color};
+use serde_json::{json, Value as Json};
 
 pub use crate::fonts::families;
 use crate::keys;
 use crate::line::Face;
 use crate::sheet::{self, Paper, Sheet};
-use crate::theme::{Appearance, dress};
 use crate::system;
+use crate::theme::{dress, Appearance};
 
 /// Behind code within a line.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -77,7 +77,11 @@ pub struct Tiles {
 
 impl Default for Tiles {
     fn default() -> Self {
-        Self { overviews: false, favorites: false, counts: true }
+        Self {
+            overviews: false,
+            favorites: false,
+            counts: true,
+        }
     }
 }
 
@@ -92,7 +96,11 @@ pub struct Updates {
 
 impl Default for Updates {
     fn default() -> Self {
-        Self { check: true, on_open: false, install: true }
+        Self {
+            check: true,
+            on_open: false,
+            install: true,
+        }
     }
 }
 
@@ -144,7 +152,9 @@ pub fn color(color: Color, appearance: Appearance) -> Option<Hsla> {
 
 /// Reads what was chosen before. To be called once there is an app to look it.
 pub fn load(cx: &mut App) {
-    let text = file().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default();
+    let text = file()
+        .and_then(|file| fs::read_to_string(file).ok())
+        .unwrap_or_default();
     let mut prefs = Prefs::read(&serde_json::from_str(&text).unwrap_or_default());
     // Of a font that has been removed, GPUI would make one of its own choice.
     let all = families(false, cx);
@@ -214,7 +224,11 @@ const FONTS: [&str; 3] = ["font", "serif_font", "mono_font"];
 impl Prefs {
     /// Takes over the colours of a theme of kitty's, for where the app is as light or dark as that.
     pub fn dress(&mut self, theme: &Scheme) {
-        let appearance = if theme.dark { Appearance::Dark } else { Appearance::Light };
+        let appearance = if theme.dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        };
         let color = |[red, green, blue]: [u8; 3]| {
             let [r, g, b] = [red, green, blue].map(|part| f32::from(part) / 255.);
             Hsla::from(Rgba { r, g, b, a: 1. })
@@ -246,9 +260,7 @@ impl Prefs {
             colors: COLORS.map(|key| {
                 // Before there were two, the one was for both.
                 let own = json.get(key).unwrap_or(&json[COLORS[0]]);
-                Color::ALL.map(|color| {
-                    unhex(&own[color.name()])
-                })
+                Color::ALL.map(|color| unhex(&own[color.name()]))
             }),
             // A picture belongs to one folder.
             icon: sign("icon"),
@@ -267,7 +279,9 @@ impl Prefs {
             sheet: Sheet {
                 paper: text("pdf_paper").and_then(Paper::parse),
                 landscape: json["pdf_landscape"].as_bool().unwrap_or_default(),
-                text: json["pdf_text"].as_u64().map_or(sheet::TEXT, |text| text.clamp(4, 72) as u8),
+                text: json["pdf_text"]
+                    .as_u64()
+                    .map_or(sheet::TEXT, |text| text.clamp(4, 72) as u8),
             },
             keybinds: Keybinds::read(&json["shortcuts"], System::HERE).keybinds,
         }
@@ -300,9 +314,10 @@ impl Prefs {
             "shortcuts": self.keybinds.write(),
         });
         for (key, own) in COLORS.into_iter().zip(&self.colors) {
-            let colors = Color::ALL.iter().zip(own).filter_map(|(color, own)| {
-                Some((color.name().to_owned(), json!(hex((*own)?))))
-            });
+            let colors = Color::ALL
+                .iter()
+                .zip(own)
+                .filter_map(|(color, own)| Some((color.name().to_owned(), json!(hex((*own)?)))));
             json[key] = Json::Object(colors.collect());
         }
         for (key, font) in FONTS.into_iter().zip(&self.fonts) {
@@ -332,20 +347,42 @@ mod tests {
             code_fill: Fill::Of(Color::Yellow),
             icon: Some("symbol:book.fill:blue".into()),
             row_icon: Some("🍎".into()),
-            tiles: Tiles { overviews: true, favorites: false, counts: false },
+            tiles: Tiles {
+                overviews: true,
+                favorites: false,
+                counts: false,
+            },
             spelling: false,
-            updates: Updates { check: true, on_open: true, install: false },
-            sheet: Sheet { paper: Some(Paper::A5), landscape: true, text: 14 },
+            updates: Updates {
+                check: true,
+                on_open: true,
+                install: false,
+            },
+            sheet: Sheet {
+                paper: Some(Paper::A5),
+                landscape: true,
+                text: 14,
+            },
             keybinds,
         };
-        let plain = Prefs { code: None, code_fill: Fill::Nothing, ..Prefs::default() };
+        let plain = Prefs {
+            code: None,
+            code_fill: Fill::Nothing,
+            ..Prefs::default()
+        };
         for prefs in [Prefs::default(), all, plain] {
             assert_eq!(Prefs::read(&prefs.write()), prefs);
         }
-        assert_eq!(Prefs::read(&json!({"icon": "Attachments/a.png"})), Prefs::default());
+        assert_eq!(
+            Prefs::read(&json!({"icon": "Attachments/a.png"})),
+            Prefs::default()
+        );
         assert_eq!(Prefs::read(&Json::Null), Prefs::default());
         // From before light and dark had their own.
         let old = Prefs::read(&json!({"colors": {"blue": "#12ab9f"}}));
-        assert_eq!(old.colors.map(|colors| colors[Color::Blue as usize]), [blue; 2]);
+        assert_eq!(
+            old.colors.map(|colors| colors[Color::Blue as usize]),
+            [blue; 2]
+        );
     }
 }

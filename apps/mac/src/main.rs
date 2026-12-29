@@ -17,9 +17,9 @@ mod emblem;
 mod field;
 mod finding;
 mod float;
-mod fonts;
 #[path = "../../shared/follow.rs"]
 mod follow;
+mod fonts;
 mod glass;
 mod icon_picker;
 mod ink;
@@ -54,10 +54,10 @@ mod reminders;
 mod root;
 mod settings_sidebar;
 mod settings_window;
-#[path = "../../shared/shortcuts.rs"]
-mod shortcuts;
 mod sheet;
 mod shell;
+#[path = "../../shared/shortcuts.rs"]
+mod shortcuts;
 #[cfg(feature = "snapshot")]
 mod snapshot;
 mod spelling;
@@ -110,7 +110,9 @@ fn open_window(cx: &mut App) {
             remember_frame(window, "Quire");
         }
         // The colours of a page are looked up as it is drawn, so light and dark need a new drawing.
-        window.observe_window_appearance(|window, _| window.refresh()).detach();
+        window
+            .observe_window_appearance(|window, _| window.refresh())
+            .detach();
         let shell = cx.new(|cx| Shell::new(settings, window, cx));
         let closing = shell.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
@@ -139,7 +141,9 @@ fn open_window(cx: &mut App) {
 
 /// The window with the notes. That of the settings can be there without it.
 fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
-    cx.windows().into_iter().find_map(|window| window.downcast::<Shell>())
+    cx.windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<Shell>())
 }
 
 /// Opens the pages that links from other apps lead to.
@@ -149,7 +153,9 @@ fn follow_links(links: &[String], cx: &mut App) {
     }
     if let Some(window) = main_window(cx) {
         for link in links {
-            window.update(cx, |shell, window, cx| shell.open_link(link, window, cx)).ok();
+            window
+                .update(cx, |shell, window, cx| shell.open_link(link, window, cx))
+                .ok();
         }
     }
     cx.activate(true);

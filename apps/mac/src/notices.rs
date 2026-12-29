@@ -55,7 +55,13 @@ fn send(reminders: &[Reminder]) {
         return;
     };
     center.removeAllPendingNotificationRequests();
-    for Reminder { page, title, text, when } in reminders {
+    for Reminder {
+        page,
+        title,
+        text,
+        when,
+    } in reminders
+    {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(text));
@@ -67,7 +73,8 @@ fn send(reminders: &[Reminder]) {
         time.setDay(when.day() as isize);
         time.setHour(when.hour() as isize);
         time.setMinute(when.minute() as isize);
-        let trigger = UNCalendarNotificationTrigger::triggerWithDateMatchingComponents_repeats(&time, false);
+        let trigger =
+            UNCalendarNotificationTrigger::triggerWithDateMatchingComponents_repeats(&time, false);
         // A click on it tells its name, which is that of the page.
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(page),

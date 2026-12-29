@@ -4,11 +4,11 @@
 use block2::RcBlock;
 use futures::channel::oneshot;
 use gpui::AsyncApp;
-use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2::rc::Retained;
+use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSMenu, NSMenuItem, NSModalResponse,
-    NSPopUpButton, NSWindow,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSMenu, NSMenuItem,
+    NSModalResponse, NSPopUpButton, NSWindow,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::cell::Cell;
@@ -99,7 +99,8 @@ pub async fn chooses(
         show(&alert, &window)
     };
     let does = answered.await.unwrap_or(false);
-    does.then(|| button.selectedTag()).and_then(|tag| usize::try_from(tag).ok())
+    does.then(|| button.selectedTag())
+        .and_then(|tag| usize::try_from(tag).ok())
 }
 
 /// Something that went wrong, or that macOS does not let the app do.
@@ -113,12 +114,19 @@ pub struct Trouble {
 
 impl Trouble {
     pub fn new(title: impl Into<String>, detail: impl ToString) -> Self {
-        Self { title: title.into(), detail: sentence(&detail.to_string()), missing: None }
+        Self {
+            title: title.into(),
+            detail: sentence(&detail.to_string()),
+            missing: None,
+        }
     }
 
     pub fn refused(permission: Permission) -> Self {
         let (title, detail) = permission.refusal();
-        Self { missing: Some(permission), ..Self::new(title, detail) }
+        Self {
+            missing: Some(permission),
+            ..Self::new(title, detail)
+        }
     }
 }
 
@@ -129,7 +137,11 @@ pub fn sentence(text: &str) -> String {
     let Some(first) = letters.next() else {
         return String::new();
     };
-    let end = if text.ends_with(['.', '!', '?', '…']) { "" } else { "." };
+    let end = if text.ends_with(['.', '!', '?', '…']) {
+        ""
+    } else {
+        "."
+    };
     format!("{}{}{end}", first.to_uppercase(), letters.as_str())
 }
 
@@ -182,7 +194,10 @@ mod tests {
 
     #[test]
     fn errors_read_as_sentences() {
-        assert_eq!(sentence("permission denied (os error 13)"), "Permission denied (os error 13).");
+        assert_eq!(
+            sentence("permission denied (os error 13)"),
+            "Permission denied (os error 13)."
+        );
         assert_eq!(sentence("There is no room."), "There is no room.");
         assert_eq!(sentence("übrig"), "Übrig.");
         assert_eq!(sentence(" "), "");

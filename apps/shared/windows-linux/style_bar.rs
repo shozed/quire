@@ -3,7 +3,7 @@
 //!
 //! It only draws, and what lies over it takes the clicks.
 
-use gpui::{Bounds, FontWeight, Hsla, IntoElement, Pixels, Point, div, point, prelude::*, px};
+use gpui::{div, point, prelude::*, px, Bounds, FontWeight, Hsla, IntoElement, Pixels, Point};
 
 use crate::float::card;
 use crate::theme;
@@ -70,7 +70,9 @@ pub fn place(selected: Bounds<Pixels>, width: f32, page: Bounds<Pixels>) -> Opti
         highest
     };
     let left = selected.center().x - px(width / 2.);
-    let left = left.min(page.right() - SIDE - px(width)).max(page.left() + SIDE);
+    let left = left
+        .min(page.right() - SIDE - px(width))
+        .max(page.left() + SIDE);
     Some(point(left.round(), top.round()))
 }
 
@@ -94,7 +96,11 @@ fn draw_sign(sign: Sign, color: Hsla) -> impl IntoElement {
             .child(div().w(px(16.)).h(px(3.)).rounded(px(1.5)).bg(paint))
             .into_any_element(),
         Sign::Background(paint) => {
-            let ink = if is_bright(paint) { gpui::black().opacity(0.85) } else { gpui::white() };
+            let ink = if is_bright(paint) {
+                gpui::black().opacity(0.85)
+            } else {
+                gpui::white()
+            };
             div()
                 .flex()
                 .items_center()
@@ -116,7 +122,15 @@ fn is_bright(paint: Hsla) -> bool {
 
 /// As large as what it is in, which is to be of `WIDTH` and `HEIGHT`.
 pub fn style_bar(contents: Contents) -> impl IntoElement {
-    let slot = || div().flex().items_center().justify_center().w(px(BUTTON)).h_full().p(px(2.));
+    let slot = || {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(BUTTON))
+            .h_full()
+            .p(px(2.))
+    };
     let face = |index: usize| {
         div()
             .id(("style", index))
@@ -127,16 +141,27 @@ pub fn style_bar(contents: Contents) -> impl IntoElement {
             .rounded(theme::corner())
     };
     // One less than the edge, as the line around it takes room as well.
-    let bar = card().size_full().flex().items_center().px(px(EDGE - 1.)).py(px(3.));
+    let bar = card()
+        .size_full()
+        .flex()
+        .items_center()
+        .px(px(EDGE - 1.))
+        .py(px(3.));
     match contents {
-        Contents::Buttons(buttons) => bar.children(buttons.into_iter().enumerate().map(|(index, button)| {
-            let ink = if button.on { theme::system_color(theme::SystemColor::OnAccent) } else { theme::label() };
-            let face = face(index).child(draw_sign(button.sign, ink));
-            slot().child(match button.on {
-                true => face.bg(theme::accent()),
-                false => face.hover(|face| face.bg(theme::hover())),
-            })
-        })),
+        Contents::Buttons(buttons) => {
+            bar.children(buttons.into_iter().enumerate().map(|(index, button)| {
+                let ink = if button.on {
+                    theme::system_color(theme::SystemColor::OnAccent)
+                } else {
+                    theme::label()
+                };
+                let face = face(index).child(draw_sign(button.sign, ink));
+                slot().child(match button.on {
+                    true => face.bg(theme::accent()),
+                    false => face.hover(|face| face.bg(theme::hover())),
+                })
+            }))
+        }
         Contents::Field { symbol } => {
             bar.child(slot().child(theme::symbol_in(symbol, ICON, theme::secondary())))
         }

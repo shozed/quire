@@ -1,6 +1,6 @@
 //! The fonts there are.
 
-use gpui::{App, px};
+use gpui::{px, App};
 
 /// The font families there are, by name, or only those with letters all of one width.
 pub fn families(mono: bool, cx: &App) -> Vec<String> {
@@ -11,7 +11,12 @@ pub fn families(mono: bool, cx: &App) -> Vec<String> {
     if mono {
         all.retain(|family| {
             let font = system.resolve_font(&gpui::font(family.clone()));
-            let wide = |letter| system.advance(font, px(100.), letter).map(|size| size.width).ok();
+            let wide = |letter| {
+                system
+                    .advance(font, px(100.), letter)
+                    .map(|size| size.width)
+                    .ok()
+            };
             // Symbols and scripts without Latin letters have neither.
             wide('i').is_some_and(|narrow| narrow > px(0.) && Some(narrow) == wide('W'))
         });

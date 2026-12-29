@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, FontWeight, Hsla, Image, ImageFormat, IntoElement, ParentElement, Pixels, SharedString, Styled,
-    div, img, px, rgb,
+    AnyElement, App, FontWeight, Hsla, Image, ImageFormat, IntoElement, ParentElement, Pixels,
+    SharedString, Styled, div, img, px, rgb,
 };
 use gpui_winui::icons::{Glyph, glyphs};
 use gpui_winui::paint::hsla;
@@ -119,7 +119,11 @@ pub fn is_dark() -> bool {
 
 /// Whether the app is light or dark now, whatever that comes from.
 fn appearance() -> Appearance {
-    if is_dark() { Appearance::Dark } else { Appearance::Light }
+    if is_dark() {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    }
 }
 
 pub fn system_color(color: SystemColor) -> Hsla {
@@ -197,8 +201,20 @@ pub fn pressed() -> Hsla {
 /// Where something is given another name right in its place, as in File Explorer. A text box of WinUI, but
 /// no higher than what is around it.
 pub fn name_box() -> gpui::Div {
-    let under = div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(accent());
-    let shape = div().relative().flex().items_center().h(px(24.)).px(px(2.)).rounded(corner());
+    let under = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(2.))
+        .bg(accent());
+    let shape = div()
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .px(px(2.))
+        .rounded(corner());
     shape
         .overflow_hidden()
         .bg(key(keys::TEXT_CONTROL_BACKGROUND_FOCUSED))
@@ -339,7 +355,11 @@ pub fn todo_tick(on: bool) -> AnyElement {
 }
 
 pub fn task_tick(on: bool, color: Color) -> AnyElement {
-    if on { tick_box_inked(color) } else { tick_box(false) }
+    if on {
+        tick_box_inked(color)
+    } else {
+        tick_box(false)
+    }
 }
 
 /// How large a box to tick is.
@@ -351,7 +371,13 @@ pub fn tick_box(on: bool) -> AnyElement {
 }
 
 fn ticked(on: bool, fill: Hsla) -> AnyElement {
-    let shape = div().size(BOX).flex().flex_none().items_center().justify_center().rounded(corner());
+    let shape = div()
+        .size(BOX)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(corner());
     if !on {
         return shape
             .border_1()
@@ -372,7 +398,11 @@ fn ticked(on: bool, fill: Hsla) -> AnyElement {
 /// A symbol that was chosen for an icon, in a square of `size`.
 pub fn icon(symbol: Symbol, size: Pixels) -> AnyElement {
     let color = symbol.color.map_or_else(label, ink);
-    let name = if symbols::glyph(symbol.name).is_some() { symbol.name } else { "questionmark.square.dashed" };
+    let name = if symbols::glyph(symbol.name).is_some() {
+        symbol.name
+    } else {
+        "questionmark.square.dashed"
+    };
     // About as large as an emoji there.
     div()
         .size(size)
@@ -387,7 +417,10 @@ pub fn icon(symbol: Symbol, size: Pixels) -> AnyElement {
 /// The app's own icon.
 pub fn emblem(size: Pixels) -> AnyElement {
     static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/quire.png").to_vec()))
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/quire.png").to_vec(),
+        ))
     });
     img(ICON.clone()).size(size).flex_none().into_any_element()
 }

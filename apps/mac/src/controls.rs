@@ -1,6 +1,9 @@
 //! The controls of AppKit, under the names that the shared files have for them.
 
-use gpui::{Div, ElementId, FontWeight, IntoElement, Pixels, ScrollHandle, SharedString, Stateful, div, prelude::*, px};
+use gpui::{
+    Div, ElementId, FontWeight, IntoElement, Pixels, ScrollHandle, SharedString, Stateful, div,
+    prelude::*, px,
+};
 use native_gpui::{ControlSize, native_scroll_bars};
 pub use native_gpui::{NativeButton as Button, native_button as button};
 
@@ -19,7 +22,11 @@ pub fn when_useful(button: Button, useful: bool) -> Button {
 /// The bar at the right of what is scrolled, over it. It begins at `top`, as behind the toolbar AppKit would lay
 /// a strip over the page for it.
 pub fn scroll_bar_below(id: &'static str, scroll: &ScrollHandle, top: Pixels) -> impl IntoElement {
-    div().absolute().inset_0().top(top).child(native_scroll_bars(id).vertical(scroll))
+    div()
+        .absolute()
+        .inset_0()
+        .top(top)
+        .child(native_scroll_bars(id).vertical(scroll))
 }
 
 /// What a page is made with, in the accent colour.
@@ -65,7 +72,10 @@ pub fn new_line() -> Div {
 }
 
 pub fn new_arrow() -> Div {
-    div().pl(px(6.)).pr(px(9.)).child(theme::symbol_white("chevron.down", px(9.)))
+    div()
+        .pl(px(6.))
+        .pr(px(9.))
+        .child(theme::symbol_white("chevron.down", px(9.)))
 }
 
 /// How the keys of a command are shown where they can be changed.
@@ -79,7 +89,12 @@ pub enum ShortcutKind {
 }
 
 /// The keys of a command, to be clicked for others.
-pub fn shortcut_button(index: usize, title: &str, keys: String, kind: ShortcutKind) -> Stateful<Div> {
+pub fn shortcut_button(
+    index: usize,
+    title: &str,
+    keys: String,
+    kind: ShortcutKind,
+) -> Stateful<Div> {
     let listening = kind == ShortcutKind::Listening;
     div()
         .id(("keys", index))
@@ -92,13 +107,19 @@ pub fn shortcut_button(index: usize, title: &str, keys: String, kind: ShortcutKi
         .px(px(9.))
         .rounded(px(6.))
         .border_1()
-        .border_color(if listening { theme::accent() } else { theme::separator() })
+        .border_color(if listening {
+            theme::accent()
+        } else {
+            theme::separator()
+        })
         .text_color(match kind {
             ShortcutKind::Listening => theme::accent(),
             ShortcutKind::Nothing => theme::tertiary(),
             ShortcutKind::Usual => theme::label(),
         })
-        .when(!listening, |chip| chip.hover(|chip| chip.bg(theme::hover())))
+        .when(!listening, |chip| {
+            chip.hover(|chip| chip.bg(theme::hover()))
+        })
         .role(gpui::Role::Button)
         .aria_label(SharedString::from(format!("{title}, {keys}")))
         .child(keys)

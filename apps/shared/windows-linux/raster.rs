@@ -33,9 +33,14 @@ pub fn draws() -> bool {
 
 /// The width and the height of a picture as it is shown, which for photographs can be on its side.
 pub fn size_of(path: &Path) -> Option<(f32, f32)> {
-    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    use image::metadata::Orientation::{Rotate270, Rotate270FlipH, Rotate90, Rotate90FlipH};
     use image::{ImageDecoder, ImageReader};
-    let mut picture = ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let mut picture = ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
     let (width, height) = picture.dimensions();
     let (width, height) = match picture.orientation() {
         Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) => (height, width),
@@ -43,7 +48,9 @@ pub fn size_of(path: &Path) -> Option<(f32, f32)> {
     };
     let name = path.file_stem()?.to_string_lossy();
     // As those of phones and design programs are named, which are for sharper screens.
-    let scale = [("@2x", 2.), ("@3x", 3.)].into_iter().find(|(end, _)| name.ends_with(end));
+    let scale = [("@2x", 2.), ("@3x", 3.)]
+        .into_iter()
+        .find(|(end, _)| name.ends_with(end));
     let scale = scale.map_or(1., |(_, scale)| scale);
     Some((width as f32 / scale, height as f32 / scale))
 }
@@ -72,14 +79,19 @@ mod tests {
     fn copied_dots_are_kept_as_png() {
         let write = |alpha: u8, format| {
             let mut file = std::io::Cursor::new(Vec::new());
-            image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 30, 60, alpha])).write_to(&mut file, format).unwrap();
+            image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 30, 60, alpha]))
+                .write_to(&mut file, format)
+                .unwrap();
             file.into_inner()
         };
         for alpha in [0, 255] {
             let png = packed("bmp", &write(alpha, image::ImageFormat::Bmp)).unwrap();
             assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
             let read = image::load_from_memory(&png).unwrap().into_rgba8();
-            assert_eq!((read.dimensions(), read.get_pixel(5, 5).0), ((40, 30), [200, 30, 60, 255]));
+            assert_eq!(
+                (read.dimensions(), read.get_pixel(5, 5).0),
+                ((40, 30), [200, 30, 60, 255])
+            );
         }
         assert!(packed("png", &write(255, image::ImageFormat::Png)).is_none());
         assert!(packed("bmp", b"no picture").is_none());

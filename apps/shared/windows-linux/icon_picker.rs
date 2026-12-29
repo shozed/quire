@@ -3,14 +3,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, Pixels, Render, ScrollStrategy, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    div, prelude::*, px, uniform_list, AnyElement, App, Context, Entity, Focusable, Pixels, Render,
+    ScrollStrategy, Subscription, UniformListScrollHandle, Window,
 };
-use quire_core::Color;
 use quire_core::emoji;
 use quire_core::icon::Symbol;
+use quire_core::Color;
 
-use crate::controls::{text, button, choice, field_look, hinted, text_box};
+use crate::controls::{button, choice, field_look, hinted, text, text_box};
 use crate::field::{Field, FieldEvent};
 use crate::float::{self, Floating, Side, SurfaceAnchor};
 use crate::ink::Icon;
@@ -20,7 +20,10 @@ use crate::{symbols, theme};
 #[derive(Clone, Debug)]
 pub enum IconEvent {
     /// With `done`, there is nothing more to pick. Otherwise it was only given another colour.
-    Picked { icon: String, done: bool },
+    Picked {
+        icon: String,
+        done: bool,
+    },
     /// A picture is to be chosen.
     Picture,
     Removed,
@@ -128,8 +131,15 @@ impl Picker {
         cx: &mut Context<Self>,
     ) -> Self {
         let own = current.as_deref().and_then(Symbol::parse);
-        let (symbols, color) = (own.is_some() || of == Kinds::Symbols, own.and_then(|own| own.color));
-        let field = cx.new(|cx| Field::new("", field_look(), window, cx).placeholder("Search").single());
+        let (symbols, color) = (
+            own.is_some() || of == Kinds::Symbols,
+            own.and_then(|own| own.color),
+        );
+        let field = cx.new(|cx| {
+            Field::new("", field_look(), window, cx)
+                .placeholder("Search")
+                .single()
+        });
         let events = cx.subscribe_in(&field, window, Self::field_event);
         let mut picker = Self {
             field,
@@ -145,8 +155,14 @@ impl Picker {
             _field: events,
         };
         picker.search(cx);
-        if let Some(at) = picker.found.iter().position(|found| picker.is_current(found)) {
-            picker.scroll.scroll_to_item(at / ACROSS, ScrollStrategy::Center);
+        if let Some(at) = picker
+            .found
+            .iter()
+            .position(|found| picker.is_current(found))
+        {
+            picker
+                .scroll
+                .scroll_to_item(at / ACROSS, ScrollStrategy::Center);
         }
         picker
     }
@@ -166,7 +182,11 @@ impl Picker {
         if self.of != Kinds::Symbols && self.symbols && emojis::get(&typed).is_some() {
             self.symbols = false;
         }
-        self.found = if self.symbols { symbols::find(&typed) } else { emoji::find(&typed) };
+        self.found = if self.symbols {
+            symbols::find(&typed)
+        } else {
+            emoji::find(&typed)
+        };
         self.walked = false;
         self.chosen = self.first(cx);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -211,7 +231,8 @@ impl Picker {
         self.walked = to.is_some();
         self.chosen = to.or_else(|| self.first(cx));
         if let Some(to) = to {
-            self.scroll.scroll_to_item(to / ACROSS, ScrollStrategy::Nearest);
+            self.scroll
+                .scroll_to_item(to / ACROSS, ScrollStrategy::Nearest);
         }
         cx.notify();
     }
@@ -219,7 +240,11 @@ impl Picker {
     /// What is found as pages have it.
     fn icon(&self, found: &str) -> String {
         if self.symbols {
-            Symbol { name: found, color: self.color }.to_string()
+            Symbol {
+                name: found,
+                color: self.color,
+            }
+            .to_string()
         } else {
             found.to_owned()
         }
@@ -231,7 +256,14 @@ impl Picker {
 
     fn pick(&self, cell: usize, window: &mut Window, cx: &mut App) {
         if let Some(found) = self.found.get(cell) {
-            self.tell(IconEvent::Picked { icon: self.icon(found), done: true }, window, cx);
+            self.tell(
+                IconEvent::Picked {
+                    icon: self.icon(found),
+                    done: true,
+                },
+                window,
+                cx,
+            );
         }
     }
 
@@ -270,68 +302,109 @@ impl Picker {
             .justify_center()
             .rounded(theme::corner())
             .border_1()
-            .border_color(if self.chosen == Some(index) { theme::accent() } else { gpui::transparent_black() })
+            .border_color(if self.chosen == Some(index) {
+                theme::accent()
+            } else {
+                gpui::transparent_black()
+            })
             .when(self.is_current(found), |cell| cell.bg(theme::selection()))
             .hover(|cell| cell.bg(theme::hover()))
             .active(|cell| cell.bg(theme::pressed()))
             .child(icon.draw(side, theme::label()))
             .on_click(cx.listener(move |picker, _, window, cx| picker.pick(index, window, cx)));
-        div().size(px(CELL)).p(px(1.)).child(hinted(("icon-tip", index), title(found), cell)).into_any_element()
+        div()
+            .size(px(CELL))
+            .p(px(1.))
+            .child(hinted(("icon-tip", index), title(found), cell))
+            .into_any_element()
     }
 
     fn draw_colors(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = [None].into_iter().chain(Color::ALL.map(Some)).enumerate();
-        div().flex().justify_between().px(MARGIN).pb(px(8.)).children(colors.map(|(place, color)| {
-            let name = color.map_or("Same as Text", Color::label);
-            let ink = color.map_or_else(theme::label, theme::ink);
-            let on = color == self.color;
-            let disc = div()
-                .id(("tint", place))
-                .role(gpui::Role::Button)
-                .aria_label(name)
-                .size(px(28.))
-                .p(px(3.))
-                .rounded_full()
-                .border_2()
-                .border_color(if on { theme::accent() } else { gpui::transparent_black() })
-                .hover(|disc| disc.bg(theme::hover()))
-                .child(div().size_full().rounded_full().bg(ink))
-                .on_click(cx.listener(move |picker, _, window, cx| picker.tint(color, window, cx)));
-            hinted(("tint-tip", place), name, disc)
-        }))
+        div()
+            .flex()
+            .justify_between()
+            .px(MARGIN)
+            .pb(px(8.))
+            .children(colors.map(|(place, color)| {
+                let name = color.map_or("Same as Text", Color::label);
+                let ink = color.map_or_else(theme::label, theme::ink);
+                let on = color == self.color;
+                let disc = div()
+                    .id(("tint", place))
+                    .role(gpui::Role::Button)
+                    .aria_label(name)
+                    .size(px(28.))
+                    .p(px(3.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if on {
+                        theme::accent()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|disc| disc.bg(theme::hover()))
+                    .child(div().size_full().rounded_full().bg(ink))
+                    .on_click(
+                        cx.listener(move |picker, _, window, cx| picker.tint(color, window, cx)),
+                    );
+                hinted(("tint-tip", place), name, disc)
+            }))
     }
 }
 
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let picker = cx.entity();
-        let kinds = choice("icon-kinds", &["Emoji", "Symbols"], self.symbols.into(), move |index, window, cx| {
-            picker.update(cx, |picker, cx| picker.turn(index == 1, window, cx));
-        });
+        let kinds = choice(
+            "icon-kinds",
+            &["Emoji", "Symbols"],
+            self.symbols.into(),
+            move |index, window, cx| {
+                picker.update(cx, |picker, cx| picker.turn(index == 1, window, cx));
+            },
+        );
         let none = self.found.is_empty().then(|| {
-            let none = if self.symbols { "No symbols found" } else { "No emoji found" };
+            let none = if self.symbols {
+                "No symbols found"
+            } else {
+                "No emoji found"
+            };
             let none = div().text_color(theme::secondary()).child(none);
-            div().absolute().inset_0().flex().items_center().justify_center().child(none)
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(none)
         });
         let rows = uniform_list(
             "icons",
             self.found.len().div_ceil(ACROSS),
             cx.processor(|picker, range: std::ops::Range<usize>, _, cx| {
                 let row = |row: usize| {
-                    let cells = (row * ACROSS..(row + 1) * ACROSS).map(|cell| picker.draw_cell(cell, cx));
-                    div().flex().h(px(CELL)).px(MARGIN).children(cells.collect::<Vec<_>>())
+                    let cells =
+                        (row * ACROSS..(row + 1) * ACROSS).map(|cell| picker.draw_cell(cell, cx));
+                    div()
+                        .flex()
+                        .h(px(CELL))
+                        .px(MARGIN)
+                        .children(cells.collect::<Vec<_>>())
                 };
                 range.map(row).collect::<Vec<_>>()
             }),
         );
         let field = text_box(&self.field, true, window, cx);
         let picture = (self.of == Kinds::All).then(|| {
-            button("icon-picture", "Choose Picture…")
-                .on_click(cx.listener(|picker, _, window, cx| picker.tell(IconEvent::Picture, window, cx)))
+            button("icon-picture", "Choose Picture…").on_click(
+                cx.listener(|picker, _, window, cx| picker.tell(IconEvent::Picture, window, cx)),
+            )
         });
         let remove = self.current.is_some().then(|| {
-            button("icon-remove", "Remove")
-                .on_click(cx.listener(|picker, _, window, cx| picker.tell(IconEvent::Removed, window, cx)))
+            button("icon-remove", "Remove").on_click(
+                cx.listener(|picker, _, window, cx| picker.tell(IconEvent::Removed, window, cx)),
+            )
         });
         let has_foot = picture.is_some() || remove.is_some();
         div()
@@ -352,9 +425,13 @@ impl Render for Picker {
                     picker.walk(Step::Right, cx);
                 }
             }))
-            .when(self.of != Kinds::Symbols, |all| all.child(div().px(KINDS).pt(KINDS).child(kinds)))
+            .when(self.of != Kinds::Symbols, |all| {
+                all.child(div().px(KINDS).pt(KINDS).child(kinds))
+            })
             .child(div().p(MARGIN).pt(px(8.)).pb(px(8.)).child(field))
-            .when(self.symbols && self.of != Kinds::Symbols, |all| all.child(self.draw_colors(cx)))
+            .when(self.symbols && self.of != Kinds::Symbols, |all| {
+                all.child(self.draw_colors(cx))
+            })
             .child(
                 div()
                     .relative()
@@ -364,7 +441,11 @@ impl Render for Picker {
             )
             .when(has_foot, |all| {
                 let foot = div().flex().justify_between().p(MARGIN).border_t_1();
-                all.child(foot.border_color(theme::separator()).children(picture).children(remove))
+                all.child(
+                    foot.border_color(theme::separator())
+                        .children(picture)
+                        .children(remove),
+                )
             })
     }
 }
