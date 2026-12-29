@@ -1,8 +1,10 @@
 A page is made of blocks: text, headings, lists, pictures and more. Press `/` on an empty line to choose one, and type on to find it sooner, as in `/table` or `/image`.
 
+<br>
 
 [TOC]
 
+<br>
 
 # As you type
 
