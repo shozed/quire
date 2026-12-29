@@ -1,6 +1,7 @@
 //! What the app asks of Windows itself: notifications that come at a time, links that lead to it from other
 //! apps, and pictures of a PDF. Elsewhere, where the app is only built to be tested, none of it is there.
 
+use std::path::PathBuf;
 use std::process::Command;
 
 use chrono::NaiveDateTime;
@@ -25,6 +26,33 @@ pub fn quiet(command: &mut Command) -> &mut Command {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
+}
+
+pub use crate::common::*;
+
+/// What was picked in a dialog of the system, or nothing.
+pub async fn picked<T>(asked: futures::channel::oneshot::Receiver<gpui::Result<Option<T>>>, _: &mut gpui::AsyncApp) -> Option<T> {
+    asked.await.ok().and_then(Result::ok).flatten()
+}
+
+/// Windows Settings has a page for them.
+pub fn has_notification_settings() -> bool {
+    true
+}
+
+pub fn open_notification_settings(cx: &gpui::App) {
+    cx.open_url("ms-settings:notifications");
+}
+
+/// What shows where a file is, as menus have it.
+pub const SHOW: &str = "Show in File Explorer";
+
+pub fn documents() -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join("Documents")
+}
+
+pub fn downloads() -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join("Downloads")
 }
 
 #[cfg(windows)]
@@ -88,7 +116,7 @@ mod here {
         unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP)) }.ok();
         let own = format!(r"Software\Classes\AppUserModelId\{APP}");
         set(&own, "DisplayName", "Quire").ok();
-        if let Some(home) = crate::settings::home() {
+        if let Some(home) = quire_core::system::home() {
             let icon = home.join("quire.png");
             fs::create_dir_all(&home).ok();
             // An older version may have left another there.

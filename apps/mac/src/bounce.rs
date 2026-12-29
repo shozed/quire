@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use gpui::{Pixels, ScrollHandle, ScrollWheelEvent, TouchPhase, Window, point, px};
+use gpui::{App, InteractiveElement, Pixels, ScrollHandle, ScrollWheelEvent, TouchPhase, Window, point, px};
 
 /// How much of the way the fingers go past the edge the page goes with them, to begin with.
 const GIVE: f32 = 0.0745;
@@ -16,6 +16,14 @@ const SPRING: f32 = 12.5;
 const CARRY: f32 = 0.31;
 /// After so many seconds without an event, what comes next is another movement.
 const PAUSE: f32 = 0.1;
+
+/// Has `act` told of the wheel over `element`, for `Bounce::wheel`.
+pub fn on_wheel<E: InteractiveElement>(
+    element: E,
+    act: impl Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static,
+) -> E {
+    element.on_scroll_wheel(act)
+}
 
 #[derive(Default)]
 pub struct Bounce {

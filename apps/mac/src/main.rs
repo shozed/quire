@@ -1,41 +1,61 @@
 //! Quire: pages and databases in a folder of your own.
 
+#[path = "../../shared/agenda.rs"]
 mod agenda;
 mod ask;
 mod bounce;
 mod calendar;
+mod controls;
+#[path = "../../shared/cover.rs"]
 mod cover;
 mod dates;
 mod drop_down;
+#[path = "../../shared/editor.rs"]
 mod editor;
 mod emblem;
+#[path = "../../shared/field.rs"]
 mod field;
+mod finding;
+mod float;
+mod fonts;
+#[path = "../../shared/follow.rs"]
 mod follow;
 mod glass;
 mod icon_picker;
-mod icons;
 mod ink;
+#[path = "../../shared/keys.rs"]
 mod keys;
+#[path = "../../shared/library.rs"]
 mod library;
+#[path = "../../shared/line.rs"]
 mod line;
 mod menu;
 mod menus;
+#[path = "../../shared/month.rs"]
 mod month;
 mod nesting;
+mod notices;
 mod option_list;
+#[path = "../../shared/page.rs"]
 mod page;
 mod pdf;
 mod permissions;
 mod pick_list;
+#[path = "../../shared/pinned.rs"]
 mod pinned;
 mod pinned_row;
+#[path = "../../shared/prefs.rs"]
 mod prefs;
+mod raster;
+#[path = "../../shared/records.rs"]
 mod records;
+#[path = "../../shared/reminders.rs"]
 mod reminders;
 mod root;
-mod settings;
 mod settings_sidebar;
 mod settings_window;
+#[path = "../../shared/shortcuts.rs"]
+mod shortcuts;
 mod sheet;
 mod shell;
 #[cfg(feature = "snapshot")]
@@ -44,35 +64,35 @@ mod spelling;
 mod spotlight;
 mod style_bar;
 mod symbols;
+mod system;
 mod tab_bar;
-mod tabs;
+#[path = "../../shared/tex.rs"]
 mod tex;
 mod theme;
 mod tiles;
+#[path = "../../shared/timing.rs"]
 mod timing;
 mod top_bar;
-mod trade;
 mod updates;
-mod welcome;
 
 use std::path::PathBuf;
 
 use futures::StreamExt;
 use gpui::{App, Bounds, WindowBounds, WindowHandle, WindowOptions, prelude::*, px, size};
 use native_gpui::{install_menus, remember_frame, tokens, window_options};
+use quire_core::session::Session;
+use quire_core::settings::Page;
 
-use crate::settings::Settings;
-use crate::settings_sidebar::Pane;
 use crate::shell::Shell;
 
 fn open_window(cx: &mut App) {
-    let mut settings = Settings::load();
+    let mut settings = Session::load();
     // A folder on the command line is for this once.
     if let Some(folder) = std::env::args().nth(1).filter(|arg| !arg.starts_with('-')) {
-        settings = Settings {
+        settings = Session {
             folder: Some(PathBuf::from(folder)),
             fleeting: true,
-            ..Settings::default()
+            ..Session::default()
         };
     }
     let fleeting = settings.fleeting;
@@ -154,16 +174,17 @@ fn main() {
     app.run(|cx: &mut App| {
         tokens::init(cx);
         install_menus(cx);
+        prefs::load(cx);
         keys::bind(cx);
         menus::install();
-        prefs::load();
-        updates::start(prefs::get().updates_on_open);
+        updates::start(prefs::get().updates.on_open);
         cx.on_action(|_: &keys::OpenSettings, cx| settings_window::open(None, cx));
         cx.on_action(|_: &keys::ToggleSpelling, cx| {
             prefs::change(cx, |prefs| prefs.spelling = !prefs.spelling);
         });
         cx.on_action(|_: &keys::CheckForUpdates, _| updates::check());
-        cx.on_action(|_: &keys::OpenAbout, cx| settings_window::open(Some(Pane::About), cx));
+        cx.on_action(|_: &keys::OpenHelp, cx| cx.open_url(menus::HELP));
+        cx.on_action(|_: &keys::OpenAbout, cx| settings_window::open(Some(Page::About), cx));
         // A click on a reminder, which may be what the app is opened with.
         cx.on_system_notification_response(|response, cx| {
             follow_links(&[calendar::link_to(&response.tag)], cx);

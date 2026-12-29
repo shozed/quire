@@ -1,18 +1,18 @@
 //! The Settings window: a sidebar with its pages and a field to find settings by, as Windows' own has them.
 //! All that is chosen in it holds at once.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, FontWeight, Global, Hsla, Image,
-    ImageFormat, KeyDownEvent, Render, Role, ScrollHandle, SharedString, WeakEntity, Window, WindowBounds,
-    WindowOptions, div, img, point, prelude::*, px, size,
+    ImageFormat, KeyDownEvent, Pixels, Render, Role, ScrollHandle, SharedString, WeakEntity, Window, WindowBounds,
+    WindowOptions, canvas, div, img, point, prelude::*, px, size,
 };
 use gpui_winui::common::accelerator::KeyboardAccelerator;
-use gpui_winui::icons::glyphs;
+use gpui_winui::icons::{Glyph, glyphs};
 use gpui_winui::theme::keys;
 use gpui_winui::{
     AutoSuggestBox, ColorPicker, ComboBox, NavigationView, NavigationViewBackButtonVisible,
@@ -20,6 +20,7 @@ use gpui_winui::{
 };
 use quire_core::Color;
 use quire_core::kitty::Scheme;
+use quire_core::settings::{Found, Page, find};
 
 use crate::controls::{button, scroll_bar, strong};
 use crate::float::{self, Floating, Layer, Side, SurfaceAnchor, anchor};
@@ -30,8 +31,9 @@ use crate::menu::MenuEntry;
 use crate::page::icon;
 use crate::pane::{self, Marker};
 use crate::permissions::{self, Permissions};
-use crate::prefs::{Appearance, Fill, Prefs};
-use crate::settings_pages::{Page, find};
+use crate::theme::Appearance;
+use crate::prefs::{Fill, Prefs};
+use crate::shortcuts::{self, Shortcuts};
 use crate::theme::SystemColor;
 use crate::{controls, prefs, theme, updates};
 
@@ -142,6 +144,18 @@ impl New {
 /// Where there are more than enough themes.
 const THEMES: &str = "https://github.com/dexpota/kitty-themes";
 
+fn glyph(page: Page) -> Glyph {
+    match page {
+        Page::General => glyphs::SETTINGS,
+        Page::Sidebar => glyphs::OPEN_PANE,
+        Page::Fonts => glyphs::FONT,
+        Page::Colors => glyphs::COLOR,
+        Page::Shortcuts => glyphs::KEYBOARD_CLASSIC,
+        Page::Permissions => glyphs::SHIELD,
+        Page::About => glyphs::INFO,
+    }
+}
+
 pub struct SettingsView {
     page: Page,
     marker: Marker,
@@ -163,7 +177,10 @@ pub struct SettingsView {
     code_place: SurfaceAnchor,
     fill_place: SurfaceAnchor,
     permissions: Entity<Permissions>,
+    shortcuts: Entity<Shortcuts>,
     scroll: ScrollHandle,
+    /// Whether the row that was looked for is still to be brought into sight.
+    seeks: Rc<Cell<bool>>,
     focus: FocusHandle,
 }
 
@@ -208,6 +225,8 @@ fn open_window(page: Page, cx: &mut App) {
             window.focus(&focus, cx);
             let permissions = cx.new(|cx| Permissions::new(window, cx));
             cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
+            let shortcuts = cx.new(|_| Shortcuts::default());
+            cx.observe(&shortcuts, |_, _, cx| cx.notify()).detach();
             SettingsView {
                 page,
                 marker: Marker::default(),
@@ -223,7 +242,9 @@ fn open_window(page: Page, cx: &mut App) {
                 code_place: SurfaceAnchor::new(),
                 fill_place: SurfaceAnchor::new(),
                 permissions,
+                shortcuts,
                 scroll: ScrollHandle::new(),
+                seeks: Rc::default(),
                 focus,
             }
         });
@@ -273,7 +294,7 @@ pub fn group(rows: Vec<AnyElement>) -> gpui::Div {
             .child(row)
     });
     div()
-        .rounded(theme::CORNER)
+        .rounded(theme::corner())
         .px(px(16.))
         .bg(theme::key(keys::CARD_BACKGROUND_FILL_COLOR_DEFAULT))
         .border_1()
@@ -408,18 +429,9 @@ impl SettingsView {
             self.icons = None;
             self.mixing = None;
         }
-        // The testers are below what is made by others, and updates are last too, where they may not be seen
-        // at first.
-        let last = match page {
-            Page::General => UPDATES,
-            Page::About => 1 + PARTS.len(),
-            _ => usize::MAX,
-        };
-        if found.is_some_and(|row| row >= last) {
-            self.scroll.scroll_to_bottom();
-        } else {
-            self.scroll.set_offset(point(px(0.), px(0.)));
-        }
+        self.shortcuts.update(cx, |shortcuts, cx| shortcuts.stop(cx));
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.seeks.set(found.is_some());
         (self.page, self.found) = (page, found);
         self.typed = SharedString::default();
         window.focus(&self.focus, cx);
@@ -433,9 +445,32 @@ impl SettingsView {
                 return row;
             }
             let shade = theme::accent().opacity(0.16);
-            div().mx(px(-12.)).px(px(12.)).rounded(theme::CORNER).bg(shade).child(row).into_any_element()
+            div()
+                .relative()
+                .mx(px(-12.))
+                .px(px(12.))
+                .rounded(theme::corner())
+                .bg(shade)
+                .child(self.seeker())
+                .child(row)
+                .into_any_element()
         };
         rows.into_iter().enumerate().map(mark).collect()
+    }
+
+    /// Brings the row into sight that this is in. How far down it is, is only known once it is drawn.
+    fn seeker(&self) -> impl IntoElement + use<> {
+        let (seeks, scroll) = (self.seeks.clone(), self.scroll.clone());
+        let seek = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            let sight = scroll.bounds();
+            if !seeks.replace(false) || bounds.bottom() <= sight.bottom() {
+                return;
+            }
+            let down = bounds.center().y - sight.center().y;
+            scroll.set_offset(scroll.offset() - point(px(0.), down));
+            window.on_next_frame(|window, _| window.refresh());
+        };
+        canvas(seek, |_, _, _, _| ()).absolute().inset_0()
     }
 
     fn draw_font(&self, face: Face) -> AnyElement {
@@ -540,7 +575,7 @@ impl SettingsView {
                 let well = div()
                     .id(("color", well_id(color, side)))
                     .size(px(36.))
-                    .rounded(theme::CORNER)
+                    .rounded(theme::corner())
                     .bg(theme::ink_in(color, appearance))
                     .border_1()
                     .border_color(theme::key(keys::CONTROL_STROKE_COLOR_DEFAULT))
@@ -593,7 +628,7 @@ impl SettingsView {
             })
             .ok();
         };
-        self.icons = Some(icon_picker::open(&place, current, Kinds::Signs, window, cx, tell));
+        self.icons = icon_picker::open(&place, current, Kinds::Signs, window, cx, tell);
         cx.notify();
     }
 
@@ -734,6 +769,17 @@ impl SettingsView {
                     section("Colour Theme", self.mark(3, self.draw_themes(cx))).into_any_element(),
                 ]
             }
+            Page::Shortcuts => {
+                let first = shortcuts::first_rows(&self.shortcuts, cx);
+                let mut before = first.len();
+                let mut sections = vec![group(self.mark(0, first)).into_any_element()];
+                for (title, rows) in shortcuts::groups(&self.shortcuts, cx) {
+                    let count = rows.len();
+                    sections.push(section(title, self.mark(before, rows)).into_any_element());
+                    before += count;
+                }
+                sections
+            }
             Page::Permissions => {
                 let rows = permissions::rows(&self.permissions, cx);
                 vec![group(self.mark(0, rows)).into_any_element()]
@@ -748,7 +794,7 @@ impl SettingsView {
     /// one of them, and so seems to jump.
     fn draw_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = |page: Page| {
-            let icon = theme::glyph_in(Some(page.glyph()), px(16.), theme::label());
+            let icon = theme::glyph_in(Some(glyph(page)), px(16.), theme::label());
             pane::plain_row(page.title(), icon, self.page == page)
                 .on_click(cx.listener(move |view, _, window, cx| view.show(page, None, window, cx)))
         };
@@ -766,8 +812,12 @@ impl SettingsView {
     }
 
     fn draw_search(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let found = find(&self.typed);
-        let titles: Vec<String> = found.iter().map(|found| found.title()).collect();
+        let found = find(&self.typed, true);
+        let title = |found: &Found| match found.place() {
+            Some(page) => format!("{} · {}", found.title(), page.title()),
+            None => found.title().to_owned(),
+        };
+        let titles: Vec<String> = found.iter().map(title).collect();
         let (typing, going) = (cx.entity(), cx.entity());
         AutoSuggestBox::new("settings-search")
             .placeholder("Find a setting")
@@ -839,8 +889,8 @@ impl Render for SettingsView {
             .flex_col()
             .track_focus(&self.focus)
             .key_context("Settings")
-            .font_family(theme::FONT)
-            .text_size(controls::TEXT)
+            .font_family(theme::font())
+            .text_size(controls::text())
             .line_height(px(20.))
             .text_color(theme::label())
             .on_action(|_: &CloseTab, window, _| window.remove_window())
@@ -859,7 +909,7 @@ impl Render for SettingsView {
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
                 if matches!(key, "up" | "down") && view.focus.is_focused(window) {
-                    view.show(view.page.beside(key == "down"), None, window, cx);
+                    view.show(view.page.beside(key == "down", true), None, window, cx);
                 }
             }))
             .child(title)

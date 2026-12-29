@@ -81,7 +81,7 @@ pub fn tab_bar(
         .map(|(index, face)| tab(index, face, index == shown, several, &keys, &tell, window, cx))
         .collect();
     let new = tell.clone();
-    let add = tool("new-tab", "plus", "New tab (Ctrl+T)", true, move |window, cx| {
+    let add = tool("new-tab", "plus", crate::keys::hint("New tab", "NewTab"), true, move |window, cx| {
         new(TabEvent::New, window, cx);
     });
     div()
@@ -133,7 +133,7 @@ fn tab(
         .justify_center()
         .w(px(24.))
         .h(px(24.))
-        .rounded(theme::CORNER)
+        .rounded(theme::corner())
         .role(Role::Button)
         .aria_label("Close tab")
         .when(!open, |cross| cross.invisible().group_hover(group.clone(), |cross| cross.visible()))
@@ -158,7 +158,7 @@ fn tab(
         .pl(px(12.))
         .pr(px(6.))
         .overflow_hidden()
-        .rounded_t(theme::OVERLAY_CORNER)
+        .rounded_t(theme::overlay_corner())
         .role(Role::Tab)
         .aria_label(face.title.clone())
         .aria_selected(open)

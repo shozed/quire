@@ -520,3 +520,88 @@ pub fn strong(title: impl Into<SharedString>) -> gpui::Div {
     let weight = if theme::adwaita() { FontWeight::BOLD } else { FontWeight::SEMIBOLD };
     div().text_size(text()).line_height(px(20.)).font_weight(weight).child(title.into())
 }
+
+/// What a page is made with, in the accent colour.
+pub fn new_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    new_frame().id(id).px(px(12.)).py(px(5.)).hover(|style| style.opacity(0.9)).child("New")
+}
+
+/// The same for a button of two halves.
+pub fn new_frame() -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .overflow_hidden()
+        .rounded(theme::corner())
+        .bg(theme::accent())
+        .text_color(theme::on_accent())
+        .when(theme::adwaita(), |button| button.font_weight(FontWeight::BOLD))
+}
+
+/// The left half, or the right one, or all of it if it is both.
+pub fn new_half(id: &'static str, left: bool, right: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        // Given to both, as what the menu puts around its half does not pass on that of the whole.
+        .h(px(30.))
+        .hover(|style| style.bg(theme::on_accent().opacity(0.1)))
+        // Each half has its own corners, as those of the whole do not cut it off.
+        .when(left, |half| half.rounded_l(theme::corner()))
+        .when(right, |half| half.rounded_r(theme::corner()))
+}
+
+/// Between the halves, and in the right one.
+pub fn new_line() -> gpui::Div {
+    div().w(px(1.)).my(px(6.)).bg(theme::on_accent().opacity(0.3))
+}
+
+pub fn new_arrow() -> gpui::Div {
+    let arrow = div().pl(px(6.));
+    match theme::adwaita() {
+        true => arrow.pr(px(7.)).child(theme::symbol_white("disclosure.open", px(16.))),
+        false => arrow.pr(px(9.)).child(theme::symbol_white("chevron.down", px(9.))),
+    }
+}
+
+/// The same button, which can be pressed only if there is something to do.
+pub fn when_useful(button: Button, useful: bool) -> Button {
+    button.disabled(!useful)
+}
+
+/// A button for what comes up over a cell, or stands in a line of others.
+pub fn small_button(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Button {
+    button(id, title)
+}
+
+/// The bar at the right of what is scrolled, over it. There is nothing at its top that it has to keep clear of.
+pub fn scroll_bar_below(id: &'static str, scroll: &ScrollHandle, _: Pixels) -> impl IntoElement {
+    scroll_bar(id, scroll)
+}
+
+/// How the keys of a command are shown where they can be changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutKind {
+    Usual,
+    /// It has none.
+    Nothing,
+    /// New ones are to be pressed.
+    Listening,
+}
+
+/// The keys of a command, to be clicked for others.
+pub fn shortcut_button(index: usize, _: &str, keys: String, kind: ShortcutKind) -> Button {
+    let keys = button(("keys", index), keys);
+    if kind == ShortcutKind::Listening { keys.primary() } else { keys }
+}
+
+/// Something with a word of what it is.
+pub fn hinted(_: impl Into<ElementId>, text: impl Into<SharedString>, on: gpui::Stateful<gpui::Div>) -> AnyElement {
+    on.tooltip(hint(text)).into_any_element()
+}
+
+/// The same for something of `size`, below which it is to be.
+pub fn hinted_below(id: String, text: SharedString, _: gpui::Size<Pixels>, on: gpui::Stateful<gpui::Div>) -> AnyElement {
+    hinted(id, text, on)
+}

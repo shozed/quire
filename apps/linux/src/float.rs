@@ -377,7 +377,7 @@ impl Layer {
         let panel = stay!(
             div(), NewPage, NewSubpage, NewFromTemplate, NewDatabase, NewTab, OpenFolder, Import, QuickOpen, Back,
             Forward, ShowCalendar, ShowTasks, ShowTrash, OpenMainMenu, TogglePane, Undo, Redo, FindInPage, ReplaceInPage, FindNext,
-            FindPrevious, NextTab, PreviousTab, MovePage, MoveToTrash, RevealInFiles, CopyPageLink, ToggleSplit, NextMisspelt,
+            FindPrevious, NextTab, PreviousTab, MovePage, MoveToTrash, Reveal, CopyPageLink, ToggleSplit, NextMisspelt,
         );
         let panel = panel
             .id(("sheet", sheet.name))
@@ -693,4 +693,9 @@ pub fn open_choice_below(
     act: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) {
     show_menu(entries, menu::below(button), true, window, cx, act);
+}
+
+/// What buttons over a picture stand on.
+pub fn plate_on_picture() -> gpui::Div {
+    plate().flex().gap_2().p(px(6.))
 }

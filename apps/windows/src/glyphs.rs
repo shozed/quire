@@ -304,6 +304,11 @@ pub fn glyph(name: &str) -> Option<Glyph> {
     }
 }
 
+/// Whether there is a picture for a symbol.
+pub fn has(name: &str) -> bool {
+    glyph(name).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -85,6 +85,14 @@ You choose the folder on first launch, and can change it with File > Choose Fold
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
 
+## Getting started
+
+A new, empty folder starts with a guide: pages to try things on, and a small database of tasks. It is made
+of the files in `../../crates/core/src/welcome`, and can be deleted like any page. A folder with something
+in it is left as it is, but Help > Add Welcome Guide… puts the guide in there too, after asking. It comes
+beside what is there: nothing is overwritten or deleted, and where a page of the guide is called like one of
+yours, links to yours say which one is meant.
+
 ## Tables
 
 The cells of a table take the same formatting as other text, and `/` has what else fits there: lists, boxes to
@@ -158,6 +166,13 @@ View in the sidebar's menu. Drag the line between the two to share the room. A l
 menus are about the side that was clicked last. A page is only ever on one side: opened on the other, the
 two change places.
 
+## Shortcuts
+
+Settings has all shortcuts under Shortcuts. Click one and press the new keys; Backspace removes it, and Esc
+leaves it as it is. If another command has them already, Quire asks before it takes them from there. Export…
+writes those you have changed into a file, which Import… reads on any system, with ⌘ on a Mac where others
+have Ctrl. Keys that type or move through text, and those that belong to the system, can't be chosen.
+
 ## Spelling
 
 Words are checked by Windows, in the languages that are set up there and have a dictionary. Right-click one
@@ -218,7 +233,10 @@ What was there before is kept in `.quire/before Obsidian …`.
 
 ## Source
 
-- `../../crates/core`: documents, Markdown, links, databases, bases, formulas, files. Nothing about the UI.
+- `../../crates/core`: documents, Markdown, links, databases, bases, formulas, files, settings, shortcuts, the guide.
+  Nothing about the UI.
+- `../shared`: the screens that all three apps have in common, such as the page, its editor and databases. Those in
+  `../shared/windows-linux` are the same on Windows and Linux.
 - `src`: the app. `win.rs` has what only Windows can do: reminders, `quire:` links and pictures of
   equations. `spelling.rs` asks the dictionaries of Windows, `sheet.rs` has its dialog for a PDF, and
   `updates.rs` brings new versions.

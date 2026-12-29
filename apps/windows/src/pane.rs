@@ -24,7 +24,7 @@ use crate::library::Library;
 use crate::menu::{self, Menu, menu_on};
 use crate::nesting::{Answer, Row, Sidebar};
 use crate::shell::{Act, page_menu};
-use crate::tabs::Place;
+use quire_core::tabs::Place;
 use crate::tiles::{self, Tile};
 use crate::{prefs, theme};
 
@@ -762,7 +762,7 @@ impl Pane {
             .flex()
             .items_center()
             .h(px(SHAPE))
-            .rounded(theme::CORNER)
+            .rounded(theme::corner())
             .pl(px(left))
             .role(Role::TreeItem)
             .aria_label(line.title.clone())
@@ -879,7 +879,7 @@ impl Pane {
             .flex()
             .items_center()
             .h(px(SHAPE))
-            .rounded(theme::CORNER)
+            .rounded(theme::corner())
             .role(Role::Button)
             .aria_label(name)
             .aria_selected(chosen)
@@ -905,7 +905,7 @@ impl Pane {
             .flex()
             .items_center()
             .h(px(SHAPE))
-            .rounded(theme::CORNER)
+            .rounded(theme::corner())
             .role(Role::Button)
             .aria_label("Settings")
             .hover(|row| row.bg(theme::hover()))
@@ -954,7 +954,7 @@ pub fn plain_row(title: &'static str, icon: impl IntoElement, chosen: bool) -> g
         .flex()
         .items_center()
         .h(px(SHAPE))
-        .rounded(theme::CORNER)
+        .rounded(theme::corner())
         .role(Role::ListItem)
         .aria_label(title)
         .aria_selected(chosen)

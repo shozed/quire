@@ -250,6 +250,11 @@ pub fn page_of(link: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// What a menu says that shows a view in a calendar. Not shown yet, it asks for the calendar.
+pub fn title(shared: bool) -> &'static str {
+    if shared { "Show in Apple Calendar" } else { "Show in Apple Calendar…" }
+}
+
 pub fn link_to(page: &str) -> String {
     page.bytes().fold(LINK.to_owned(), |link, byte| match byte {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => link + &char::from(byte).to_string(),
@@ -350,7 +355,7 @@ impl Drop for Ear {
 }
 
 fn file() -> Option<PathBuf> {
-    Some(crate::settings::home()?.join("calendars.json"))
+    Some(quire_core::system::home()?.join("calendars.json"))
 }
 
 fn stored() -> Vec<Json> {

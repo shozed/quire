@@ -4,27 +4,64 @@ use std::cell::RefCell;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, FontWeight, Hsla, Image, ImageFormat, IntoElement, ParentElement, Pixels, Styled, div, img,
-    px, rgb,
+    AnyElement, App, FontWeight, Hsla, Image, ImageFormat, IntoElement, ParentElement, Pixels, SharedString, Styled,
+    div, img, px, rgb,
 };
 use gpui_winui::icons::{Glyph, glyphs};
 use gpui_winui::paint::hsla;
 use gpui_winui::text::TextSpec;
 use gpui_winui::theme::{ResourceKey, Theme, ThemeVariant, keys};
+use gpui_winui::{RequestedTheme, set_requested_theme};
 use quire_core::Color;
 use quire_core::icon::Symbol;
 
 use crate::glyphs as symbols;
-use crate::prefs::{self, Appearance, Fill};
+use crate::prefs::{self, Fill};
 
-/// The family of the system.
-pub const FONT: &str = "Segoe UI Variable Text";
 pub const BODY: Pixels = px(15.);
 
+/// What may not be as it was meant.
+pub const CAUTION: SystemColor = SystemColor::Caution;
+
+/// The family of the system.
+pub fn font() -> SharedString {
+    "Segoe UI Variable Text".into()
+}
+
+pub fn serif() -> SharedString {
+    "Cambria".into()
+}
+
+/// The family for code.
+pub fn mono() -> SharedString {
+    "Cascadia Mono".into()
+}
+
+/// The family for emoji, where it has to be said.
+pub fn emoji() -> Option<SharedString> {
+    None
+}
+
+/// Around small things, such as a row that the pointer is over.
+pub fn corner() -> Pixels {
+    px(4.)
+}
+
 /// Around what is set into a page, such as a picture or a block of code.
-pub const CORNER: Pixels = px(4.);
-/// Around what floats over one.
-pub const OVERLAY_CORNER: Pixels = px(8.);
+pub fn block_corner() -> Pixels {
+    corner()
+}
+
+/// Around what floats over one, and cards.
+pub fn overlay_corner() -> Pixels {
+    px(8.)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Appearance {
+    Light,
+    Dark,
+}
 
 /// The colours that symbols and texts have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +81,17 @@ pub enum SystemColor {
 thread_local! {
     /// Much is drawn where there is no `App` to ask for it, such as while text is laid out.
     static THEME: RefCell<Theme> = RefCell::new(Theme::new(ThemeVariant::Light));
+}
+
+/// Puts the app in light or in dark, or as the system is.
+pub fn dress(appearance: Option<Appearance>, cx: &mut App) {
+    let theme = match appearance {
+        None => RequestedTheme::Default,
+        Some(Appearance::Light) => RequestedTheme::Light,
+        Some(Appearance::Dark) => RequestedTheme::Dark,
+    };
+    set_requested_theme(theme, cx);
+    refresh(cx);
 }
 
 /// Takes over the theme that holds now. To be called before anything of a window is drawn.
@@ -150,7 +198,7 @@ pub fn pressed() -> Hsla {
 /// no higher than what is around it.
 pub fn name_box() -> gpui::Div {
     let under = div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(accent());
-    let shape = div().relative().flex().items_center().h(px(24.)).px(px(2.)).rounded(CORNER);
+    let shape = div().relative().flex().items_center().h(px(24.)).px(px(2.)).rounded(corner());
     shape
         .overflow_hidden()
         .bg(key(keys::TEXT_CONTROL_BACKGROUND_FOCUSED))
@@ -219,6 +267,11 @@ pub fn ink_in(color: Color, appearance: Appearance) -> Hsla {
     prefs::color(color, appearance).unwrap_or_else(|| system(color, appearance))
 }
 
+/// The same for menus.
+pub fn dot(color: Color) -> Hsla {
+    ink(color)
+}
+
 pub fn wash(color: Color) -> Hsla {
     ink(color).opacity(0.18)
 }
@@ -265,6 +318,11 @@ pub fn level(text: impl IntoElement) -> gpui::Div {
     div().relative().top(px(-1.)).child(text)
 }
 
+/// The same for what was chosen for an icon.
+pub fn symbol_chosen(name: &str, size: Pixels, color: Hsla) -> AnyElement {
+    symbol_in(name, size, color)
+}
+
 pub fn symbol_weighted(name: &str, size: Pixels, _: FontWeight, color: SystemColor) -> AnyElement {
     // The icons of Windows have a single weight.
     symbol(name, size, color)
@@ -273,6 +331,15 @@ pub fn symbol_weighted(name: &str, size: Pixels, _: FontWeight, color: SystemCol
 /// A ticked box in one of the colours that people can change.
 pub fn tick_box_inked(color: Color) -> AnyElement {
     ticked(true, ink(color))
+}
+
+/// What a task in a page has before it, and one in a list, which can be in a colour of its own.
+pub fn todo_tick(on: bool) -> AnyElement {
+    tick_box(on)
+}
+
+pub fn task_tick(on: bool, color: Color) -> AnyElement {
+    if on { tick_box_inked(color) } else { tick_box(false) }
 }
 
 /// How large a box to tick is.
@@ -284,7 +351,7 @@ pub fn tick_box(on: bool) -> AnyElement {
 }
 
 fn ticked(on: bool, fill: Hsla) -> AnyElement {
-    let shape = div().size(BOX).flex().flex_none().items_center().justify_center().rounded(CORNER);
+    let shape = div().size(BOX).flex().flex_none().items_center().justify_center().rounded(corner());
     if !on {
         return shape
             .border_1()

@@ -347,7 +347,7 @@ pub fn plate() -> gpui::Div {
     let shadow = DropShadowRecipe::new(elevation_depth(0), theme.variant());
     div()
         .relative()
-        .rounded(theme::OVERLAY_CORNER)
+        .rounded(theme::overlay_corner())
         .bg(theme::raised())
         .border_1()
         .border_color(theme::key(keys::SURFACE_STROKE_COLOR_FLYOUT))
@@ -461,4 +461,9 @@ pub fn open_menu_below(
     act: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) {
     open_menu(entries, menu::below(button), window, cx, act);
+}
+
+/// What buttons over a picture stand on, which is nothing here.
+pub fn plate_on_picture() -> gpui::Div {
+    div().flex().gap_2()
 }

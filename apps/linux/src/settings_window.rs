@@ -1,19 +1,22 @@
 //! The settings: a sidebar with their pages and a field to find one by, and beside it what is on the page. All
 //! that is chosen there holds at once. They have a window of their own, but on GNOME are a dialog.
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
-    Image, ImageFormat, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
-    Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, size,
+    Image, ImageFormat, KeyDownEvent, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, WindowBounds, WindowOptions, canvas, div, img, point, prelude::*, px, size,
 };
 use gpui_component::TitleBar;
 use gpui_component::slider::{SliderEvent, SliderState};
 use native_theme_gpui::widgets::Slider;
 use quire_core::Color;
 use quire_core::kitty::Scheme;
+use quire_core::settings::{Found, Page, find};
 
 use crate::controls::{Bar, button, scroll_bar, strong, text_box};
 use crate::dictionaries;
@@ -25,8 +28,9 @@ use crate::line::Face;
 use crate::menu::MenuEntry;
 use crate::page::icon;
 use crate::permissions::{self, Permissions};
-use crate::prefs::{Appearance, Fill, Prefs};
-use crate::settings_pages::{Found, Page, find};
+use crate::theme::Appearance;
+use crate::prefs::{Fill, Prefs};
+use crate::shortcuts::{self, Shortcuts};
 use crate::theme::SystemColor;
 use crate::{about, controls, prefs, theme, updates};
 
@@ -142,6 +146,18 @@ impl New {
 /// Where there are more than enough themes.
 const THEMES: &str = "https://github.com/dexpota/kitty-themes";
 
+fn symbol(page: Page) -> &'static str {
+    match page {
+        Page::General => "gearshape",
+        Page::Sidebar => "sidebar.leading",
+        Page::Fonts => "textformat",
+        Page::Colors => "paintpalette",
+        Page::Shortcuts => "keyboard",
+        Page::Permissions => "checkmark.shield.fill",
+        Page::About => "info.circle",
+    }
+}
+
 pub struct SettingsView {
     page: Page,
     /// Which row of the page was looked for.
@@ -164,7 +180,10 @@ pub struct SettingsView {
     look_place: SurfaceAnchor,
     font_places: [SurfaceAnchor; 3],
     permissions: Entity<Permissions>,
+    shortcuts: Entity<Shortcuts>,
     scroll: ScrollHandle,
+    /// Whether the row that was looked for is still to be brought into sight.
+    seeks: Rc<Cell<bool>>,
     focus: FocusHandle,
     _typing: Subscription,
 }
@@ -549,6 +568,8 @@ impl SettingsView {
         });
         let permissions = cx.new(|cx| Permissions::new(window, cx));
         cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
+        let shortcuts = cx.new(|_| Shortcuts::default());
+        cx.observe(&shortcuts, |_, _, cx| cx.notify()).detach();
         Self {
             page,
             found: None,
@@ -565,7 +586,9 @@ impl SettingsView {
             look_place: SurfaceAnchor::new(),
             font_places: Default::default(),
             permissions,
+            shortcuts,
             scroll: ScrollHandle::new(),
+            seeks: Rc::default(),
             focus: cx.focus_handle(),
             _typing: typing,
         }
@@ -577,17 +600,9 @@ impl SettingsView {
             self.icons = None;
             self.mixing = None;
         }
-        // What is last on a page may not be seen at first.
-        let last = match page {
-            Page::General => UPDATES,
-            Page::About => 1 + PARTS.len(),
-            _ => usize::MAX,
-        };
-        if found.is_some_and(|row| row >= last) {
-            self.scroll.scroll_to_bottom();
-        } else {
-            self.scroll.set_offset(point(px(0.), px(0.)));
-        }
+        self.shortcuts.update(cx, |shortcuts, cx| shortcuts.stop(cx));
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.seeks.set(found.is_some());
         (self.page, self.found) = (page, found);
         self.search.update(cx, |search, cx| search.set_text("", cx));
         window.focus(&self.focus, cx);
@@ -620,9 +635,32 @@ impl SettingsView {
                 return row;
             }
             let shade = theme::accent().opacity(0.16);
-            div().mx(px(-8.)).px(px(8.)).rounded(theme::corner()).bg(shade).child(row).into_any_element()
+            div()
+                .relative()
+                .mx(px(-8.))
+                .px(px(8.))
+                .rounded(theme::corner())
+                .bg(shade)
+                .child(self.seeker())
+                .child(row)
+                .into_any_element()
         };
         rows.into_iter().enumerate().map(mark).collect()
+    }
+
+    /// Brings the row into sight that this is in. How far down it is, is only known once it is drawn.
+    fn seeker(&self) -> impl IntoElement + use<> {
+        let (seeks, scroll) = (self.seeks.clone(), self.scroll.clone());
+        let seek = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            let sight = scroll.bounds();
+            if !seeks.replace(false) || bounds.bottom() <= sight.bottom() {
+                return;
+            }
+            let down = bounds.center().y - sight.center().y;
+            scroll.set_offset(scroll.offset() - point(px(0.), down));
+            window.on_next_frame(|window, _| window.refresh());
+        };
+        canvas(seek, |_, _, _, _| ()).absolute().inset_0()
     }
 
     fn draw_font(&self, face: Face) -> AnyElement {
@@ -769,7 +807,7 @@ impl SettingsView {
             })
             .ok();
         };
-        self.icons = Some(icon_picker::open(&place, current, Kinds::Signs, window, cx, tell));
+        self.icons = icon_picker::open(&place, current, Kinds::Signs, window, cx, tell);
         cx.notify();
     }
 
@@ -899,6 +937,17 @@ impl SettingsView {
                     section("Colour Theme", self.mark(3, self.draw_themes(cx))).into_any_element(),
                 ]
             }
+            Page::Shortcuts => {
+                let first = shortcuts::first_rows(&self.shortcuts, cx);
+                let mut before = first.len();
+                let mut sections = vec![group(self.mark(0, first)).into_any_element()];
+                for (title, rows) in shortcuts::groups(&self.shortcuts, cx) {
+                    let count = rows.len();
+                    sections.push(section(title, self.mark(before, rows)).into_any_element());
+                    before += count;
+                }
+                sections
+            }
             Page::Permissions => {
                 let rows = permissions::rows(&self.permissions, cx);
                 vec![group(self.mark(0, rows)).into_any_element()]
@@ -912,8 +961,8 @@ impl SettingsView {
     /// A row of the sidebar: a page, or a setting that was found, with the page that it is on.
     fn draw_side_row(&self, index: usize, found: Found, cx: &Context<Self>) -> AnyElement {
         let (chosen, symbol) = match found {
-            Found::Page(page) => (page == self.page && self.search.read(cx).text().is_empty(), page.symbol()),
-            _ => (false, found.place().map_or("magnifyingglass", Page::symbol)),
+            Found::Page(page) => (page == self.page && self.search.read(cx).text().is_empty(), symbol(page)),
+            _ => (false, found.place().map_or("magnifyingglass", symbol)),
         };
         let look = theme::look();
         let (fill, over, pressed) = look.side_row(chosen);

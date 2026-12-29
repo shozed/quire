@@ -32,8 +32,12 @@ use objc2_foundation::{NSObjectProtocol, NSString};
 use quire_core::Color;
 use quire_core::date::Stamp;
 use quire_core::icon::Symbol;
+use quire_core::session::Session;
 use quire_core::store::{Node, Overview, Typeface, Workspace};
+use quire_core::tabs::{Place, Tab, Tabs};
+use quire_core::trade;
 use quire_core::watch::{Change, Sight};
+use quire_core::welcome;
 
 use crate::agenda::{self, Agenda, AgendaEvent};
 use crate::ask::{self, Trouble};
@@ -53,17 +57,18 @@ use crate::pinned_row::PinnedRow;
 use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
 use crate::prefs;
 use crate::root::root as with_views;
-use crate::settings::Settings;
 use crate::settings_window;
 use crate::sheet;
 use crate::spotlight::Spotlight;
 use crate::tab_bar::{Face, Shown, TabBar, TabEvent};
-use crate::tabs::{Place, Tab, Tabs};
 use crate::tex;
 use crate::theme;
 use crate::tiles::{self, Tile, TileEvent};
 use crate::top_bar::top_bar;
-use crate::trade;
+
+#[path = "../../shared/shell.rs"]
+mod alike;
+use alike::*;
 
 const FAVORITE: &str = "favorite:";
 const PAGES: &str = "group:pages";
@@ -163,7 +168,7 @@ enum Found {
 }
 
 pub struct Shell {
-    settings: Settings,
+    settings: Session,
     library: Option<Entity<Library>>,
     /// The folder that was chosen at first, while the person is asked for permissions.
     setup: Option<(PathBuf, Entity<Permissions>)>,
@@ -350,7 +355,7 @@ fn reload(sidebar: &NativeSidebar, bin: Option<&PinnedRow>, cx: &App) {
 }
 
 impl Shell {
-    pub fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(settings: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut shell = Self {
             library: None,
             setup: None,
@@ -413,7 +418,7 @@ impl Shell {
         let mut tabs = self.settings.tabs.clone();
         let mut first = tabs.get(self.settings.tab).cloned().or(self.settings.page.clone());
         if workspace.nodes().next().is_none() {
-            match crate::welcome::fill(&mut workspace) {
+            match welcome::fill(&mut workspace, menus::settings()) {
                 Ok(id) => {
                     tabs.clear();
                     first = Some(id);
@@ -536,12 +541,6 @@ impl Shell {
         }
     }
 
-    pub fn flush(&mut self, cx: &mut Context<Self>) {
-        for page in self.pages().cloned().collect::<Vec<_>>() {
-            page.update(cx, |page, cx| page.flush(cx));
-        }
-    }
-
     fn ask_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
@@ -570,29 +569,7 @@ impl Shell {
         .detach();
     }
 
-    /// The second step on the way in, before the folder is opened.
-    fn set_up(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let permissions = cx.new(|cx| Permissions::new(window, cx));
-        cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
-        self.setup = Some((folder, permissions));
-        self.trouble = None;
-        cx.notify();
-    }
-
-    /// What the button of a step on the way in does.
-    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.setup.take() {
-            Some((folder, _)) => self.open_folder(folder, window, cx),
-            None => self.ask_for_folder(window, cx),
-        }
-    }
-
     // ------------------------------------------------------------ going places
-
-    fn go(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.here_mut().note(&place);
-        self.show(place, window, cx);
-    }
 
     /// Goes where a click leads: with the Command key held, in a new tab behind this one.
     fn follow(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
@@ -612,21 +589,6 @@ impl Shell {
         self.follow(place, window, cx);
     }
 
-    /// As `follow`. One without a title has just been made, or still wants one.
-    fn follow_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.follow(Place::Page(id.to_owned()), window, cx);
-        let library = self.library.as_ref().map(|library| library.read(cx));
-        let untitled = library.is_some_and(|library| {
-            library.workspace.node(id).is_some_and(|node| node.row.title.is_empty())
-        });
-        if untitled
-            && self.current().as_deref() == Some(id)
-            && let Some(page) = &self.page
-        {
-            page.update(cx, |page, cx| page.focus_title(window, cx));
-        }
-    }
-
     /// What the menu bar shows about the page that is open.
     fn tell_menus(&self, cx: &App) {
         let tab = self.tabs.here();
@@ -641,37 +603,13 @@ impl Shell {
                 .map_or(tab.at + 1 < tab.history.len(), |_| self.beside_at(1, cx).is_some()),
             split: self.side.is_some(),
             shown: tab.place != Place::Nothing,
+            open: workspace.is_some(),
             page: node.is_some(),
             text: node.is_some_and(|(node, ..)| node.database.is_none()),
             favorite: node.is_some_and(|(_, favorite, _)| favorite),
             template: node.is_some_and(|(.., template)| template),
             look: node.map(|(node, ..)| node.look.clone()).unwrap_or_default(),
         });
-    }
-
-    fn show(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.here().place == place {
-            self.palette = None;
-            self.activate(false, window, cx);
-            self.stale = true;
-            return cx.notify();
-        }
-        self.flush(cx);
-        let tab = self.tabs.here_mut();
-        let old = std::mem::replace(&mut tab.place, place);
-        tab.scroll = Default::default();
-        // The page beside it cannot be shown twice, so the two change places.
-        let trades = matches!(old, Place::Page(_))
-            && self.side.as_ref().is_some_and(|side| side.tab.place == self.tabs.here().place);
-        if let Some(side) = self.side.as_mut().filter(|_| trades) {
-            side.tab.note(&old);
-            side.tab.place = old;
-        }
-        self.load(window, cx);
-        if trades {
-            self.load_side(window, cx);
-            self.activate(false, window, cx);
-        }
     }
 
     /// Makes the page of the tab that is shown. Those of the others are not kept, since a page that
@@ -697,7 +635,7 @@ impl Shell {
         };
         if let (Some(overview), Some(library)) = (overview, &self.library) {
             let agenda = cx.new(|cx| Agenda::new(library.clone(), overview, cx));
-            agenda.read(cx).scroll.set_offset(tab.scroll);
+            agenda.read(cx).scroll.set_offset(at(tab.scroll));
             let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| {
                 let AgendaEvent::Open(id) = event;
                 shell.follow_page(id, window, cx);
@@ -712,7 +650,7 @@ impl Shell {
                 return cx.notify();
             }
             let page = cx.new(|cx| PageView::new(library.clone(), &id, window, cx));
-            page.read(cx).scroll.set_offset(tab.scroll);
+            page.read(cx).scroll.set_offset(at(tab.scroll));
             let events = cx.subscribe_in(&page, window, |shell, _, event, window, cx| match event {
                 PageEvent::Open(id) => shell.follow_page(id, window, cx),
                 PageEvent::Renamed => {
@@ -730,46 +668,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn step_active(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active_side() {
-            Some(_) => self.step_beside(by, window, cx),
-            None => self.step(by, window, cx),
-        }
-    }
-
-    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = self.tabs.here_mut();
-        let Some(at) = tab.at.checked_add_signed(by) else {
-            return;
-        };
-        if let Some(place) = tab.history.get(at).cloned() {
-            tab.at = at;
-            self.show(place, window, cx);
-        }
-    }
-
     // ------------------------------------------------------------ two pages at once
-
-    /// The pages that are shown.
-    fn pages(&self) -> impl Iterator<Item = &Entity<PageView>> {
-        self.page.iter().chain(self.side.iter().map(|side| &side.page))
-    }
-
-    fn active_side(&self) -> Option<&Side> {
-        self.side.as_ref().filter(|side| side.active)
-    }
-
-    /// The page that commands are about: of two, the one that was clicked last.
-    fn active(&self) -> Option<&Entity<PageView>> {
-        self.active_side().map(|side| &side.page).or(self.page.as_ref())
-    }
-
-    fn active_id(&self) -> Option<String> {
-        match self.active_side().map(|side| &side.tab.place) {
-            Some(Place::Page(id)) => Some(id.clone()),
-            _ => self.current(),
-        }
-    }
 
     /// To be called when one of the two is clicked, before what is in it hears of that.
     fn activate(&mut self, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -780,60 +679,6 @@ impl Shell {
         let focus = if beside { &side.focus } else { &self.focus };
         window.focus(focus, cx);
         self.stale = true;
-        cx.notify();
-    }
-
-    /// Shows a page beside what is shown, which another one makes way for.
-    fn open_beside(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.here().place == Place::Nothing {
-            return self.go(Place::Page(id.to_owned()), window, cx);
-        }
-        if self.current().as_deref() == Some(id) {
-            // It cannot be beside itself.
-            return self.open_palette(Aim::Beside, window, cx);
-        }
-        let place = Place::Page(id.to_owned());
-        if self.side.as_ref().is_some_and(|side| side.tab.place == place) {
-            return self.activate(true, window, cx);
-        }
-        self.flush(cx);
-        let tab = match self.side.take() {
-            Some(Side { mut tab, .. }) => {
-                tab.note(&place);
-                tab.place = place;
-                tab
-            }
-            None => Tab::new(place),
-        };
-        self.fill_side(tab, window, cx);
-        self.activate(true, window, cx);
-    }
-
-    fn load_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(side) = self.side.take() {
-            self.fill_side(side.tab, window, cx);
-        }
-    }
-
-    fn fill_side(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        self.stale = true;
-        if let (Place::Page(id), Some(library)) = (&tab.place, &self.library)
-            && library.read(cx).workspace.node(id).is_some()
-        {
-            let page = cx.new(|cx| PageView::new(library.clone(), id, window, cx));
-            page.update(cx, |page, _| page.beside = true);
-            let events = cx.subscribe_in(&page, window, |shell, _, event, window, cx| match event {
-                PageEvent::Open(id) => shell.follow_beside(id, window, cx),
-                PageEvent::Renamed => {
-                    if let Some(page) = &shell.page {
-                        page.update(cx, |page, cx| page.read_again(cx));
-                    }
-                }
-            });
-            self.side = Some(Side { tab, page, active: false, focus: cx.focus_handle(), _events: events });
-        }
-        self.remember_tabs();
         cx.notify();
     }
 
@@ -853,52 +698,6 @@ impl Shell {
             && let Some(side) = &self.side
         {
             side.page.update(cx, |page, cx| page.focus_title(window, cx));
-        }
-    }
-
-    /// Where a step back or forward in the page beside leads. What is gone is passed over, and so is
-    /// what is shown already.
-    fn beside_at(&self, by: isize, cx: &App) -> Option<usize> {
-        let tab = &self.side.as_ref()?.tab;
-        let workspace = &self.library.as_ref()?.read(cx).workspace;
-        let fits = |place: &Place| match place {
-            Place::Page(id) => workspace.node(id).is_some() && *place != self.tabs.here().place,
-            _ => false,
-        };
-        let mut at = tab.at.checked_add_signed(by)?;
-        while !fits(tab.history.get(at)?) {
-            at = at.checked_add_signed(by)?;
-        }
-        Some(at)
-    }
-
-    fn step_beside(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.beside_at(by, cx) else {
-            return;
-        };
-        self.flush(cx);
-        if let Some(side) = &mut self.side {
-            side.tab.at = at;
-            side.tab.place = side.tab.history[at].clone();
-        }
-        self.load_side(window, cx);
-        self.activate(true, window, cx);
-    }
-
-    fn close_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush(cx);
-        self.side = None;
-        self.stale = true;
-        self.remember_tabs();
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side.is_some() {
-            self.close_beside(window, cx);
-        } else if self.tabs.here().place != Place::Nothing {
-            self.open_palette(Aim::Beside, window, cx);
         }
     }
 
@@ -1052,57 +851,6 @@ impl Shell {
         self.settings.save();
     }
 
-    /// To be called before another tab is shown.
-    fn leave_tab(&mut self, cx: &mut Context<Self>) {
-        self.flush(cx);
-        if let Some(page) = &self.page {
-            self.tabs.here_mut().scroll = page.read(cx).scroll.offset();
-        }
-        if let Some(agenda) = &self.agenda {
-            self.tabs.here_mut().scroll = agenda.read(cx).scroll.offset();
-        }
-    }
-
-    fn show_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.hint = None;
-        if index == self.tabs.shown() || index >= self.tabs.len() {
-            return cx.notify();
-        }
-        self.leave_tab(cx);
-        self.tabs.show(index);
-        self.load(window, cx);
-    }
-
-    /// An empty tab, which asks what to open in it.
-    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library.is_none() {
-            return;
-        }
-        let index = self.tabs.add(Place::Nothing);
-        self.show_tab(index, window, cx);
-    }
-
-    fn open_behind(&mut self, place: Place, cx: &mut Context<Self>) {
-        self.tabs.add(place);
-        self.remember_tabs();
-        self.stale = true;
-        cx.notify();
-    }
-
-    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.hint = None;
-        if index == self.tabs.shown() {
-            self.leave_tab(cx);
-            self.tabs.close(index);
-            self.load(window, cx);
-        } else {
-            self.tabs.close(index);
-            self.remember_tabs();
-            self.stale = true;
-            cx.notify();
-        }
-    }
-
     fn tab_event(&mut self, event: TabEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             TabEvent::Show(index) => self.show_tab(index, window, cx),
@@ -1219,23 +967,6 @@ impl Shell {
         )
     }
 
-    fn current(&self) -> Option<String> {
-        match &self.tabs.here().place {
-            Place::Page(id) => Some(id.clone()),
-            _ => None,
-        }
-    }
-
-    fn attempt<T>(
-        &mut self,
-        what: &str,
-        cx: &mut Context<Self>,
-        act: impl FnOnce(&mut Workspace) -> std::io::Result<T>,
-    ) -> Option<T> {
-        let library = self.library.clone()?;
-        library.update(cx, |library, cx| library.attempt(what, cx, act))
-    }
-
     fn create(
         &mut self,
         parent: Option<String>,
@@ -1259,27 +990,6 @@ impl Shell {
             if let Some(page) = &self.page {
                 page.update(cx, |page, cx| page.focus(window, cx));
             }
-        }
-    }
-
-    fn make_from(&mut self, template: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // What was just typed in it belongs in what is made from it.
-        self.flush(cx);
-        let made = self.attempt("make a page", cx, |workspace| workspace.make_from(template));
-        if let Some(id) = made {
-            self.go(Place::Page(id), window, cx);
-            if let Some(page) = &self.page {
-                page.update(cx, |page, cx| page.focus_title(window, cx));
-            }
-        }
-    }
-
-    /// Undoes in a database that is open, when no text has the keys.
-    fn undo(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(agenda) = self.agenda.as_ref().filter(|_| self.active_side().is_none()) {
-            agenda.update(cx, |agenda, cx| agenda.undo(back, cx));
-        } else if let Some(page) = self.active() {
-            page.update(cx, |page, cx| page.undo(back, window, cx));
         }
     }
 
@@ -1381,23 +1091,6 @@ impl Shell {
             Act::Pdf => self.export_pdf(id, cx),
         }
         cx.notify();
-    }
-
-    fn look(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-        change: impl FnOnce(&mut quire_core::store::Look),
-    ) {
-        self.attempt("save the page", cx, |workspace| {
-            workspace.update(id, |node| change(&mut node.look))
-        });
-    }
-
-    fn act_here(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active_id() {
-            self.act(act, &id, window, cx);
-        }
     }
 
     fn export(&mut self, id: &str, html: bool, cx: &mut Context<Self>) {
@@ -1534,20 +1227,6 @@ impl Shell {
         cx.notify();
     }
 
-    fn step_palette(&mut self, down: bool, cx: &mut Context<Self>) {
-        let count = self.found(cx).len().max(1);
-        if let Some(palette) = &mut self.palette {
-            palette.index = (palette.index + if down { 1 } else { count - 1 }) % count;
-        }
-        cx.notify();
-    }
-
-    fn pick_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(picked) = self.found(cx).into_iter().nth(index) {
-            self.pick(picked, window, cx);
-        }
-    }
-
     fn found(&self, cx: &App) -> Vec<Found> {
         let (Some(palette), Some(library)) = (&self.palette, &self.library) else {
             return Vec::new();
@@ -1609,32 +1288,6 @@ impl Shell {
             .collect()
     }
 
-    fn pick(&mut self, picked: Found, window: &mut Window, cx: &mut Context<Self>) {
-        let aim = self.palette.take().map_or(Aim::Open, |palette| palette.aim);
-        let target = match (picked, aim) {
-            (Found::Create(title), Aim::Beside) => {
-                let made = self.attempt("make a page", cx, |workspace| workspace.add_page(None, &title));
-                if let Some(id) = made {
-                    self.open_beside(&id, window, cx);
-                }
-                return;
-            }
-            (Found::Page { id, .. }, Aim::Beside) => return self.open_beside(&id, window, cx),
-            (Found::Create(title), _) => return self.create(None, &title, false, window, cx),
-            (Found::Page { id, .. }, Aim::Open) => return self.go(Place::Page(id), window, cx),
-            (Found::Page { id, .. }, Aim::Template) => return self.make_from(&id, window, cx),
-            (Found::TopLevel, Aim::Open | Aim::Template | Aim::Beside) => return,
-            (Found::Page { id, .. }, Aim::Move(moving)) => (Some(id), moving),
-            (Found::TopLevel, Aim::Move(moving)) => (None, moving),
-        };
-        let (parent, moving) = target;
-        self.attempt("move the page", cx, |workspace| {
-            workspace.move_to(&moving, parent.as_deref(), usize::MAX)
-        });
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
     fn draw_palette(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         const TOP: Pixels = px(96.);
         const BOTTOM: Pixels = px(16.);
@@ -1673,11 +1326,14 @@ impl Shell {
             rows: rows.collect(),
             chosen: palette.index,
             none: if palette.aim == Aim::Template && workspace.templates(None).is_empty() {
-                "No templates yet. Open a page and choose Page ▸ Use as Template."
+                "No templates yet. Open a page and choose Page ▸ Use as Template.".into()
             } else if workspace.nodes().next().is_none() {
-                "No pages yet. Press ⌘N for a new one."
+                match shown("NewPage") {
+                    keys if keys.is_empty() => "No pages yet.".into(),
+                    keys => format!("No pages yet. Press {keys} for a new one.").into(),
+                }
             } else {
-                "Nothing found"
+                "Nothing found".into()
             },
         };
         let room = window.viewport_size().height - TOP - BOTTOM;
@@ -2196,15 +1852,15 @@ impl Shell {
                 bar.clone().map_or_else(|| NSView::new(main), Retained::into_super)
             }),
             ToolbarItem::symbol("tab", "plus", "New Tab")
-                .tool_tip("New tab (⌘T)")
+                .tool_tip(hint("New tab", "NewTab"))
                 .on_click(run(|shell, window, cx| shell.new_tab(window, cx))),
             ToolbarItem::symbol("search", "magnifyingglass", "Search")
-                .tool_tip("Search all pages (⌘P)")
+                .tool_tip(hint("Search all pages", "QuickOpen"))
                 .on_click(run(|shell, window, cx| {
                     shell.open_palette(Aim::Open, window, cx);
                 })),
             ToolbarItem::symbol("new", "square.and.pencil", "New Page")
-                .tool_tip("New page (⌘N)")
+                .tool_tip(hint("New page", "NewPage"))
                 .on_click(run(|shell, window, cx| {
                     shell.create(None, "", false, window, cx);
                 })),
@@ -2352,35 +2008,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn erase(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let Some(library) = &self.library else {
-            return;
-        };
-        let trash = library.read(cx).workspace.trash();
-        let title = |id: &String| {
-            let thrown = trash.iter().find(|thrown| thrown.id == *id)?;
-            Some(thrown.title.clone()).filter(|title| !title.is_empty())
-        };
-        let what = match &ids[..] {
-            [] => return,
-            [id] => title(id).map_or("this page".to_owned(), |title| format!("“{title}”")),
-            ids => format!("the {} pages in the Bin", ids.len()),
-        };
-        let message = format!("Are you sure you want to permanently delete {what}?");
-        cx.spawn(async move |shell, cx| {
-            if ask::destroys(message, "You can’t undo this action.", "Delete", cx).await {
-                shell
-                    .update(cx, |shell, cx| {
-                        for id in ids {
-                            shell.attempt("delete the page", cx, |workspace| workspace.erase(&id));
-                        }
-                    })
-                    .ok();
-            }
-        })
-        .detach();
-    }
-
     fn draw_welcome(&self, cx: &Context<Self>) -> AnyElement {
         let choose = native_button("choose", "Choose Folder…").default_button(true).on_click(
             cx.listener(|shell, _, window, cx| shell.go_on(window, cx)),
@@ -2434,24 +2061,6 @@ impl Shell {
                 .ok();
         })
         .detach();
-    }
-
-    fn find(&mut self, step: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = self.active() {
-            page.update(cx, |page, cx| page.find(step, window, cx));
-        }
-    }
-
-    fn title(&self, cx: &App) -> String {
-        let library = self.library.as_ref().map(|library| library.read(cx));
-        match (&self.tabs.here().place, library) {
-            (Place::Page(id), Some(library)) => library
-                .workspace
-                .node(id)
-                .map_or("Quire", Node::title)
-                .to_owned(),
-            (place, _) => place.label().map_or("Quire", |(name, _)| name).into(),
-        }
     }
 }
 
@@ -2616,6 +2225,7 @@ impl Render for Shell {
                 shell.ask_for_folder(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &Import, window, cx| shell.import(window, cx)))
+            .on_action(cx.listener(|shell, _: &AddGuide, window, cx| shell.add_guide(window, cx)))
             .on_action(cx.listener(|shell, _: &QuickOpen, window, cx| {
                 shell.open_palette(Aim::Open, window, cx);
             }))
@@ -2686,7 +2296,7 @@ impl Render for Shell {
             MovePage => Act::Move,
             CopyPageLink => Act::CopyLink,
             MoveToTrash => Act::Trash,
-            RevealInFinder => Act::Reveal,
+            Reveal => Act::Reveal,
             ToggleFullWidth => Act::FullWidth,
             ToggleSmallText => Act::SmallText,
             FontSystem => Act::Font(Typeface::System),

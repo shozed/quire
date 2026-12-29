@@ -3820,6 +3820,7 @@ name = "quire-core"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "emojis",
  "regex",
  "serde",
  "serde_json",

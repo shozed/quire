@@ -8,7 +8,8 @@ each system, made with the controls of that system:
 | [`apps/mac`](apps/mac) | For macOS |
 | [`apps/windows`](apps/windows) | For Windows |
 | [`apps/linux`](apps/linux) | For Linux, with packages for Arch, Fedora, Debian and Ubuntu |
-| [`crates/core`](crates/core) | What all of them share: documents, Markdown, databases, formulas, files |
+| [`apps/shared`](apps/shared) | The screens that are the same in all of them, or in those for Windows and Linux |
+| [`crates/core`](crates/core) | What all of them share and is not about the screen: documents, Markdown, databases, formulas, files, settings, shortcuts, the welcome guide |
 | `scripts` | Builds and releases all of them at once, and has what all releases need: the key that updates are signed with, and Sparkle, which signs them |
 
 The README of each says how it is built, tested and released. Everything there is run from the folder of the
@@ -33,6 +34,11 @@ minutes, as the tools for Windows and Linux are fetched. Tests are not run by it
 Each app has a workspace, a `Cargo.lock` and a version of its own, as they are drawn by different versions of
 GPUI; `crates/core` has none. A change to it is one to all three apps, so test it there, with `cargo test`, and
 build each app before it is next released.
+
+`apps/shared` is no crate, as its files need the GPUI of the app they are in. Each app takes them in as modules of
+its own, by a `#[path]` in its `main.rs`, and those in `apps/shared/windows-linux` are only for these two. What a
+system has its own of, such as `theme.rs`, `controls.rs` and `menu.rs`, stays in the app under the same name, and
+the shared files ask that. So a change there has to compile, and its tests to pass, in every app that has the file.
 
 ## Versions
 

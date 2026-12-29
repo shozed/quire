@@ -17,6 +17,30 @@ use gpui::SharedString;
 use serde_json::{Value as Json, json};
 use zbus::blocking::{Connection, Proxy, connection};
 use zbus::zvariant::{OwnedValue, Value};
+pub use quire_core::system::{folder, program};
+
+pub use crate::common::*;
+
+/// What was picked in a dialog of the desktop, or nothing. Such dialogs come from a program of their own, and
+/// without it nothing would seem to happen.
+pub async fn picked<T>(asked: futures::channel::oneshot::Receiver<gpui::Result<Option<T>>>, cx: &mut gpui::AsyncApp) -> Option<T> {
+    match asked.await {
+        Ok(Ok(picked)) => picked,
+        Ok(Err(error)) => {
+            let detail = format!(
+                "It needs xdg-desktop-portal, and the part of it for your desktop, such as \
+                 xdg-desktop-portal-gtk. ({error})"
+            );
+            let trouble = crate::ask::Trouble::new("The desktop could not ask for files.", detail);
+            cx.update(|cx| crate::report(trouble, cx));
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// What shows where a file is, as menus have it.
+pub const SHOW: &str = "Show in Files";
 
 /// What the desktop knows the app by. That of its desktop file has to be the same. One that is worked on is
 /// another app beside the one that is used.
@@ -24,23 +48,11 @@ pub const APP: &str = if cfg!(debug_assertions) { "app.quire.Quire.Devel" } else
 const OBJECT: &str =
     if cfg!(debug_assertions) { "/app/quire/Quire/Devel" } else { "/app/quire/Quire" };
 
-/// A program, if it is there.
-pub fn program(name: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path).map(|place| place.join(name)).find(|file| file.is_file())
-}
-
 /// What a program says, if it is there and all went well.
 pub fn said(name: &str, arguments: &[&str]) -> Option<String> {
     let made = Command::new(name).args(arguments).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8(made.stdout).ok()?.trim().to_owned();
     (made.status.success() && !text.is_empty()).then_some(text)
-}
-
-/// One of the folders of the XDG specification: what `variable` says, or else `usual` in the home folder.
-pub fn folder(variable: &str, usual: &str) -> Option<PathBuf> {
-    let own = env::var_os(variable).map(PathBuf::from).filter(|folder| folder.is_absolute());
-    own.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(usual)))
 }
 
 /// One of the folders that everybody has, which are called differently in other languages.
@@ -214,7 +226,7 @@ pub fn has_notification_settings() -> bool {
     notification_settings().is_some()
 }
 
-pub fn open_notification_settings() {
+pub fn open_notification_settings(_: &gpui::App) {
     let Some(mut command) = notification_settings() else {
         return;
     };
@@ -277,7 +289,7 @@ struct List {
 
 impl List {
     fn open() -> Option<Self> {
-        let folder = folder("XDG_STATE_HOME", ".local/state")?.join(crate::settings::NAME);
+        let folder = folder("XDG_STATE_HOME", ".local/state")?.join(quire_core::system::NAME);
         fs::create_dir_all(&folder).ok()?;
         let lock = File::create(folder.join("reminders.lock")).ok()?;
         lock.lock().ok()?;

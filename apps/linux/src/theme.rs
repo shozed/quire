@@ -18,10 +18,18 @@ use native_theme_gpui::{ThemeSubscription, to_hsla};
 use quire_core::Color;
 use quire_core::icon::Symbol;
 
-use crate::prefs::{self, Appearance, Fill};
+use crate::prefs::{self, Fill};
 use crate::glyphs;
 
 pub const BODY: Pixels = px(15.);
+/// What may not be as it was meant.
+pub const CAUTION: SystemColor = SystemColor::Caution;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Appearance {
+    Light,
+    Dark,
+}
 
 /// The colours that symbols and texts have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,12 +332,26 @@ pub fn mono() -> SharedString {
     look().mono.clone()
 }
 
-/// Around what is set into a page, such as a picture or a block of code.
+pub fn serif() -> SharedString {
+    crate::linux::serif()
+}
+
+/// The family for emoji, where it has to be said.
+pub fn emoji() -> Option<SharedString> {
+    Some(crate::linux::emoji())
+}
+
+/// Around small things, such as a row that the pointer is over.
 pub fn corner() -> Pixels {
     look().corner
 }
 
-/// Around what floats over one.
+/// Around what is set into a page, such as a picture or a block of code.
+pub fn block_corner() -> Pixels {
+    corner()
+}
+
+/// Around what floats over one, and cards.
 pub fn overlay_corner() -> Pixels {
     look().overlay_corner
 }
@@ -552,6 +574,11 @@ pub fn ink_in(color: Color, appearance: Appearance) -> Hsla {
     prefs::color(color, appearance).unwrap_or_else(|| system(color, appearance))
 }
 
+/// The same for menus.
+pub fn dot(color: Color) -> Hsla {
+    ink(color)
+}
+
 pub fn wash(color: Color) -> Hsla {
     ink(color).opacity(0.18)
 }
@@ -589,6 +616,11 @@ fn drawn(path: Option<SharedString>, size: Pixels, color: Hsla) -> AnyElement {
     }
 }
 
+/// Text beside a symbol, or in a small box. That of other systems has to be moved to be in the middle.
+pub fn level(text: impl IntoElement) -> gpui::Div {
+    div().child(text)
+}
+
 pub fn symbol_weighted(name: &str, size: Pixels, _: FontWeight, color: SystemColor) -> AnyElement {
     // The icons have a single weight.
     symbol(name, size, color)
@@ -599,6 +631,14 @@ pub fn tick_box_inked(color: Color) -> AnyElement {
     ticked(true, ink(color))
 }
 
+/// What a task in a page has before it, and one in a list, which can be in a colour of its own.
+pub fn todo_tick(on: bool) -> AnyElement {
+    tick_box(on)
+}
+
+pub fn task_tick(on: bool, color: Color) -> AnyElement {
+    if on { tick_box_inked(color) } else { tick_box(false) }
+}
 
 /// A box to tick. A table has too many for each to be a control of its own.
 pub fn tick_box(on: bool) -> AnyElement {

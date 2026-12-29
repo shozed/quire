@@ -24,6 +24,7 @@ use objc2_foundation::{
     NSArray, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSString, ns_string,
 };
 use quire_core::Color;
+use quire_core::settings::{Found, Page, find};
 
 use crate::ink::{Icon, Icons, attributes, rect};
 use crate::{theme, tiles};
@@ -43,244 +44,39 @@ const GAP: f64 = 7.;
 /// What the arrow at the end of what was found takes.
 const ARROW: f64 = 12.;
 
-/// A page of the window.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Pane {
-    General,
-    Sidebar,
-    Fonts,
-    Colors,
-    Permissions,
-    About,
-}
-
-impl Pane {
-    /// In the order of the sidebar.
-    const ALL: [Self; 6] = [
-        Self::General,
-        Self::Sidebar,
-        Self::Fonts,
-        Self::Colors,
-        Self::Permissions,
-        Self::About,
-    ];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::General => "General",
-            Self::Sidebar => "Sidebar",
-            Self::Fonts => "Fonts",
-            Self::Colors => "Colours",
-            Self::Permissions => "Permissions",
-            Self::About => "About",
-        }
-    }
-
-    fn symbol(self) -> &'static str {
-        match self {
-            Self::General => "gear",
-            Self::Sidebar => "sidebar.left",
-            Self::Fonts => "textformat",
-            Self::Colors => "paintpalette.fill",
-            Self::Permissions => "hand.raised.fill",
-            Self::About => "info",
-        }
-    }
-
-    fn color(self) -> Color {
-        match self {
-            Self::General => Color::Gray,
-            Self::Sidebar => Color::Blue,
-            Self::Fonts => Color::Blue,
-            Self::Colors => Color::Green,
-            Self::Permissions => Color::Red,
-            Self::About => Color::Gray,
-        }
-    }
-
-    /// What else one may look for it by.
-    fn words(self) -> &'static str {
-        match self {
-            Self::General => "",
-            Self::Sidebar => "",
-            Self::Fonts => "typeface text",
-            Self::Colors => "colors",
-            Self::Permissions => "allow privacy access",
-            Self::About => "version quire",
-        }
+/// The sign that a page has on its square.
+fn symbol(page: Page) -> &'static str {
+    match page {
+        Page::General => "gear",
+        Page::Sidebar => "sidebar.left",
+        Page::Fonts => "textformat",
+        Page::Colors => "paintpalette.fill",
+        Page::Shortcuts => "keyboard.fill",
+        Page::Permissions => "hand.raised.fill",
+        Page::About => "info",
     }
 }
 
-/// What can be set, or read, on a page.
-struct Setting {
-    pane: Pane,
-    title: &'static str,
-    /// What else one may look for it by, also as Americans spell it.
-    words: &'static str,
-}
-
-const fn setting(pane: Pane, title: &'static str, words: &'static str) -> Setting {
-    Setting { pane, title, words }
-}
-
-/// Those of a page are in the order of its rows, which is how the row is known that was looked for.
-const SETTINGS: [Setting; 28] = [
-    setting(
-        Pane::General,
-        "Look",
-        "appearance light dark mode theme system",
-    ),
-    setting(Pane::General, "Icon of New Pages", "emoji symbol default"),
-    setting(Pane::General, "Icon of New Database Entries", "emoji symbol default rows pages"),
-    setting(
-        Pane::General,
-        "Check Spelling",
-        "spellcheck writing typing errors mistakes misspelled dictionary",
-    ),
-    setting(
-        Pane::General,
-        "Check for Updates",
-        "new release upgrade latest",
-    ),
-    setting(Pane::General, "Check Automatically", "updates upgrade"),
-    setting(
-        Pane::General,
-        "Check When Opened",
-        "updates upgrade launch start opening",
-    ),
-    setting(
-        Pane::General,
-        "Install Automatically",
-        "updates upgrade download",
-    ),
-    setting(
-        Pane::Sidebar,
-        "Calendar and Tasks",
-        "large big buttons tiles",
-    ),
-    setting(
-        Pane::Sidebar,
-        "Favourites",
-        "large big buttons tiles favorites",
-    ),
-    setting(
-        Pane::Sidebar,
-        "Numbers on Buttons",
-        "large big tiles counts badges",
-    ),
-    setting(Pane::Fonts, "System Font", "typeface sans san francisco"),
-    setting(Pane::Fonts, "Serif Font", "typeface new york"),
-    setting(
-        Pane::Fonts,
-        "Mono Font",
-        "typeface monospace monospaced code menlo",
-    ),
-    setting(
-        Pane::Colors,
-        "Text and Tag Colours",
-        "colors backgrounds icons reset light dark mode grey gray brown orange yellow green blue purple pink red",
-    ),
-    setting(Pane::Colors, "Inline Code", "color text red"),
-    setting(Pane::Colors, "Inline Code Background", "color fill none"),
-    setting(Pane::Colors, "Kitty Themes", "color scheme import terminal conf"),
-    setting(
-        Pane::Permissions,
-        "Notifications",
-        "reminders alerts remind",
-    ),
-    setting(Pane::Permissions, "Calendars", "apple calendar events"),
-    setting(Pane::About, "ben", "made by maker author developer credits website shoze"),
-    setting(Pane::About, "GPUI", "made with github zed open source"),
-    setting(Pane::About, "NativeGPUI", "made with github open source"),
-    setting(
-        Pane::About,
-        "Sparkle",
-        "made with github open source updates",
-    ),
-    setting(Pane::About, "Alex", TESTER),
-    setting(Pane::About, "Ben", TESTER),
-    setting(Pane::About, "Laura", TESTER),
-    setting(Pane::About, "Luiggi", TESTER),
-];
-const TESTER: &str = "early beta testers thanks credits website";
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Row {
-    Page(Pane),
-    /// The index of a setting.
-    Found(usize),
-    /// Says that there is nothing to be found.
-    Nothing,
-}
-
-impl Row {
-    fn height(self) -> f64 {
-        match self {
-            Self::Found(_) => TALL,
-            Self::Page(_) | Self::Nothing => ROW,
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Page(pane) => pane.title(),
-            Self::Found(index) => SETTINGS[index].title,
-            Self::Nothing => "No Results",
-        }
-    }
-
-    /// Where it leads to: a page, and which of its rows.
-    fn goal(self) -> Option<(Pane, Option<usize>)> {
-        match self {
-            Self::Page(pane) => Some((pane, None)),
-            Self::Found(index) => {
-                let pane = SETTINGS[index].pane;
-                let before = SETTINGS[..index].iter().filter(|other| other.pane == pane);
-                Some((pane, Some(before.count())))
-            }
-            Self::Nothing => None,
-        }
+fn color(page: Page) -> Color {
+    match page {
+        Page::General | Page::About => Color::Gray,
+        Page::Sidebar | Page::Fonts => Color::Blue,
+        Page::Colors => Color::Green,
+        Page::Shortcuts => Color::Purple,
+        Page::Permissions => Color::Red,
     }
 }
 
-/// What the sidebar shows for what was typed: all pages for nothing. Else those come first that have it
-/// in their name, pages before settings.
-fn find(typed: &str) -> Vec<Row> {
-    fn words(text: &str) -> Vec<String> {
-        let words = text.split(|letter: char| !letter.is_alphanumeric());
-        words
-            .filter(|word| !word.is_empty())
-            .map(str::to_lowercase)
-            .collect()
+fn height(row: Found) -> f64 {
+    match row {
+        Found::Setting(..) => TALL,
+        Found::Page(_) | Found::Nothing => ROW,
     }
-    let sought = words(typed);
-    if typed.trim().is_empty() {
-        return Pane::ALL.map(Row::Page).into();
-    }
-    let has = |texts: &[&str]| {
-        let there: Vec<String> = texts.iter().flat_map(|text| words(text)).collect();
-        !sought.is_empty()
-            && sought
-                .iter()
-                .all(|word| there.iter().any(|other| other.starts_with(word)))
-    };
-    let pages = Pane::ALL
-        .into_iter()
-        .filter(|pane| has(&[pane.title(), pane.words()]))
-        .map(Row::Page);
-    let (named, others): (Vec<usize>, Vec<usize>) =
-        (0..SETTINGS.len()).partition(|index| has(&[SETTINGS[*index].title]));
-    let others = others.into_iter().filter(|index| {
-        let Setting { pane, title, words } = SETTINGS[*index];
-        has(&[title, words, pane.title()])
-    });
-    let mut rows: Vec<Row> = pages
-        .chain(named.into_iter().chain(others).map(Row::Found))
-        .collect();
-    if rows.is_empty() {
-        rows.push(Row::Nothing);
-    }
-    rows
+}
+
+/// What the sidebar shows for what was typed: all pages for nothing.
+fn rows_for(typed: &str) -> Vec<Found> {
+    if typed.trim().is_empty() { Page::ALL.map(Found::Page).into() } else { find(typed, true) }
 }
 
 /// The row an arrow leads to. It stops at the ends.
@@ -296,7 +92,7 @@ fn step(from: Option<usize>, count: usize, down: bool) -> Option<usize> {
 #[derive(Clone, Copy, Debug)]
 pub enum SidebarEvent {
     /// A page is to be shown, and which of its rows was looked for.
-    Show(Pane, Option<usize>),
+    Show(Page, Option<usize>),
     /// The field has been left.
     Left,
 }
@@ -323,7 +119,7 @@ impl SettingsSidebar {
     /// Fills the sidebar that NativeGPUI has made in this window.
     pub fn install(
         host: &NSWindow,
-        pane: Pane,
+        pane: Page,
         window: &Window,
         cx: &App,
         tell: impl Fn(SidebarEvent, &mut Window, &mut App) + 'static,
@@ -334,12 +130,12 @@ impl SettingsSidebar {
     }
 
     /// Has it say which page is shown. What was looked for goes on to be there if it leads to it.
-    pub fn show(&self, pane: Pane) {
+    pub fn show(&self, pane: Page) {
         self.0.ivars().pane.set(pane);
         let leads = self
             .0
             .chosen()
-            .and_then(Row::goal)
+            .and_then(Found::goal)
             .is_some_and(|(to, _)| to == pane);
         if !leads {
             self.0.clear();
@@ -371,9 +167,9 @@ struct Parts {
 
 struct Ivars {
     parts: OnceCell<Parts>,
-    rows: RefCell<Vec<Row>>,
+    rows: RefCell<Vec<Found>>,
     /// The one that is shown.
-    pane: Cell<Pane>,
+    pane: Cell<Page>,
     /// While it is not the person who picks a row.
     quiet: Cell<bool>,
     icons: Icons,
@@ -441,12 +237,12 @@ define_class!(
 
         #[unsafe(method(tableView:heightOfRow:))]
         fn height(&self, _: &NSTableView, index: NSInteger) -> f64 {
-            self.row(index).map_or(ROW, Row::height)
+            self.row(index).map_or(ROW, height)
         }
 
         #[unsafe(method(tableView:shouldSelectRow:))]
         fn may_select(&self, _: &NSTableView, index: NSInteger) -> bool {
-            self.row(index).is_some_and(|row| row != Row::Nothing)
+            self.row(index).is_some_and(|row| row != Found::Nothing)
         }
 
         #[unsafe(method(tableViewSelectionDidChange:))]
@@ -454,7 +250,7 @@ define_class!(
             if self.ivars().quiet.get() {
                 return;
             }
-            if let Some((pane, place)) = self.chosen().and_then(Row::goal) {
+            if let Some((pane, place)) = self.chosen().and_then(Found::goal) {
                 self.ivars().pane.set(pane);
                 self.tell(SidebarEvent::Show(pane, place));
             }
@@ -463,10 +259,10 @@ define_class!(
 );
 
 impl Finder {
-    fn new(main: MainThreadMarker, pane: Pane, tell: (AsyncWindowContext, Tell)) -> Retained<Self> {
+    fn new(main: MainThreadMarker, pane: Page, tell: (AsyncWindowContext, Tell)) -> Retained<Self> {
         let this = Self::alloc(main).set_ivars(Ivars {
             parts: OnceCell::new(),
-            rows: RefCell::new(find("")),
+            rows: RefCell::new(rows_for("")),
             pane: Cell::new(pane),
             quiet: Cell::new(false),
             icons: Icons::default(),
@@ -535,7 +331,7 @@ impl Finder {
         Some(())
     }
 
-    fn row(&self, index: NSInteger) -> Option<Row> {
+    fn row(&self, index: NSInteger) -> Option<Found> {
         self.ivars()
             .rows
             .borrow()
@@ -543,7 +339,7 @@ impl Finder {
             .copied()
     }
 
-    fn chosen(&self) -> Option<Row> {
+    fn chosen(&self) -> Option<Found> {
         self.row(self.ivars().parts.get()?.table.selectedRow())
     }
 
@@ -558,11 +354,11 @@ impl Finder {
 
     /// Shows what there is for what was typed.
     fn look(&self) {
-        let rows = find(&self.typed());
+        let rows = rows_for(&self.typed());
         if *self.ivars().rows.borrow() == rows {
             return;
         }
-        let all = rows == find("");
+        let all = rows == rows_for("");
         self.ivars().rows.replace(rows);
         if let Some(parts) = self.ivars().parts.get() {
             self.quietly(|| {
@@ -590,7 +386,7 @@ impl Finder {
 
     /// Marks the page that is shown.
     fn point(&self) {
-        let shown = Row::Page(self.ivars().pane.get());
+        let shown = Found::Page(self.ivars().pane.get());
         let at = self
             .ivars()
             .rows
@@ -622,7 +418,7 @@ impl Finder {
         };
         let from = usize::try_from(parts.table.selectedRow()).ok();
         let rows = self.ivars().rows.borrow().clone();
-        if rows != [Row::Nothing] {
+        if rows != [Found::Nothing] {
             self.choose(step(from, rows.len(), down));
         }
     }
@@ -672,7 +468,7 @@ impl Finder {
 
     // ------------------------------------------------------------ drawing
 
-    fn draw(&self, row: Row, within: NSRect, marked: bool) {
+    fn draw(&self, row: Found, within: NSRect, marked: bool) {
         let (ink, faint) = if marked {
             let white = NSColor::alternateSelectedControlTextColor();
             let faint = white.colorWithAlphaComponent(0.8);
@@ -768,11 +564,11 @@ fn reveal(table: &NSTableView, index: usize) {
 }
 
 /// The symbol of a page, white on its colour.
-fn badge(pane: Pane, within: NSRect, icons: &Icons) {
+fn badge(pane: Page, within: NSRect, icons: &Icons) {
     let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(within, CORNER, CORNER);
-    tiles::shine(&theme::own_color(pane.color()), &path, (0.22, 0.), 90.);
+    tiles::shine(&theme::own_color(color(pane)), &path, (0.22, 0.), 90.);
     icons.draw_solid(
-        &Icon::Symbol(pane.symbol()),
+        &Icon::Symbol(symbol(pane)),
         within,
         12.,
         &NSColor::whiteColor(),
@@ -813,7 +609,7 @@ define_class!(
 
 struct CellIvars {
     finder: Weak<Finder>,
-    row: Row,
+    row: Found,
 }
 
 define_class!(
@@ -866,7 +662,7 @@ define_class!(
 );
 
 impl Entry {
-    fn new(finder: &Finder, row: Row) -> Retained<Self> {
+    fn new(finder: &Finder, row: Found) -> Retained<Self> {
         let ivars = CellIvars {
             finder: Weak::new(finder),
             row,
@@ -893,54 +689,10 @@ impl Entry {
 mod tests {
     use super::*;
 
-    fn titles(typed: &str) -> Vec<&'static str> {
-        find(typed).into_iter().map(Row::title).collect()
-    }
-
     #[test]
     fn all_pages_are_there_without_anything_typed() {
-        assert_eq!(find(""), Pane::ALL.map(Row::Page));
-        assert_eq!(find("  "), Pane::ALL.map(Row::Page));
-    }
-
-    #[test]
-    fn pages_come_first_and_then_what_has_it_in_its_name() {
-        assert_eq!(
-            titles("font"),
-            ["Fonts", "System Font", "Serif Font", "Mono Font"]
-        );
-        assert_eq!(titles("calendar"), ["Calendar and Tasks", "Calendars"]);
-        assert_eq!(
-            titles("Sidebar"),
-            [
-                "Sidebar",
-                "Calendar and Tasks",
-                "Favourites",
-                "Numbers on Buttons"
-            ]
-        );
-    }
-
-    #[test]
-    fn other_words_and_american_spelling_find_it_too() {
-        assert_eq!(titles("dark"), ["Look", "Text and Tag Colours"]);
-        assert_eq!(titles("favorites"), ["Favourites"]);
-        assert_eq!(
-            titles("color"),
-            ["Colours", "Text and Tag Colours", "Inline Code", "Inline Code Background", "Kitty Themes"]
-        );
-        assert_eq!(titles("big num"), ["Numbers on Buttons"]);
-        assert_eq!(titles("version"), ["About"]);
-        assert_eq!(titles("xyz"), ["No Results"]);
-        assert_eq!(titles("?"), ["No Results"]);
-    }
-
-    #[test]
-    fn a_setting_leads_to_its_row() {
-        assert_eq!(find("numbers")[0].goal(), Some((Pane::Sidebar, Some(2))));
-        assert_eq!(find("inline")[0].goal(), Some((Pane::Colors, Some(1))));
-        assert_eq!(Row::Page(Pane::Fonts).goal(), Some((Pane::Fonts, None)));
-        assert_eq!(Row::Nothing.goal(), None);
+        assert_eq!(rows_for("  "), Page::ALL.map(Found::Page));
+        assert_eq!(rows_for("xyz"), [Found::Nothing]);
     }
 
     #[test]

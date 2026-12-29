@@ -7,7 +7,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-use gpui::{App, AsyncWindowContext, Bounds, IntoElement, Point, Styled, Window, canvas, px};
+use gpui::{App, AsyncWindowContext, Bounds, IntoElement, Point, SharedString, Styled, Window, canvas, px};
 use native_gpui::{Layer, NativeHost};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
@@ -125,7 +125,7 @@ pub struct List {
     pub rows: Vec<Row>,
     pub chosen: usize,
     /// What it says without any rows.
-    pub none: &'static str,
+    pub none: SharedString,
 }
 
 impl List {
@@ -609,7 +609,7 @@ impl PickList {
         let left = sizes.inset + sizes.pad;
         if list.rows.is_empty() {
             let look = attributes(sizes.text, &NSColor::secondaryLabelColor());
-            let text = NSString::from_str(list.none);
+            let text = NSString::from_str(&list.none);
             let line = unsafe { text.sizeWithAttributes(Some(&look)) }.height;
             let top = sizes.inset + (sizes.row - line) / 2.;
             let into = rect(left, top, width - 2. * left, line);
@@ -704,7 +704,7 @@ mod tests {
     #[test]
     fn rows_follow_one_another_with_room_for_lines_and_groups() {
         let rows = vec![row("", false), row("More", false), row("", true)];
-        let list = List { dress: Dress::Menu, rows, chosen: 0, none: "" };
+        let list = List { dress: Dress::Menu, rows, chosen: 0, none: "".into() };
         assert_eq!(list.spans(), [(5., 24.), (29., 40.), (80., 24.)]);
         assert_eq!(list.height(), 109.);
     }
@@ -712,7 +712,7 @@ mod tests {
     #[test]
     fn without_rows_there_is_room_to_say_so() {
         let dress = Dress::Search { symbol: "magnifyingglass" };
-        let list = List { dress, rows: Vec::new(), chosen: 0, none: "Nothing found" };
+        let list = List { dress, rows: Vec::new(), chosen: 0, none: "Nothing found".into() };
         assert_eq!(list.height(), 56. + 10. + 38. + 10.);
     }
 }

@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use block2::RcBlock;
 use gpui::{
-    FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, Styled, div, img, px,
+    App, FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled, div, img, px,
 };
 use image::{Frame, RgbaImage};
-use native_gpui::tokens::{self, Appearance, SymbolColor, SystemColor, sf_symbol_colored, system_color};
+use native_gpui::tokens::{self, SymbolColor, sf_symbol_colored, system_color};
+pub use native_gpui::tokens::{Appearance, SystemColor};
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
@@ -24,6 +25,55 @@ use quire_core::icon::Symbol;
 use crate::prefs::{self, Fill};
 
 pub const BODY: Pixels = px(15.);
+
+/// What may not be as it was meant.
+pub const CAUTION: SystemColor = SystemColor::SystemOrange;
+
+/// The family of the system.
+pub fn font() -> SharedString {
+    tokens::system_font_family().into()
+}
+
+/// New York. The system has it for all apps, but under its own name it is only there for those who have installed
+/// it themselves.
+pub fn serif() -> SharedString {
+    ".AppleSystemUIFontSerif".into()
+}
+
+/// The family for code.
+pub fn mono() -> SharedString {
+    "Menlo".into()
+}
+
+/// Puts the app in light or in dark, or as the system is.
+pub fn dress(appearance: Option<Appearance>, _: &mut App) {
+    tokens::set_app_appearance(appearance);
+}
+
+/// Around small things, such as a row that the pointer is over.
+pub fn corner() -> Pixels {
+    px(6.)
+}
+
+/// Around what is set into a page, such as a picture or a block of code.
+pub fn block_corner() -> Pixels {
+    px(8.)
+}
+
+/// Around what floats over one, and cards.
+pub fn overlay_corner() -> Pixels {
+    px(12.)
+}
+
+/// On something in the accent colour.
+pub fn on_accent() -> Hsla {
+    gpui::white()
+}
+
+/// Text beside a symbol, or in a small box. That of other systems has to be moved to be in the middle.
+pub fn level(text: impl IntoElement) -> gpui::Div {
+    div().child(text)
+}
 
 pub fn label() -> Hsla {
     system_color(SystemColor::Label)
@@ -251,6 +301,15 @@ pub fn tick(size: Pixels, on: bool) -> gpui::AnyElement {
         .justify_center()
         .children(drawn.map(|symbol| symbol.img()))
         .into_any_element()
+}
+
+/// What a task in a page has before it, and one in a list, which can be in a colour of its own.
+pub fn todo_tick(on: bool) -> gpui::AnyElement {
+    tick(px(17.), on)
+}
+
+pub fn task_tick(on: bool, color: Color) -> gpui::AnyElement {
+    if on { tick_inked(px(16.), color) } else { symbol("circle", px(16.), SystemColor::TertiaryLabel) }
 }
 
 /// A box to tick, which is that of the system: AppKit draws one, and this is the picture of it. A table

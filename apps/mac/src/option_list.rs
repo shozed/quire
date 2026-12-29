@@ -114,17 +114,17 @@ pub fn open(
 
 impl OptionList {
     /// What is looked for.
-    pub fn typed(&self) -> String {
+    pub fn typed(&self, _: &App) -> String {
         self.view.typed()
     }
 
-    pub fn show(&self, offers: Vec<Offer>) {
+    pub fn show(&self, offers: Vec<Offer>, _: &mut App) {
         let height = self.view.show(offers);
         resize(&self.view, WIDTH, height);
     }
 
     /// Goes back to all there is, to pick another.
-    pub fn clear(&self) {
+    pub fn clear(&self, _: &mut App) {
         self.view.clear();
     }
 }

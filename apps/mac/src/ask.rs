@@ -39,6 +39,25 @@ pub async fn destroys(message: String, detail: &str, verb: &str, _: &AsyncApp) -
     answered.await.unwrap_or(false)
 }
 
+/// Something that there is to do, which Return does. True if it is to be done. As above, for a task of its own.
+pub async fn offers(title: String, detail: String, verb: &str, close: &str, _: &AsyncApp) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.mainWindow().or_else(|| app.keyWindow()) else {
+        return false;
+    };
+    let answered = {
+        let alert = alert(&title, &detail, mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.addButtonWithTitle(&NSString::from_str(verb));
+        alert.addButtonWithTitle(&NSString::from_str(close));
+        show(&alert, &window)
+    };
+    answered.await.unwrap_or(false)
+}
+
 /// Has one of several things picked from a pop-up menu, which has them under headings. The answer counts
 /// them from the first to the last, and is `None` if it is not to be done. As above, for a task of its own.
 pub async fn chooses(

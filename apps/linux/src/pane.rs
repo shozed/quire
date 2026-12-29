@@ -16,7 +16,7 @@ use crate::library::Library;
 use crate::menu::{self, Menu, menu_on};
 use crate::nesting::{Answer, Row, Sidebar};
 use crate::shell::{Act, page_menu};
-use crate::tabs::Place;
+use quire_core::tabs::Place;
 use crate::tiles::{self, Tile};
 use crate::{prefs, theme};
 

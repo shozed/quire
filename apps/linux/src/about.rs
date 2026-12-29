@@ -62,15 +62,20 @@ fn shortcuts() -> Vec<(String, Vec<Shortcut>)> {
     }
     let mut parts = Vec::new();
     gather(&menus::all(&Here::default()).entries, "General", &mut parts);
-    let more = [("Main Menu", "F10"), ("Keyboard Shortcuts", "Ctrl+?")];
-    parts[0].1.extend(more.map(|(title, keys)| (title.to_owned(), keys.to_owned())));
+    let more = [("Main Menu", "OpenMainMenu"), ("Keyboard Shortcuts", "ShowShortcuts")];
+    let more = more.map(|(title, id)| (title.to_owned(), crate::keys::shown(id)));
+    parts[0].1.extend(more.into_iter().filter(|(_, keys)| !keys.is_empty()));
     parts.retain(|(_, keys)| !keys.is_empty());
     parts
 }
 
 /// Keys as they are on a keyboard.
 fn caps(keys: &str) -> impl IntoElement {
-    let caps = keys.split('+').map(|key| {
+    // The last may be a plus itself.
+    let (held, key) = keys.char_indices().rev().skip(1).find(|(_, sign)| *sign == '+').map_or(("", keys), |(at, _)| {
+        (&keys[..at], &keys[at + 1..])
+    });
+    let caps = held.split('+').filter(|key| !key.is_empty()).chain([key]).map(|key| {
         div()
             .flex()
             .items_center()

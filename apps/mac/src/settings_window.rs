@@ -1,13 +1,15 @@
 //! The Settings window: a sidebar with its pages, as in System Settings. All that is chosen in it holds
 //! at once.
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    KeyDownEvent, Render, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, canvas, div, img, prelude::*, px, size,
+    KeyDownEvent, Pixels, Render, ScrollHandle, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, canvas, div, img, point, prelude::*, px, size,
 };
 use native_gpui::tokens::{Appearance, SystemColor, system_color, system_font_family};
 use native_gpui::{
@@ -23,14 +25,16 @@ use objc2_app_kit::{
 use objc2_foundation::ns_string;
 use quire_core::Color;
 use quire_core::kitty::Scheme;
+use quire_core::settings::Page;
 
 use crate::icon_picker::{self, IconEvent, IconPicker, Kinds};
 use crate::keys::{CloseTab, CloseWindow, Escape, FindInPage};
 use crate::line::Face;
 use crate::page::icon;
 use crate::permissions::{self, Permissions};
-use crate::settings_sidebar::{self, Pane, SettingsSidebar, SidebarEvent};
+use crate::settings_sidebar::{self, SettingsSidebar, SidebarEvent};
 use crate::prefs::{Fill, Prefs};
+use crate::shortcuts::{self, Shortcuts};
 use crate::{prefs, theme, updates};
 
 const WIDTH: f32 = 725.;
@@ -152,7 +156,7 @@ impl New {
 const THEMES: &str = "https://github.com/dexpota/kitty-themes";
 
 pub struct SettingsView {
-    pane: Pane,
+    pane: Page,
     /// Which row of the page was looked for.
     found: Option<usize>,
     /// The sidebar itself, and what is in it.
@@ -167,13 +171,16 @@ pub struct SettingsView {
     /// The button that opens them.
     icon_places: [SurfaceAnchor; 2],
     permissions: Entity<Permissions>,
+    shortcuts: Entity<Shortcuts>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// Whether the row that was looked for is still to be brought into sight.
+    seeks: Rc<Cell<bool>>,
 }
 
 /// Opens the window, or brings it to the front. Without a page to show, that is the first one, or the one
 /// that is there.
-pub fn open(pane: Option<Pane>, cx: &mut App) {
+pub fn open(pane: Option<Page>, cx: &mut App) {
     let there = cx
         .windows()
         .into_iter()
@@ -192,7 +199,7 @@ pub fn open(pane: Option<Pane>, cx: &mut App) {
         });
         return;
     }
-    let pane = pane.unwrap_or(Pane::General);
+    let pane = pane.unwrap_or(Page::General);
     let room = cx
         .primary_display()
         .map(|display| display.visible_bounds().size.height - px(MARGIN));
@@ -218,6 +225,8 @@ pub fn open(pane: Option<Pane>, cx: &mut App) {
             window.focus(&focus, cx);
             let permissions = cx.new(|cx| Permissions::new(window, cx));
             cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
+            let shortcuts = cx.new(|_| Shortcuts::default());
+            cx.observe(&shortcuts, |_, _, cx| cx.notify()).detach();
             cx.observe_window_activation(window, |view: &mut SettingsView, _, _| {
                 if let Some(sidebar) = &view.sidebar {
                     sidebar.refresh();
@@ -230,14 +239,16 @@ pub fn open(pane: Option<Pane>, cx: &mut App) {
                 found: None,
                 frame,
                 sidebar,
-                families: prefs::families(false),
-                mono: prefs::families(true),
+                families: prefs::families(false, cx),
+                mono: prefs::families(true, cx),
                 icons: None,
                 trouble: None,
                 icon_places: std::array::from_fn(|_| SurfaceAnchor::new()),
                 permissions,
+                shortcuts,
                 focus,
                 scroll: ScrollHandle::new(),
+                seeks: Rc::default(),
             }
         })
     });
@@ -247,7 +258,7 @@ pub fn open(pane: Option<Pane>, cx: &mut App) {
 }
 
 fn install_sidebar(
-    pane: Pane,
+    pane: Page,
     window: &mut Window,
     cx: &mut Context<SettingsView>,
 ) -> (NativeSidebar, Option<SettingsSidebar>) {
@@ -351,7 +362,7 @@ impl SettingsView {
     /// Shows a page, and has the row stand out that was looked for.
     fn show(
         &mut self,
-        pane: Pane,
+        pane: Page,
         found: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -359,13 +370,10 @@ impl SettingsView {
         if self.pane != pane {
             self.icons = None;
         }
+        self.shortcuts.update(cx, |shortcuts, cx| shortcuts.stop(cx));
         (self.pane, self.found) = (pane, found);
-        // The testers are below what is made by others, where they are not seen at first.
-        if pane == Pane::About && found.is_some_and(|row| row >= PARTS.len()) {
-            self.scroll.scroll_to_bottom();
-        } else {
-            self.scroll.set_offset(Default::default());
-        }
+        self.scroll.set_offset(Default::default());
+        self.seeks.set(found.is_some());
         if let Some(sidebar) = &self.sidebar {
             sidebar.show(pane);
         }
@@ -378,7 +386,7 @@ impl SettingsView {
         let (title, id, usual, all) = match face {
             Face::System => ("System", "font", "San Francisco", &self.families),
             Face::Serif => ("Serif", "serif-font", "New York", &self.families),
-            Face::Mono => ("Mono", "mono-font", face.usual(), &self.mono),
+            Face::Mono => ("Mono", "mono-font", "Menlo", &self.mono),
         };
         let own = prefs::get().fonts[face as usize].clone();
         let mut names: Vec<Option<String>> = vec![None, None];
@@ -619,10 +627,10 @@ impl SettingsView {
                 updates::set_checks(*on);
                 window.refresh();
             });
-        let open = native_switch("updates-open", checks && prefs::get().updates_on_open)
+        let open = native_switch("updates-open", checks && prefs::get().updates.on_open)
             .control_size(ControlSize::Small)
             .enabled(checks)
-            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.updates_on_open = *on));
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.updates.on_open = *on));
         let install = native_switch("updates-install", checks && updates::installs())
             .control_size(ControlSize::Small)
             .enabled(checks)
@@ -678,14 +686,31 @@ impl SettingsView {
             }
             let shade = system_color(SystemColor::ControlAccent).opacity(0.16);
             div()
+                .relative()
                 .mx(px(-8.))
                 .px(px(8.))
                 .rounded(px(7.))
                 .bg(shade)
+                .child(self.seeker())
                 .child(row)
                 .into_any_element()
         };
         rows.into_iter().enumerate().map(mark).collect()
+    }
+
+    /// Brings the row into sight that this is in. How far down it is, is only known once it is drawn.
+    fn seeker(&self) -> impl IntoElement + use<> {
+        let (seeks, scroll) = (self.seeks.clone(), self.scroll.clone());
+        let seek = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            let sight = scroll.bounds();
+            if !seeks.replace(false) || bounds.bottom() <= sight.bottom() {
+                return;
+            }
+            let down = bounds.center().y - sight.center().y;
+            scroll.set_offset(scroll.offset() - point(px(0.), down));
+            window.on_next_frame(|window, _| window.refresh());
+        };
+        canvas(seek, |_, _, _, _| ()).absolute().inset_0()
     }
 
     fn draw_about(&self) -> AnyElement {
@@ -743,28 +768,39 @@ impl SettingsView {
 
     fn draw_pane(&self, cx: &Context<Self>) -> AnyElement {
         let sections = match self.pane {
-            Pane::General => vec![
+            Page::General => vec![
                 section("Appearance", self.mark(0, vec![Self::draw_look()])).into_any_element(),
                 section("Icons", self.mark(1, vec![self.draw_icon(New::Page, cx), self.draw_icon(New::Entry, cx)])).into_any_element(),
                 section("Writing", self.mark(3, vec![Self::draw_spelling()])).into_any_element(),
                 section("Updates", self.mark(4, Self::draw_updates())).into_any_element(),
             ],
-            Pane::Sidebar => vec![group(self.mark(0, Self::draw_tiles())).into_any_element()],
-            Pane::Fonts => {
+            Page::Sidebar => vec![group(self.mark(0, Self::draw_tiles())).into_any_element()],
+            Page::Fonts => {
                 let fonts =
                     [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));
                 vec![section("Fonts of Pages", self.mark(0, fonts.into())).into_any_element()]
             }
-            Pane::Colors => vec![
+            Page::Colors => vec![
                 group(self.mark(0, vec![self.draw_colors()])).into_any_element(),
                 section("Inline Code", self.mark(1, vec![self.draw_code(), self.draw_code_fill()])).into_any_element(),
                 section("Colour Theme", self.mark(3, self.draw_themes(cx))).into_any_element(),
             ],
-            Pane::Permissions => {
+            Page::Shortcuts => {
+                let first = shortcuts::first_rows(&self.shortcuts, cx);
+                let mut before = first.len();
+                let mut sections = vec![group(self.mark(0, first)).into_any_element()];
+                for (title, rows) in shortcuts::groups(&self.shortcuts, cx) {
+                    let count = rows.len();
+                    sections.push(section(title, self.mark(before, rows)).into_any_element());
+                    before += count;
+                }
+                sections
+            }
+            Page::Permissions => {
                 let rows = permissions::rows(&self.permissions, cx);
                 vec![group(self.mark(0, rows)).into_any_element()]
             }
-            Pane::About => vec![self.draw_about()],
+            Page::About => vec![self.draw_about()],
         };
         div()
             .flex()

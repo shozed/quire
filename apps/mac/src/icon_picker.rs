@@ -22,10 +22,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString};
 use quire_core::Color;
+use quire_core::emoji;
 use quire_core::icon::Symbol;
 
 use crate::ink::{Icon, Icons, attributes, checked, contains, rect, symbol};
-use crate::{icons, symbols, theme};
+use crate::{symbols, theme};
 
 #[derive(Clone, Debug)]
 pub enum IconEvent {
@@ -324,7 +325,7 @@ define_class!(
 
 /// What something found is called. The names of symbols are those that Apple gives them.
 fn title(found: &str) -> String {
-    icons::title(found).unwrap_or_else(|| found.to_owned())
+    emoji::title(found).unwrap_or_else(|| found.to_owned())
 }
 
 impl Cells {
@@ -692,7 +693,7 @@ impl Picker {
             self.arrange();
         }
         let found =
-            if self.ivars().symbols.get() { symbols::find(&typed) } else { icons::find(&typed) };
+            if self.ivars().symbols.get() { symbols::find(&typed) } else { emoji::find(&typed) };
         let rows = found.len().div_ceil(ACROSS);
         self.ivars().found.replace(found);
         self.ivars().walked.set(false);

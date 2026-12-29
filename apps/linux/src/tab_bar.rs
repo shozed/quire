@@ -88,7 +88,7 @@ pub fn tab_bar(
         line.into_iter().chain([tab])
     });
     let new = tell.clone();
-    let add = tool("new-tab", "plus", "New tab (Ctrl+T)", true, move |window, cx| {
+    let add = tool("new-tab", "plus", crate::keys::hint("New tab", "NewTab"), true, move |window, cx| {
         new(TabEvent::New, window, cx);
     });
     div()

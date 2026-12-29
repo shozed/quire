@@ -16,7 +16,7 @@ use gpui::{App, AsyncApp, Global};
 use serde_json::Value as Json;
 
 use crate::ask::{self, Trouble};
-use crate::{linux, prefs, settings};
+use crate::{linux, prefs};
 
 const RELEASES: &str = "https://api.github.com/repos/shozed/quire/releases?per_page=50";
 /// The public half of the key, in Base64. The other is only where Quire is released.
@@ -177,13 +177,13 @@ fn is_due(last: Option<SystemTime>, now: SystemTime) -> bool {
 }
 
 fn last() -> Option<SystemTime> {
-    let seconds = fs::read_to_string(settings::home()?.join(LAST)).ok()?.trim().parse().ok()?;
+    let seconds = fs::read_to_string(quire_core::system::home()?.join(LAST)).ok()?.trim().parse().ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
 fn remember_look() {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    if let Some(home) = settings::home() {
+    if let Some(home) = quire_core::system::home() {
         let written = fs::create_dir_all(&home).and_then(|()| fs::write(home.join(LAST), now.as_secs().to_string()));
         if let Err(error) = written {
             eprintln!("could not remember when updates were looked for: {error}");

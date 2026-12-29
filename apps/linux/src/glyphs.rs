@@ -472,6 +472,11 @@ impl AssetSource for Symbols {
     }
 }
 
+/// Whether there is a picture for a symbol.
+pub fn has(name: &str) -> bool {
+    path(name).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 
-use crate::icons::words;
+use quire_core::emoji::words;
 
 const LISTS: &str = "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources";
 

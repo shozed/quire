@@ -213,17 +213,17 @@ pub fn open(
 }
 
 impl DatePicker {
-    pub fn typed(&self) -> String {
+    pub fn typed(&self, _: &App) -> String {
         self.view.typed()
     }
 
     /// What goes with it, which may not have been told of yet.
-    pub fn due(&self) -> Option<Due> {
+    pub fn due(&self, _: &App) -> Option<Due> {
         self.view.ivars().due.get()
     }
 
     /// What goes with the date has changed.
-    pub fn show_due(&self, due: Option<Due>) {
+    pub fn show_due(&self, due: Option<Due>, _: &mut App) {
         if self.view.ivars().due.replace(due) != due {
             self.view.refresh(self.view.ivars().range.get());
         }

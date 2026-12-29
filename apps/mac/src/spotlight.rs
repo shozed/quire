@@ -58,7 +58,7 @@ pub struct Spotlight {
 }
 
 fn file() -> Option<PathBuf> {
-    Some(crate::settings::home()?.join("spotlight.json"))
+    Some(quire_core::system::home()?.join("spotlight.json"))
 }
 
 impl Spotlight {
