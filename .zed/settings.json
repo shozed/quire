@@ -1,0 +1,13 @@
+// For this Mac only, and not in git: rust-analyzer needs the whole path here.
+{
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": {
+        // The apps for Windows and Linux cannot be checked as if they were for a Mac.
+        "linkedProjects": ["apps/mac/Cargo.toml"],
+        // Shared by the apps, but in the folder of none.
+        "vfs": { "extraIncludes": ["~/Developer/quire/apps/shared"] }
+      }
+    }
+  }
+}
