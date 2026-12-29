@@ -27,10 +27,11 @@ Needs macOS, Rust and the Xcode Command Line Tools. Start it as an app bundle: a
 
 `assets/Quire.icon` opens in Icon Composer. After changing it, run `scripts/icon.sh`, which turns it into
 `assets/Assets.car`, the file macOS draws the icon from. It doesn't need Xcode. It only knows what this icon
-uses, and says so if there is more to one, such as a layer that was moved.
+uses, and says so if there is more to one, such as another kind of shadow.
 
 Windows and Linux have the same book without its background. `swift scripts/icon.swift` at the top of the
-repository draws it from this one.
+repository draws it from this one, with the colours of the drawings and where they were moved to. Fills and
+shadows chosen in Icon Composer do not reach it.
 
 ## Release
 

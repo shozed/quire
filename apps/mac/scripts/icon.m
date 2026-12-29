@@ -160,6 +160,17 @@ static CUIRenditionLayerReference *layer(NSString *name, uint16_t part) {
     return layer;
 }
 
+/// Where something is that was moved or resized in Icon Composer, which it is from its middle.
+static CGRect moved(CGRect frame, NSDictionary *position) {
+    if (!position) return frame;
+    only(position, @[ @"scale", @"translation-in-points" ]);
+    CGFloat scale = [position[@"scale"] ?: @1 doubleValue];
+    NSArray *by = position[@"translation-in-points"] ?: @[ @0, @0 ];
+    return CGRectMake(512 + (frame.origin.x - 512) * scale + [by[0] doubleValue],
+                      512 + (frame.origin.y - 512) * scale + [by[1] doubleValue],
+                      frame.size.width * scale, frame.size.height * scale);
+}
+
 /// Something made of layers, from the lowest to the highest.
 static CSIGenerator *pile(NSArray *layers, NSInteger type, NSString *name, CGFloat side) {
     CSIGenerator *pile = [[class(@"CSIGenerator") alloc] initWithLayerStackData:nil type:type withCanvasSize:CGSizeMake(side, side)];
@@ -174,13 +185,14 @@ static void look(NSDictionary *document, NSString *look, uint16_t appearance) {
     NSMutableArray *groups = [NSMutableArray new];
     only(document, @[ @"fill", @"groups", @"supported-platforms", @"color-space-for-untagged-svg-colors" ]);
     for (NSDictionary *group in [document[@"groups"] reverseObjectEnumerator]) {
-        only(group, @[ @"name", @"layers", @"shadow", @"specular", @"translucency" ]);
+        only(group, @[ @"name", @"layers", @"shadow", @"specular", @"translucency", @"position" ]);
         NSMutableArray *layers = [NSMutableArray new];
         for (NSDictionary *one in [group[@"layers"] reverseObjectEnumerator]) {
-            only(one, @[ @"name", @"image-name", @"glass", @"fill" ]);
+            only(one, @[ @"name", @"image-name", @"glass", @"fill", @"position" ]);
             NSString *file = [one[@"image-name"] stringByDeletingPathExtension];
             CUIRenditionLayerReference *part = layer([NSString stringWithFormat:@"%@_Assets/%@", icon, file], Vector);
-            part.frame = CGRectMake(0, 0, 1024, 1024);
+            CGRect frame = moved(CGRectMake(0, 0, 1024, 1024), special(one, @"position", look));
+            part.frame = moved(frame, special(group, @"position", look));
             part.hasLightingEffects = [one[@"glass"] boolValue];
             NSDictionary *own = special(one, @"fill", look);
             if (own) part.gradientOrColorName = fill(own);

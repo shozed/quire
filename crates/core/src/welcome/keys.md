@@ -1,6 +1,6 @@
 These are the keys as they are at first. **Shortcuts** in {{settings}} has them all, and there you can choose your own.
 
-## Pages and tabs
+# Pages and tabs
 
 | Keys | What they do |
 | --- | --- |
@@ -15,7 +15,7 @@ These are the keys as they are at first. **Shortcuts** in {{settings}} has them 
 | {{`⇧⌘P`|`Ctrl+Shift+P`}} | Move the page |
 | {{`⇧⌘L`|`Ctrl+Shift+L`}} | Copy a link to the page |
 
-## Writing
+# Writing
 
 | Keys | What they do |
 | --- | --- |
@@ -32,7 +32,7 @@ These are the keys as they are at first. **Shortcuts** in {{settings}} has them 
 | {{`⇧⌘V`|`Ctrl+Shift+V`}} | Paste as plain text |
 | {{`⌘Z` and `⇧⌘Z`|`Ctrl+Z` and `Ctrl+Y`}} | Undo and redo |
 
-## Finding
+# Finding
 
 | Keys | What they do |
 | --- | --- |

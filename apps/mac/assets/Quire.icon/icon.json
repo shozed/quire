@@ -32,7 +32,14 @@
           ],
           "glass" : true,
           "image-name" : "stitches.svg",
-          "name" : "stitches"
+          "name" : "stitches",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -14
+            ]
+          }
         }
       ],
       "name" : "Stitches",

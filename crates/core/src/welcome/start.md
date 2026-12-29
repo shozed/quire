@@ -2,7 +2,7 @@ Quire is for notes, lists and small databases. All of it is kept as ordinary fil
 
 This guide is made of ordinary pages too. Try things out in it, and when you no longer need it, right-click it in the sidebar and choose Move to Bin.
 
-## First steps
+# First steps
 
 - [x] Open Quire
 - [ ] Tick this off
@@ -12,7 +12,7 @@ This guide is made of ordinary pages too. Try things out in it, and when you no 
 - [ ] Choose Board above the tasks below, and drag a card to another column
 - [ ] Press {{`⌘N`|`Ctrl+N`}} for a page of your own
 
-## Read on
+# Read on
 
 {{page Writing}}
 
@@ -28,7 +28,7 @@ This guide is made of ordinary pages too. Try things out in it, and when you no 
 
 {{page Keyboard Shortcuts}}
 
-## A database to try
+# A database to try
 
 Every row is a page of its own. The names above the table show the same rows in other ways.
 

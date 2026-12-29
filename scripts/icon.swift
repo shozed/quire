@@ -21,6 +21,26 @@ func canvas(_ pixels: Int, _ draw: (CGContext) -> Void) -> CGImage {
     return context.makeImage()!
 }
 
+/// Where Icon Composer has moved a layer or its group to, and what it was resized by.
+struct Position: Decodable {
+    var scale: CGFloat?
+    var by: [CGFloat]?
+    enum CodingKeys: String, CodingKey { case scale, by = "translation-in-points" }
+}
+
+struct Icon: Decodable {
+    struct Group: Decodable { var layers: [Layer]; var position: Position? }
+    struct Layer: Decodable {
+        var image: String
+        var position: Position?
+        enum CodingKeys: String, CodingKey { case image = "image-name", position }
+    }
+    var groups: [Group]
+}
+
+let icon = try JSONDecoder().decode(
+    Icon.self, from: Data(contentsOf: apps.appending(path: "mac/assets/Quire.icon/icon.json")))
+
 /// A layer of the Mac icon, where it belongs in this one.
 func layer(_ name: String) -> CGImage {
     let file = apps.appending(path: "mac/assets/Quire.icon/Assets/\(name).svg")
@@ -28,6 +48,16 @@ func layer(_ name: String) -> CGImage {
     return canvas(Int(side)) { context in
         context.translateBy(x: side / 2 - middle.x * zoom, y: side / 2 - (side - middle.y) * zoom)
         context.scaleBy(x: zoom, y: zoom)
+        for group in icon.groups {
+            guard let layer = group.layers.first(where: { $0.image == "\(name).svg" }) else { continue }
+            for position in [group.position, layer.position].compactMap({ $0 }) {
+                // Down is up here, and it is resized from its middle.
+                let (scale, by) = (position.scale ?? 1, position.by ?? [0, 0])
+                context.translateBy(x: side / 2 + by[0], y: side / 2 - by[1])
+                context.scaleBy(x: scale, y: scale)
+                context.translateBy(x: -side / 2, y: -side / 2)
+            }
+        }
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
     }
