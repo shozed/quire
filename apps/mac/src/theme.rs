@@ -388,22 +388,7 @@ fn draw_tick_box(on: bool, appearance: Appearance) -> Option<Arc<RenderImage>> {
         (size.width * SCALE) as usize,
         (size.height * SCALE) as usize,
     );
-    // SAFETY: Without planes given, it makes room for them itself.
-    let picture = unsafe {
-        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(),
-            std::ptr::null_mut(),
-            width as isize,
-            height as isize,
-            8,
-            4,
-            true,
-            false,
-            NSDeviceRGBColorSpace,
-            4 * width as isize,
-            32,
-        )
-    }?;
+    let picture = bitmap(width, height)?;
     picture.setSize(size);
     button.cacheDisplayInRect_toBitmapImageRep(button.bounds(), &picture);
     // SAFETY: It is as large as was asked for, and lives until the end.
@@ -419,6 +404,26 @@ fn draw_tick_box(on: bool, appearance: Appearance) -> Option<Arc<RenderImage>> {
     }
     let frame = Frame::new(RgbaImage::from_raw(width as u32, height as u32, bytes)?);
     Some(Arc::new(RenderImage::new(vec![frame])))
+}
+
+/// Something to draw on, with four bytes for each pixel, of which the last is how opaque it is.
+pub fn bitmap(width: usize, height: usize) -> Option<Retained<NSBitmapImageRep>> {
+    // SAFETY: Without planes given, it makes room for them itself.
+    unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            width as isize,
+            height as isize,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            4 * width as isize,
+            32,
+        )
+    }
 }
 
 /// A ticked circle in one of the colours that people can change.

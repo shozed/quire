@@ -1,7 +1,7 @@
 {{`⌘,`|`Ctrl+,`}} opens {{settings}}.
 
-- **General** has the light and dark look, the icons that new pages start with, spelling and updates.
-- **Sidebar** has large buttons for Calendar, Tasks and favourites, with or without numbers on them.
+- **General** has the light and dark look, how dates are written, whether Quire opens with Home or where you left off, the icons that new pages start with, spelling and updates.
+- **Sidebar** turns Home, Calendar and Tasks on and off. Home shows the pages you visited last, what comes up and what is left to do. These and favourites can also have large buttons, in full colour or as grey cards, with or without numbers on them. Home's says what comes up next, if you like.
 - **Fonts** has the fonts for pages.
 - **Colours** has those of text, tags and code. It also imports the colour themes of the terminal [kitty](https://github.com/dexpota/kitty-themes).
 - **Shortcuts** has the keys of every command, and changes them. It also takes yours to another computer, as a file.

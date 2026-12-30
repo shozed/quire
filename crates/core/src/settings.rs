@@ -93,6 +93,16 @@ fn settings(system: System) -> Vec<Setting> {
             of("Look", "Theme", "Theme"),
             "appearance look light dark mode theme system",
         ),
+        (
+            General,
+            "Date Format",
+            "dates day month year american european iso",
+        ),
+        (
+            General,
+            "Open With",
+            "opening launch start startup home homepage last left off tabs window",
+        ),
         (General, "Icon of New Pages", "emoji symbol default"),
         (
             General,
@@ -112,12 +122,29 @@ fn settings(system: System) -> Vec<Setting> {
             "updates upgrade launch start opening",
         ),
         (General, "Install Automatically", "updates upgrade download"),
-        (Sidebar, "Calendar and Tasks", "large big buttons tiles"),
+        (Sidebar, "Home", "homepage start greeting recent show hide"),
+        (Sidebar, "Calendar", "events show hide"),
+        (Sidebar, "Tasks", "to-do show hide"),
+        (
+            Sidebar,
+            "Large Home, Calendar and Tasks",
+            "big buttons tiles",
+        ),
         (Sidebar, "Favourites", "large big buttons tiles favorites"),
+        (
+            Sidebar,
+            "Style of Large Buttons",
+            "big tiles cards grey gray look",
+        ),
         (
             Sidebar,
             "Numbers on Buttons",
             "large big tiles counts badges",
+        ),
+        (
+            Sidebar,
+            "Next Event on Home",
+            "large big button tile upcoming",
         ),
         (
             Fonts,
@@ -324,12 +351,13 @@ mod tests {
             assert_eq!(titles("big num", system), ["Numbers on Buttons · Sidebar"]);
         }
         let calendar = [
-            "Calendar and Tasks · Sidebar",
+            "Calendar · Sidebar",
+            "Large Home, Calendar and Tasks · Sidebar",
             "Show Calendar · Shortcuts",
             "Calendars · Permissions",
         ];
         assert_eq!(titles("calendar", System::Mac), calendar);
-        assert_eq!(titles("calendar", System::Linux), calendar[..2]);
+        assert_eq!(titles("calendar", System::Linux), calendar[..3]);
     }
 
     #[test]
@@ -388,9 +416,12 @@ mod tests {
     fn a_setting_leads_to_its_row() {
         let goal = |typed: &str, system| find_on(typed, true, system)[0].goal();
         for system in ALL {
-            assert_eq!(goal("numbers", system), Some((Page::Sidebar, Some(2))));
+            assert_eq!(goal("cards", system), Some((Page::Sidebar, Some(5))));
+            assert_eq!(goal("numbers", system), Some((Page::Sidebar, Some(6))));
+            assert_eq!(goal("next event", system), Some((Page::Sidebar, Some(7))));
             assert_eq!(goal("inline", system), Some((Page::Colors, Some(1))));
-            assert_eq!(goal("spellcheck", system), Some((Page::General, Some(3))));
+            assert_eq!(goal("startup", system), Some((Page::General, Some(2))));
+            assert_eq!(goal("spellcheck", system), Some((Page::General, Some(5))));
         }
         assert_eq!(
             goal("testers", System::Windows),

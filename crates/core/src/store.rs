@@ -232,6 +232,8 @@ struct State {
     lists: Vec<String>,
     /// What tells the rows of a database from those of others there, where one was chosen.
     colors: BTreeMap<String, Color>,
+    /// The property that puts the rows of a database on the calendar there, where one was chosen.
+    days: BTreeMap<String, String>,
     /// The colours of large buttons in the sidebar, by what they open, where one was chosen.
     tiles: BTreeMap<String, Color>,
     trash: Vec<Trashed>,
@@ -3013,6 +3015,21 @@ impl Workspace {
         self.save_state()
     }
 
+    /// What says when the rows of a database are, on the calendar that shows several: the property that
+    /// was chosen for it, as long as there is one, or what it goes by elsewhere.
+    pub fn calendar_day(&self, id: &str) -> Option<&Property> {
+        let data = self.database(id)?;
+        let chosen = self.state.days.get(id).and_then(|day| data.property(day));
+        chosen
+            .filter(|day| day.kind.is_date())
+            .or_else(|| data.day_property())
+    }
+
+    pub fn set_calendar_day(&mut self, id: &str, property: &str) -> io::Result<()> {
+        self.state.days.insert(id.to_owned(), property.to_owned());
+        self.save_state()
+    }
+
     /// The colour that was chosen for a large button in the sidebar. That need not open a page.
     pub fn tile_color(&self, id: &str) -> Option<Color> {
         self.state.tiles.get(id).copied()
@@ -3306,6 +3323,7 @@ impl Workspace {
         self.state.templates.retain(|template| template != id);
         self.state.lists.retain(|list| list != id);
         self.state.colors.remove(id);
+        self.state.days.remove(id);
         self.state.tiles.remove(id);
         self.save_state()
     }
@@ -5252,6 +5270,61 @@ views:
         workspace.choose(Overview::Tasks, &work, false).unwrap();
         assert!(workspace.chosen(Overview::Tasks).is_empty());
         assert_eq!(workspace.fitting(Overview::Tasks).len(), 2);
+    }
+
+    #[test]
+    fn the_calendar_goes_by_the_date_that_was_chosen_for_it() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let notes = workspace.add_database(None, "Release Notes").unwrap();
+        let change = |database: &mut Database| {
+            database
+                .properties
+                .retain(|property| property.kind == PropertyKind::Title);
+            for (name, kind) in [
+                ("Created", PropertyKind::Created),
+                ("Planned", PropertyKind::Date),
+                ("Actual", PropertyKind::Date),
+                ("Text", PropertyKind::Text),
+            ] {
+                database.add_property(name, kind);
+            }
+        };
+        workspace.update_database(&notes, change).unwrap();
+        let named = |workspace: &Workspace, name: &str| -> String {
+            let all = &workspace.database(&notes).unwrap().properties;
+            let property = all.iter().find(|property| property.name == name);
+            property.unwrap().id.clone()
+        };
+        let day = |workspace: &Workspace| workspace.calendar_day(&notes).unwrap().name.clone();
+        assert_eq!(day(&workspace), "Planned");
+        let actual = named(&workspace, "Actual");
+        workspace.set_calendar_day(&notes, &actual).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(day(&workspace), "Actual");
+        // Everything else goes by the same date as before.
+        let data = workspace.database(&notes).unwrap();
+        assert_eq!(data.day_property().unwrap().name, "Planned");
+        let rename = |database: &mut Database| {
+            let property = database.properties.iter_mut();
+            let mut actual = property.filter(|property| property.id == actual);
+            actual.next().unwrap().name = "Released".into();
+        };
+        workspace.update_database(&notes, rename).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(day(&workspace), "Released");
+        let created = named(&workspace, "Created");
+        workspace.set_calendar_day(&notes, &created).unwrap();
+        assert_eq!(day(&workspace), "Created");
+        // One that is no date, or gone, says nothing.
+        let text = named(&workspace, "Text");
+        workspace.set_calendar_day(&notes, &text).unwrap();
+        assert_eq!(day(&workspace), "Planned");
+        workspace.set_calendar_day(&notes, &actual).unwrap();
+        workspace
+            .update_database(&notes, |database| database.remove_property(&actual))
+            .unwrap();
+        assert_eq!(day(&workspace), "Planned");
     }
 
     #[test]

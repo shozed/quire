@@ -1,10 +1,133 @@
 //! Days, with or without a time, as people write them down: always local, never a time zone.
 
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use chrono::{
     Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike,
 };
+
+/// How a day is written where people read or type it. Files always have it the one way that `Display` gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DateFormat {
+    #[default]
+    Short,
+    Long,
+    MonthFirst,
+    Slashes,
+    MonthSlashes,
+    Dots,
+    Iso,
+}
+
+/// The one that was chosen, by its place in `ALL`.
+static CHOSEN: AtomicUsize = AtomicUsize::new(0);
+
+impl DateFormat {
+    pub const ALL: [Self; 7] = [
+        Self::Short,
+        Self::Long,
+        Self::MonthFirst,
+        Self::Slashes,
+        Self::MonthSlashes,
+        Self::Dots,
+        Self::Iso,
+    ];
+
+    pub fn chosen() -> Self {
+        Self::ALL[CHOSEN.load(Relaxed)]
+    }
+
+    /// Has all days be written like this from now on.
+    pub fn choose(self) {
+        CHOSEN.store(self as usize, Relaxed);
+    }
+
+    /// What it is called in files.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Short => "D MMM YYYY",
+            Self::Long => "D MMMM YYYY",
+            Self::MonthFirst => "MMM D, YYYY",
+            Self::Slashes => "DD/MM/YYYY",
+            Self::MonthSlashes => "MM/DD/YYYY",
+            Self::Dots => "DD.MM.YYYY",
+            Self::Iso => "YYYY-MM-DD",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|format| format.name() == name)
+    }
+
+    /// What it looks like, with a day that cannot be taken for a month.
+    pub fn sample(self) -> String {
+        let year = Local::now().year();
+        let day = NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or_default();
+        self.write(day)
+    }
+
+    pub fn write(self, day: NaiveDate) -> String {
+        let format = match self {
+            Self::Short => "%-d %b %Y",
+            Self::Long => "%-d %B %Y",
+            Self::MonthFirst => "%b %-d, %Y",
+            _ => self.digits(),
+        };
+        day.format(format).to_string()
+    }
+
+    /// Without the year, for the first of two days that share theirs.
+    pub fn write_short(self, day: NaiveDate) -> String {
+        let format = match self {
+            Self::Short => "%-d %b",
+            Self::Long => "%-d %B",
+            Self::MonthFirst => "%b %-d",
+            Self::Slashes => "%d/%m",
+            Self::MonthSlashes => "%m/%d",
+            Self::Dots => "%d.%m.",
+            // The year comes first, so without it this would be hard to read.
+            Self::Iso => self.digits(),
+        };
+        day.format(format).to_string()
+    }
+
+    /// The way it is in a field, where it can be typed over.
+    pub fn write_typed(self, day: NaiveDate) -> String {
+        day.format(self.digits()).to_string()
+    }
+
+    fn digits(self) -> &'static str {
+        match self {
+            Self::Short | Self::Long | Self::Slashes => "%d/%m/%Y",
+            Self::MonthFirst | Self::MonthSlashes => "%m/%d/%Y",
+            Self::Dots => "%d.%m.%Y",
+            Self::Iso => "%Y-%m-%d",
+        }
+    }
+
+    fn has_month_first(self) -> bool {
+        matches!(self, Self::MonthFirst | Self::MonthSlashes)
+    }
+}
+
+/// How a day is written for people, without saying that it is today.
+pub fn written(day: NaiveDate) -> String {
+    DateFormat::chosen().write(day)
+}
+
+/// The first and the last of some days.
+pub fn written_span(first: NaiveDate, last: NaiveDate) -> String {
+    let format = DateFormat::chosen();
+    format!("{} – {}", format.write_short(first), format.write(last))
+}
+
+/// What there is in the field for a date before anything is typed.
+pub fn typing_hint() -> String {
+    let day = NaiveDate::from_ymd_opt(2027, 1, 31).unwrap_or_default();
+    let day = DateFormat::chosen().write_typed(day);
+    format!("{day}, or “tomorrow”")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Stamp {
@@ -42,10 +165,10 @@ impl Stamp {
         Self::read(text, |day| NaiveDate::parse_from_str(day, "%Y-%m-%d").ok())
     }
 
-    /// Reads what `parse` does and the other ways people type a day: `20261222`, `22122026` and
-    /// `22/12/2026`. Files are not read this way, where eight digits may well be something else.
+    /// Reads what `parse` does and the other ways people type a day: `20261222`, `22122026`,
+    /// `22/12/2026` and `22.12.2026`, or with the month first if days are written like that. Files are not read this way, where eight digits may well be something else.
     pub fn parse_typed(text: &str) -> Option<Self> {
-        Self::parse(text).or_else(|| Self::read(text, typed_day))
+        Self::parse(text).or_else(|| Self::read(text, |day| typed_day(day, DateFormat::chosen())))
     }
 
     fn read(text: &str, day: impl Fn(&str) -> Option<NaiveDate>) -> Option<Self> {
@@ -82,20 +205,29 @@ impl Stamp {
 
     /// How a date reads on a page: relative when near, and with its year otherwise.
     pub fn label(self, today: NaiveDate) -> String {
-        self.written(today, "%-d %b %Y")
+        self.written(today, written)
     }
 
     fn is_near(self, today: NaiveDate) -> bool {
         (self.date - today).num_days().abs() <= 1
     }
 
-    /// Relative when near, and in the given format otherwise.
-    fn written(self, today: NaiveDate, format: &str) -> String {
+    /// The way it is in a field, where it can be typed over.
+    pub fn as_typed(self) -> String {
+        let day = DateFormat::chosen().write_typed(self.date);
+        match self.time {
+            Some(time) => format!("{day} {}", time.format("%H:%M")),
+            None => day,
+        }
+    }
+
+    /// Relative when near, and as `write` has it otherwise.
+    fn written(self, today: NaiveDate, write: impl Fn(NaiveDate) -> String) -> String {
         let day = match (self.date - today).num_days() {
             0 => "Today".to_owned(),
             1 => "Tomorrow".to_owned(),
             -1 => "Yesterday".to_owned(),
-            _ => self.date.format(format).to_string(),
+            _ => write(self.date),
         };
         match self.time {
             Some(time) => format!("{day} {}", time.format("%H:%M")),
@@ -104,8 +236,9 @@ impl Stamp {
     }
 }
 
-/// A day typed as eight digits or with slashes, the day before the month.
-fn typed_day(text: &str) -> Option<NaiveDate> {
+/// A day typed as eight digits, or with slashes or dots. The day is before the month unless `format` has
+/// it after that. With dots it always is.
+fn typed_day(text: &str, format: DateFormat) -> Option<NaiveDate> {
     let number = |digits: &str| {
         let plain = digits.bytes().all(|byte| byte.is_ascii_digit());
         plain.then(|| digits.parse::<u32>().ok()).flatten()
@@ -113,14 +246,25 @@ fn typed_day(text: &str) -> Option<NaiveDate> {
     let day = |year: &str, month: &str, day: &str| {
         NaiveDate::from_ymd_opt(number(year)? as i32, number(month)?, number(day)?)
     };
-    if let [first, month, year] = text.split('/').collect::<Vec<_>>()[..] {
-        return (year.len() == 4).then(|| day(year, month, first)).flatten();
+    for between in ['/', '.'] {
+        if let [first, second, year] = text.split(between).collect::<Vec<_>>()[..] {
+            let turned = between == '/' && format.has_month_first();
+            let (own, month) = if turned { (second, first) } else { (first, second) };
+            return (year.len() == 4).then(|| day(year, month, own)).flatten();
+        }
     }
     if text.len() != 8 || number(text).is_none() {
         return None;
     }
     // Read with the year first, a day of any year since 1300 that ends with it has no such month.
-    day(&text[..4], &text[4..6], &text[6..]).or_else(|| day(&text[4..], &text[2..4], &text[..2]))
+    day(&text[..4], &text[4..6], &text[6..]).or_else(|| {
+        let (first, second) = (&text[..2], &text[2..4]);
+        if format.has_month_first() {
+            day(&text[4..], first, second)
+        } else {
+            day(&text[4..], second, first)
+        }
+    })
 }
 
 impl fmt::Display for Stamp {
@@ -189,10 +333,21 @@ impl DateRange {
             return format!("{} → {}", self.start.label(today), until.format("%H:%M"));
         }
         let shared = self.start.date.year() == end.date.year() && !end.is_near(today);
-        let start = self
-            .start
-            .written(today, if shared { "%-d %b" } else { "%-d %b %Y" });
+        let start = self.start.written(today, |day| match shared {
+            true => DateFormat::chosen().write_short(day),
+            false => written(day),
+        });
         format!("{start} → {}", end.label(today))
+    }
+}
+
+impl DateRange {
+    /// The way it is in a field, where it can be typed over.
+    pub fn as_typed(self) -> String {
+        match self.end {
+            Some(end) => format!("{} → {}", self.start.as_typed(), end.as_typed()),
+            None => self.start.as_typed(),
+        }
     }
 }
 
@@ -376,7 +531,7 @@ impl Remind {
 
     pub fn label(self, timed: bool) -> String {
         match self {
-            Self::At(then) => then.format("%-d %b %Y %H:%M").to_string(),
+            Self::At(then) => format!("{} {}", written(then.date()), then.format("%H:%M")),
             Self::Before(0) if timed => "At the Time".into(),
             Self::Before(0) => format!("On the Day at {MORNING:02}:00"),
             Self::Before(minutes) => {
@@ -509,6 +664,37 @@ mod tests {
             assert_eq!(read(text), None, "{text}");
         }
         assert_eq!(Stamp::parse("20260512"), None);
+    }
+
+    #[test]
+    fn days_are_written_and_typed_as_was_chosen() {
+        let day = date("2026-12-02");
+        let ways = DateFormat::ALL.map(|format| (format.write(day), format.write_short(day)));
+        let ways = ways.each_ref().map(|(whole, short)| (&**whole, &**short));
+        let expected = [
+            ("2 Dec 2026", "2 Dec"),
+            ("2 December 2026", "2 December"),
+            ("Dec 2, 2026", "Dec 2"),
+            ("02/12/2026", "02/12"),
+            ("12/02/2026", "12/02"),
+            ("02.12.2026", "02.12."),
+            ("2026-12-02", "2026-12-02"),
+        ];
+        assert_eq!(ways, expected);
+        for format in DateFormat::ALL {
+            assert_eq!(DateFormat::parse(format.name()), Some(format));
+            // What a field starts with has to be understood by it.
+            let typed = format.write_typed(day);
+            let read = Stamp::parse(&typed).map(|stamp| stamp.date);
+            assert_eq!(read.or_else(|| typed_day(&typed, format)), Some(day), "{typed}");
+        }
+        let american = |text| typed_day(text, DateFormat::MonthSlashes);
+        assert_eq!(american("12022026"), Some(day));
+        assert_eq!(american("20261202"), Some(day));
+        assert_eq!(american("2.12.2026"), Some(day));
+        assert_eq!(american("13/01/2026"), None);
+        assert_eq!(typed_day("2.12.2026", DateFormat::Short), Some(day));
+        assert_eq!(DateFormat::parse("soon"), None);
     }
 
     #[test]

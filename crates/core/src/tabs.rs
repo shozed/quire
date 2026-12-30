@@ -7,6 +7,8 @@ pub enum Place {
     #[default]
     Nothing,
     Page(String),
+    /// Where one was last, what comes up, and what there is to do.
+    Home,
     /// Several databases by date.
     Calendar,
     /// What there is to do in several databases.
@@ -14,6 +16,7 @@ pub enum Place {
     Trash,
 }
 
+const HOME: &str = "place:home";
 const CALENDAR: &str = "place:calendar";
 const TASKS: &str = "place:tasks";
 const TRASH: &str = "place:trash";
@@ -25,6 +28,7 @@ impl Place {
         match self {
             Place::Nothing => None,
             Place::Page(id) => Some(id),
+            Place::Home => Some(HOME),
             Place::Calendar => Some(CALENDAR),
             Place::Tasks => Some(TASKS),
             Place::Trash => Some(TRASH),
@@ -33,6 +37,7 @@ impl Place {
 
     pub fn of(id: &str) -> Self {
         match id {
+            HOME => Place::Home,
             CALENDAR => Place::Calendar,
             TASKS => Place::Tasks,
             TRASH => Place::Trash,
@@ -44,6 +49,7 @@ impl Place {
     pub fn label(&self) -> Option<(&'static str, &'static str)> {
         match self {
             Place::Nothing | Place::Page(_) => None,
+            Place::Home => Some(("Home", "house")),
             Place::Calendar => Some(("Calendar", "calendar")),
             Place::Tasks => Some(("Tasks", "checklist")),
             Place::Trash => Some(("Bin", "trash")),

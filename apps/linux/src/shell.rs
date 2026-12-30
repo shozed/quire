@@ -16,13 +16,13 @@ use gpui_component::TitleBar;
 use quire_core::Color;
 use quire_core::date::Stamp;
 use quire_core::session::Session;
-use quire_core::store::{Node, Overview, Typeface, Workspace, file_name};
+use quire_core::store::{Node, Typeface, Workspace, file_name};
 use quire_core::tabs::{Place, Tab, Tabs};
 use quire_core::trade;
 use quire_core::watch::{Change, Sight};
 use quire_core::welcome;
 
-use crate::agenda::{Agenda, AgendaEvent};
+use crate::agenda::{self, Agenda, AgendaEvent};
 use crate::ask::{self, Trouble};
 use crate::controls::{self, Bar, button, scroll_bar, tool};
 use crate::editor::matches;
@@ -39,7 +39,7 @@ use crate::pane::{Pane, PaneEvent};
 use crate::pdf;
 use crate::permissions::{self, Access, Permission, Permissions};
 use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
-use crate::prefs;
+use crate::prefs::{self, Opening};
 use crate::settings_window;
 use crate::sheet;
 use crate::tab_bar::{self, Face, TabEvent, tab_bar};
@@ -194,6 +194,7 @@ pub struct Shell {
     page_events: Option<gpui::Subscription>,
     _bounds: Subscription,
     watch: Option<gpui::Task<()>>,
+    clock: Option<gpui::Task<()>>,
 }
 
 impl Focusable for Shell {
@@ -360,6 +361,7 @@ impl Shell {
             page_events: None,
             _bounds: bounds,
             watch: None,
+            clock: None,
             settings,
         };
         if let Some(folder) = shell.settings.folder.clone() {
@@ -389,6 +391,9 @@ impl Shell {
                 return cx.notify();
             }
         };
+        if prefs::get().opening == Opening::Home {
+            self.settings.go_home();
+        }
         let mut tabs = self.settings.tabs.clone();
         let mut first = tabs.get(self.settings.tab).cloned().or(self.settings.page.clone());
         if workspace.nodes().next().is_none() {
@@ -431,7 +436,7 @@ impl Shell {
         self.page = None;
         self.side = None;
         self.hint = None;
-        self.settings.folder = Some(folder.clone());
+        self.settings.enter(folder.clone());
         self.settings.save();
         self.stale = true;
         let (pages, shown) = {
@@ -463,6 +468,7 @@ impl Shell {
         if let Some(id) = beside.filter(|id| self.current().as_ref() != Some(id)) {
             self.fill_side(Tab::new(Place::Page(id)), window, cx);
         }
+        self.keep_time(cx);
         // Other apps, and sync services, write to the folder too.
         self.watch = Some(cx.spawn(async move |shell, cx| {
             let mut before: Option<Sight> = None;
@@ -1274,7 +1280,7 @@ impl Render for Shell {
                 None => self.draw_welcome(cx),
             },
             (_, Place::Trash, _) => self.draw_trash(cx),
-            (_, Place::Calendar | Place::Tasks, _) => match &self.agenda {
+            (_, Place::Home | Place::Calendar | Place::Tasks, _) => match &self.agenda {
                 Some(agenda) => agenda.clone().into_any_element(),
                 None => div().into_any_element(),
             },
@@ -1329,6 +1335,9 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &Back, window, cx| shell.step_active(-1, window, cx)))
             .on_action(cx.listener(|shell, _: &Forward, window, cx| shell.step_active(1, window, cx)))
             .on_action(cx.listener(|shell, _: &ToggleSplit, window, cx| shell.toggle_split(window, cx)))
+            .on_action(cx.listener(|shell, _: &ShowHome, window, cx| {
+                shell.go(Place::Home, window, cx);
+            }))
             .on_action(cx.listener(|shell, _: &ShowCalendar, window, cx| {
                 shell.go(Place::Calendar, window, cx);
             }))

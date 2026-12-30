@@ -358,7 +358,7 @@ const FORMAT: &str = "Format";
 const BLOCKS: &str = "Blocks";
 
 /// In the order in which they are shown, those of a group together.
-static COMMANDS: [Command; 86] = [
+static COMMANDS: [Command; 87] = [
     command(PAGES, "NewPage", "New Page", "mod-n", "mod-n"),
     command(
         PAGES,
@@ -453,6 +453,7 @@ static COMMANDS: [Command; 86] = [
         "mod-shift-d",
         "mod-shift-d",
     ),
+    command(VIEW, "ShowHome", "Show Home", "mod-shift-h", "mod-shift-h"),
     command(VIEW, "ShowCalendar", "Show Calendar", "", ""),
     command(VIEW, "ShowTasks", "Show Tasks", "", ""),
     command(VIEW, "ShowTrash", "Show Bin", "", ""),

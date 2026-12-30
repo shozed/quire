@@ -360,13 +360,14 @@ impl Pane {
             tiles: Vec::new(),
         };
         let large = prefs::get().tiles;
-        if large.overviews {
+        if large.has_large() {
             lines.push(Line::of_tiles(
                 "tiles:overviews",
                 tiles::overviews(workspace),
             ));
         }
-        for overview in [Place::Calendar, Place::Tasks] {
+        let overviews = [Place::Home, Place::Calendar, Place::Tasks];
+        for overview in overviews.into_iter().filter(|place| large.has(place)) {
             lines.extend(place(overview.clone(), vec![rows.len()]).filter(|_| !large.overviews));
             rows.push(Row::new(overview.id().unwrap_or_default(), []));
         }
@@ -631,7 +632,7 @@ impl Pane {
         let high = sizes().row;
         let whole = |line: &Line| match line.tiles.len() {
             0 => high,
-            count => tiles::height_of(count),
+            _ => tiles::height_of(&line.tiles),
         };
         let mut heights: Vec<f32> = self.lines.iter().map(whole).collect();
         if let Some((_, motion)) = &self.folding {
@@ -684,7 +685,8 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chosen = self.chosen().is_some();
-        let draw = |tile: &Tile| {
+        let places = tiles::places(&line.tiles, full);
+        let draw = |(tile, place): (&Tile, &Bounds<Pixels>)| {
             let overview = Place::of(&tile.id).label().is_some();
             let (pane, id) = (cx.entity(), tile.id.clone());
             // A page is also further down, and is selected there unless this was clicked.
@@ -694,7 +696,7 @@ impl Pane {
             } else {
                 format!("{FAVORITE}{id}")
             };
-            let face = tile.draw(open, full, window, move |window, cx| {
+            let face = tile.draw(open, place.size, window, move |window, cx| {
                 pane.update(cx, |pane, cx| pane.pick(&picked, window, cx));
             });
             let (own, database) = (tile.own, tile.database);
@@ -719,10 +721,11 @@ impl Pane {
             )
             .into_any_element()
         };
+        let faces = line.tiles.iter().zip(&places).map(draw).collect();
         div()
             .flex_none()
-            .h(px(tiles::height_of(line.tiles.len())))
-            .child(tiles::grid(line.tiles.iter().map(draw).collect(), full))
+            .h(px(tiles::height_of(&line.tiles)))
+            .child(tiles::grid(faces, places))
             .into_any_element()
     }
 

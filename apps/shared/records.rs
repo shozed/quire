@@ -50,6 +50,11 @@ use crate::timing::{self, Timing};
 const TEXT: Pixels = px(13.);
 /// Rows drawn before one asks for more.
 const FIRST: usize = 100;
+/// And those that are measured for the width of a column, which takes a moment for each.
+const MEASURED: usize = 1000;
+/// How wide a column can be.
+const NARROWEST: f32 = 60.;
+const WIDEST: f32 = 1200.;
 const DAY: f32 = 34.;
 const TIMELINE_DAYS: i64 = 84;
 /// How wide a column of a board is, and how far apart two are.
@@ -315,6 +320,8 @@ pub struct Records {
     month: NaiveDate,
     /// A column being resized: its property, where the pointer was, and its width then.
     resize: Option<(String, Pixels, f32)>,
+    /// The property whose column is to become as wide as what is in it, once that has been measured.
+    fit: Option<String>,
     landing: Option<Landing>,
     /// Rows that are picked to be changed together.
     picked: HashSet<String>,
@@ -394,7 +401,7 @@ fn as_typed(kind: &PropertyKind, value: &Value) -> String {
             },
             Value::Number(number),
         ) => plain_number(number * 100.),
-        (_, Value::Date(range)) => dates::as_typed(*range),
+        (_, Value::Date(range)) => range.as_typed(),
         (_, value) => value.plain(),
     }
 }
@@ -506,6 +513,7 @@ impl Records {
             limit: FIRST,
             month: month::first_of(Stamp::today().date),
             resize: None,
+            fit: None,
             landing: None,
             picked: HashSet::new(),
             band: None,
@@ -1830,7 +1838,7 @@ impl Records {
                     })
                     .unwrap_or_default();
                 // Only a day can be read as one.
-                let text = Stamp::parse(&text).map_or(text, dates::stamp_as_typed);
+                let text = Stamp::parse(&text).map_or(text, Stamp::as_typed);
                 self.start(Spot::Rule(index), Task::Operand, &text, "Value", window, cx);
             }
             Act::DropRule(index) => self.change_view(cx, |view| {
@@ -2839,7 +2847,7 @@ impl Records {
                 // What was typed is there to be taken out again.
                 let typed = |known: &dyn Fn(&str) -> bool| -> Vec<(String, String)> {
                     let typed = chosen.iter().filter(|one| !known(one));
-                    let title = |one: &str| Stamp::parse(one).map_or(one.to_owned(), dates::stamp_as_typed);
+                    let title = |one: &str| Stamp::parse(one).map_or(one.to_owned(), Stamp::as_typed);
                     typed.map(|one| (title(one), (*one).to_owned())).collect()
                 };
                 let another = |menu: Menu<Act>, title: &str, more: &str| match several && !chosen.is_empty() {
@@ -3529,7 +3537,7 @@ impl Records {
                             workspace.node(one).map_or("…", Node::title).to_owned()
                         }
                         kind if kind.is_date() => {
-                            Stamp::parse(one).map_or(one.to_owned(), dates::stamp_as_typed)
+                            Stamp::parse(one).map_or(one.to_owned(), Stamp::as_typed)
                         }
                         _ => link_name(one).unwrap_or(one).to_owned(),
                     };
@@ -3679,7 +3687,130 @@ impl Records {
             Some((id, width)) if *id == property.id => Some(*width),
             _ => view.widths.get(&property.id).copied(),
         };
-        px(own.unwrap_or(usual).clamp(60., 1200.))
+        px(own.unwrap_or(usual).clamp(NARROWEST, WIDEST))
+    }
+
+    /// What is said below a column.
+    fn calculated(
+        &self,
+        data: &Database,
+        property: &Property,
+        calculation: Calculation,
+        rows: &[&Row],
+        cx: &App,
+    ) -> String {
+        let values: Vec<Value> = rows
+            .iter()
+            .map(|row| value_of(&self.seen(cx), data, row, property))
+            .collect();
+        let result = calculation.over(&values);
+        let sums = matches!(
+            calculation,
+            Calculation::Sum
+                | Calculation::Average
+                | Calculation::Median
+                | Calculation::Min
+                | Calculation::Max
+                | Calculation::Range
+        );
+        match (&result, &property.kind) {
+            (Value::Number(number), PropertyKind::Number { format }) if sums => format.show(*number),
+            (Value::Number(number), _) if calculation == Calculation::PercentFilled => {
+                NumberFormat::Percent.show((number * 1000.).round() / 1000.)
+            }
+            _ => formula::show(&result, Stamp::today().date),
+        }
+    }
+
+    /// All that is in the column that is to be as wide as that, laid out where nobody sees it. How wide it
+    /// comes out is then the width of the column.
+    fn draw_fit(
+        &self,
+        id: &str,
+        data: &Database,
+        view: &View,
+        rows: &[&Row],
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let property = data.shown(view).find(|property| property.id == id)?;
+        let is_title = property.kind == PropertyKind::Title;
+        let is_day = data.day_property().is_some_and(|day| day.id == property.id);
+        let line = || div().flex().flex_none().items_center().px_2();
+        let head = line()
+            .gap(px(6.))
+            .text_size(px(12.))
+            .child(theme::symbol(property.symbol(), px(12.), SystemColor::SecondaryLabel))
+            .child(theme::level(data.label(property).to_owned()));
+        let foot = view.calculations.get(&property.id).map(|calculation| {
+            line()
+                .gap(px(5.))
+                .child(div().text_size(px(11.)).child(calculation.label()))
+                .child(self.calculated(data, property, *calculation, rows, cx))
+        });
+        let cells = rows.iter().take(MEASURED).map(|row| {
+            let value = value_of(&self.seen(cx), data, row, property);
+            let signs = (is_day && !value.is_empty()).then(|| timing::signs(row)).flatten();
+            line()
+                .gap(px(6.))
+                // The icon before a name, and what is around that.
+                .when(is_title, |cell| cell.pl(px(31.)).font_weight(FontWeight::MEDIUM))
+                .child(self.show(property, &value, false, cx))
+                .children(signs)
+                // The button that opens a link.
+                .when(Self::address(property, &value).is_some(), |cell| {
+                    cell.child(div().flex_none().w(px(8.)))
+                })
+        });
+        let widest = Rc::new(Cell::new(0_f32));
+        let measured = [head].into_iter().chain(foot).chain(cells).enumerate();
+        let measured = measured.map(|(index, line)| {
+            let widest = widest.clone();
+            let measure = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+                widest.set(widest.get().max(f32::from(bounds.size.width)));
+            };
+            line.id(("fit", index))
+                .relative()
+                .child(canvas(measure, |_, _, _, _| ()).absolute().inset_0())
+        });
+        let measured: Vec<_> = measured.collect();
+        let records = cx.weak_entity();
+        // Comes after all of them.
+        let done = canvas(
+            move |_, window, cx| {
+                // With the line beside it, and so that nothing is cut off for a part of a point.
+                let width = (widest.get().ceil() + 2.).clamp(NARROWEST, WIDEST);
+                window.defer(cx, move |_, cx| {
+                    records.update(cx, |records, cx| records.finish_fit(width, cx)).ok();
+                });
+            },
+            |_, _, _, _| (),
+        );
+        Some(
+            div()
+                .id("fit")
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(WIDEST))
+                .h_0()
+                .overflow_hidden()
+                .invisible()
+                .flex()
+                .flex_col()
+                .items_start()
+                .children(measured)
+                .child(done)
+                .into_any_element(),
+        )
+    }
+
+    fn finish_fit(&mut self, width: f32, cx: &mut Context<Self>) {
+        if let Some(id) = self.fit.take() {
+            self.change_view(cx, |view| {
+                view.widths.insert(id, width);
+            });
+            cx.notify();
+        }
     }
 
     fn open_button(&self, key: String, row: &str, cx: &Context<Self>) -> Stateful<Div> {
@@ -3813,6 +3944,11 @@ impl Records {
                             MouseButton::Left,
                             cx.listener(move |records, event: &gpui::MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
+                                if event.click_count == 2 {
+                                    records.resize = None;
+                                    records.fit = Some(grip.clone());
+                                    return cx.notify();
+                                }
                                 records.resize =
                                     Some((grip.clone(), event.position.x, f32::from(width)));
                             }),
@@ -3947,30 +4083,7 @@ impl Records {
             let id = property.id.clone();
             let calculation = view.calculations.get(&property.id).copied();
             let result = calculation.map(|calculation| {
-                let values: Vec<Value> = rows
-                    .iter()
-                    .map(|row| value_of(&self.seen(cx), data, row, property))
-                    .collect();
-                let result = calculation.over(&values);
-                let sums = matches!(
-                    calculation,
-                    Calculation::Sum
-                        | Calculation::Average
-                        | Calculation::Median
-                        | Calculation::Min
-                        | Calculation::Max
-                        | Calculation::Range
-                );
-                let text = match (&result, &property.kind) {
-                    (Value::Number(number), PropertyKind::Number { format }) if sums => {
-                        format.show(*number)
-                    }
-                    (Value::Number(number), _) if calculation == Calculation::PercentFilled => {
-                        NumberFormat::Percent.show((number * 1000.).round() / 1000.)
-                    }
-                    _ => formula::show(&result, Stamp::today().date),
-                };
-                (calculation.label(), text)
+                (calculation.label(), self.calculated(data, property, calculation, rows, cx))
             });
             let label = div()
                 .id(SharedString::from(format!("sum-{place}-{id}")))
@@ -4272,21 +4385,13 @@ impl Records {
             .into_any_element();
         };
         if let Some(cover) = &node.look.cover {
-            return match cover.strip_prefix("color:").and_then(Color::parse) {
-                Some(color) => frame.bg(theme::ink(color).opacity(0.5)),
-                None if cover.contains("://") => frame.child(picture(cover)),
-                None => {
-                    let at = node.look.cover_at.map(f32::from);
-                    let corners = gpui::Corners {
-                        top_left: round,
-                        top_right: round,
-                        ..Default::default()
-                    };
-                    let path = root.join(cover);
-                    frame.child(cover::filling(path, at, corners, Rc::default()))
-                }
-            }
-            .into_any_element();
+            let corners = gpui::Corners {
+                top_left: round,
+                top_right: round,
+                ..Default::default()
+            };
+            return cover::on_card(frame, cover, node.look.cover_at, root, corners)
+                .into_any_element();
         }
         // Reading only the start keeps long pages from slowing the gallery down.
         let start: String = node.body.lines().take(12).collect::<Vec<_>>().join("\n");
@@ -4848,7 +4953,7 @@ impl Records {
                 .children(undated)
         });
         let last = days.last().copied().unwrap_or(start);
-        let title = format!("{} – {}", start.format("%-d %b"), last.format("%-d %b %Y"));
+        let title = quire_core::date::written_span(start, last);
         div()
             .child(self.month_bar(title, cx))
             .child(
@@ -4994,7 +5099,7 @@ impl Records {
             return;
         };
         if event.pressed_button == Some(MouseButton::Left) {
-            let width = (width + f32::from(event.position.x - from)).clamp(60., 1200.);
+            let width = (width + f32::from(event.position.x - from)).clamp(NARROWEST, WIDEST);
             self.width = Some((id, width.round()));
             cx.notify();
         } else {
@@ -5046,6 +5151,7 @@ impl Render for Records {
                             .children(self.draw_rules(data, view, cx)),
                     )
                     .child(body)
+                    .children(self.fit.as_ref().and_then(|id| self.draw_fit(id, data, view, &rows, cx)))
                     .into_any_element()
             }
             _ => self.hint("This database is gone."),

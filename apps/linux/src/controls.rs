@@ -682,13 +682,13 @@ pub fn strong(title: impl Into<SharedString>) -> gpui::Div {
 }
 
 /// What a page is made with, in the accent colour.
-pub fn new_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+pub fn new_button(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
     new_frame()
         .id(id)
         .px(px(12.))
         .py(px(5.))
         .hover(|style| style.opacity(0.9))
-        .child("New")
+        .child(title)
 }
 
 /// The same for a button of two halves.

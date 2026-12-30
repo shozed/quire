@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{App, Hsla, Rgba, SharedString};
+use quire_core::date::DateFormat;
 use quire_core::keybinds::{Keybinds, System};
 use quire_core::kitty::Scheme;
+use quire_core::tabs::Place;
 use quire_core::{icon, Color};
 use serde_json::{json, Value as Json};
 
@@ -57,7 +59,9 @@ pub struct Prefs {
     pub icon: Option<String>,
     /// The same for new entries of databases.
     pub row_icon: Option<String>,
-    /// Whether the sidebar has large buttons for the calendar and the tasks, and for favourites.
+    pub dates: DateFormat,
+    pub opening: Opening,
+    /// What the sidebar has above the pages, and whether it has large buttons for that, and for favourites.
     pub tiles: Tiles,
     /// Whether words that are wrong are marked.
     pub spelling: bool,
@@ -67,21 +71,128 @@ pub struct Prefs {
     pub keybinds: Keybinds,
 }
 
+/// What there is to see when Quire is opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Opening {
+    /// The tabs that were there last.
+    #[default]
+    Last,
+    /// Only that, also while the sidebar does not have it.
+    Home,
+}
+
+impl Opening {
+    pub const ALL: [Self; 2] = [Self::Last, Self::Home];
+
+    /// What it is called in files.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Last => "last",
+            Self::Home => "home",
+        }
+    }
+
+    /// What people read.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Last => "Where you left off",
+            Self::Home => "Home",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|opening| opening.name() == name)
+    }
+}
+
+/// How large buttons look.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TileStyle {
+    /// Grey, with their colour behind the icon. The one that is open is filled with it.
+    Cards,
+    /// All filled with their colour.
+    #[default]
+    Colored,
+}
+
+impl TileStyle {
+    pub const ALL: [Self; 2] = [Self::Cards, Self::Colored];
+
+    /// What it is called in files.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cards => "cards",
+            Self::Colored => "colored",
+        }
+    }
+
+    /// What people read.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cards => "Cards",
+            Self::Colored => "Coloured",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.name() == name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tiles {
+    pub home: bool,
+    pub calendar: bool,
+    pub tasks: bool,
+    /// Whether the buttons for Home, the calendar and the tasks are large.
     pub overviews: bool,
     pub favorites: bool,
+    pub style: TileStyle,
     /// Whether they say how much there is.
     pub counts: bool,
+    /// Whether that of Home says what comes up next.
+    pub next: bool,
 }
 
 impl Default for Tiles {
     fn default() -> Self {
         Self {
+            home: false,
+            calendar: true,
+            tasks: true,
             overviews: false,
             favorites: false,
+            style: TileStyle::default(),
             counts: true,
+            next: true,
         }
+    }
+}
+
+impl Tiles {
+    /// Whether any of the places has not been turned off.
+    pub fn has_any(self) -> bool {
+        self.home || self.calendar || self.tasks
+    }
+
+    /// Whether a place has not been turned off.
+    pub fn has(self, place: &Place) -> bool {
+        match place {
+            Place::Home => self.home,
+            Place::Calendar => self.calendar,
+            Place::Tasks => self.tasks,
+            _ => true,
+        }
+    }
+
+    /// Whether there is one that says what comes up next.
+    pub fn has_next(self) -> bool {
+        self.overviews && self.home && self.next
+    }
+
+    /// Whether there are large buttons for Home, the calendar and the tasks, or for one of them.
+    pub fn has_large(self) -> bool {
+        self.overviews && self.has_any()
     }
 }
 
@@ -114,6 +225,8 @@ impl Default for Prefs {
             colors: Default::default(),
             icon: None,
             row_icon: None,
+            dates: DateFormat::default(),
+            opening: Opening::default(),
             tiles: Tiles::default(),
             spelling: true,
             updates: Updates::default(),
@@ -162,6 +275,7 @@ pub fn load(cx: &mut App) {
         font.take_if(|font| !all.iter().any(|family| **family == **font));
     }
     dress(prefs.appearance, cx);
+    prefs.dates.choose();
     PREFS.set(Rc::new(prefs));
 }
 
@@ -182,6 +296,7 @@ pub fn change(cx: &mut App, change: impl FnOnce(&mut Prefs)) {
     if prefs.appearance != before.appearance {
         dress(prefs.appearance, cx);
     }
+    prefs.dates.choose();
     let rebind = prefs.keybinds != before.keybinds;
     PREFS.set(Rc::new(prefs));
     if rebind {
@@ -265,10 +380,23 @@ impl Prefs {
             // A picture belongs to one folder.
             icon: sign("icon"),
             row_icon: sign("entry_icon"),
+            dates: text("date_format")
+                .and_then(DateFormat::parse)
+                .unwrap_or_default(),
+            opening: text("open_with")
+                .and_then(Opening::parse)
+                .unwrap_or_default(),
             tiles: Tiles {
+                home: json["home"].as_bool().unwrap_or_default(),
+                calendar: json["calendar"].as_bool().unwrap_or(true),
+                tasks: json["tasks"].as_bool().unwrap_or(true),
                 overviews: json["large_overviews"].as_bool().unwrap_or_default(),
                 favorites: json["large_favorites"].as_bool().unwrap_or_default(),
+                style: text("large_style")
+                    .and_then(TileStyle::parse)
+                    .unwrap_or_default(),
                 counts: json["large_counts"].as_bool().unwrap_or(true),
+                next: json["large_next"].as_bool().unwrap_or(true),
             },
             spelling: json["spelling"].as_bool().unwrap_or(true),
             updates: Updates {
@@ -301,9 +429,16 @@ impl Prefs {
             },
             "icon": self.icon,
             "entry_icon": self.row_icon,
+            "date_format": self.dates.name(),
+            "open_with": self.opening.name(),
+            "home": self.tiles.home,
+            "calendar": self.tiles.calendar,
+            "tasks": self.tiles.tasks,
             "large_overviews": self.tiles.overviews,
             "large_favorites": self.tiles.favorites,
+            "large_style": self.tiles.style.name(),
             "large_counts": self.tiles.counts,
+            "large_next": self.tiles.next,
             "spelling": self.spelling,
             "check_for_updates": self.updates.check,
             "updates_on_open": self.updates.on_open,
@@ -347,10 +482,17 @@ mod tests {
             code_fill: Fill::Of(Color::Yellow),
             icon: Some("symbol:book.fill:blue".into()),
             row_icon: Some("🍎".into()),
+            dates: DateFormat::Dots,
+            opening: Opening::Home,
             tiles: Tiles {
+                home: true,
+                calendar: false,
+                tasks: false,
                 overviews: true,
                 favorites: false,
+                style: TileStyle::Cards,
                 counts: false,
+                next: false,
             },
             spelling: false,
             updates: Updates {
@@ -378,6 +520,7 @@ mod tests {
             Prefs::default()
         );
         assert_eq!(Prefs::read(&Json::Null), Prefs::default());
+        assert_eq!(Prefs::default().tiles.style, TileStyle::Colored);
         // From before light and dark had their own.
         let old = Prefs::read(&json!({"colors": {"blue": "#12ab9f"}}));
         assert_eq!(

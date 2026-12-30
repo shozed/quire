@@ -164,6 +164,12 @@ pub fn paper() -> Hsla {
     key(keys::SOLID_BACKGROUND_FILL_COLOR_TERTIARY)
 }
 
+/// Has it on a card of its own, for which it needs a border.
+pub fn on_card<E: Styled>(it: E) -> E {
+    it.bg(key(keys::CARD_BACKGROUND_FILL_COLOR_DEFAULT))
+        .border_color(key(keys::CARD_STROKE_COLOR_DEFAULT))
+}
+
 /// Of the row with the menus, and of the tab above it that is shown.
 pub fn bar() -> Hsla {
     paper()

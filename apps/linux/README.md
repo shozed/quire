@@ -151,6 +151,9 @@ Click the name of a column to change the name, its icon and what else there is t
 drag a frame over them from beside their names, in any view, or click them with Shift or Ctrl held. A right click then
 is for all of them, and Backspace moves them to the bin.
 
+Drag the line at the end of a column's name to make the column wider or narrower, and double-click it to have the
+column as wide as what is in it.
+
 `/view` in a page shows a view of a database that there is already. Changes there are made in the database itself.
 
 ## Equations
@@ -170,6 +173,9 @@ month, or as `tomorrow`. A time may follow, as in `31/01/2026 09:30`, and `→` 
 The switches below the calendar do the same. With an end date, click the first day and then the last one.
 Files always have it as `2026-01-31`.
 
+Settings has other ways to write dates, under General. With the month first, as in `01/31/2026`, dates are
+also read like that. Dates that were put into text before stay as they were written.
+
 The date a row is due by can also have a reminder and come round again; both are set where its date is, and
 in the row's menu. With Custom Date, the reminder comes on a day and at a time of its own.
 When a row that repeats is ticked off, the next one is made below it.
@@ -180,9 +186,21 @@ Settings (Preferences on GNOME) says under Permissions whether the desktop lets 
 
 ## Sidebar
 
-Settings has large buttons for Calendar and Tasks, and for favourites. The calendar's says how much there is
+Settings can also turn on Home, at the top of the sidebar, and turn Calendar and Tasks off. Home has the
+pages you visited last, what comes up in the databases that Calendar shows, and what is left to do in those
+that Tasks shows. Which pages were visited is only remembered on this computer.
+Ctrl+Shift+H opens Home even if it is off. Outside GNOME, View in the main menu opens all three.
+Quire opens with the tabs that were there last or, if General in Settings says so, with Home and nothing else.
+
+If a database has several dates, right-click its name in Calendar and choose with Show By which one its rows
+are there by. Home goes by the same one; tasks and reminders do not.
+
+Settings has large buttons for Home, Calendar and Tasks, and for favourites. The calendar's says how much there is
 today, that of the tasks how many are left, and that of a database how many rows it has that are not done;
-Settings can leave the numbers out. Right-click one to give it another colour.
+Settings can leave the numbers out, and the next event on Home's. They are all in their colour, or, if Settings says so, grey cards with it
+behind the icon only, and all in it while they are open. Home is above
+the others and as wide as two of them, and says what comes up next in the calendar, and when. Right-click
+one to give it another colour.
 
 Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
 

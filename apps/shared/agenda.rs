@@ -1,17 +1,20 @@
 //! Several databases at once: their rows on one calendar, or what there is to do in them and in the
-//! to-do lists of pages.
+//! to-do lists of pages. Home has a little of both, and is in `home.rs`.
+
+use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter,
     FontWeight, MouseButton, Pixels, Render, ScrollHandle, SharedString, Stateful, Window,
 };
-use quire_core::database::{value_of, Database, PropertyKind, Row, Value, View};
+use quire_core::database::{value_of, Database, Property, PropertyKind, Row, Value, View};
 use quire_core::date::{DateRange, Stamp};
 use quire_core::history::Scope;
 use quire_core::icon::Symbol;
 use quire_core::store::{Node, Overview, Todo, Workspace};
 use quire_core::system::MAC;
+use quire_core::tabs::Place;
 use quire_core::Color;
 
 use crate::bounce::{on_wheel, Bounce};
@@ -23,6 +26,11 @@ use crate::page::small_icon;
 use crate::records::{tag, title_of, DraggedRow};
 use crate::theme::{self, SystemColor};
 use crate::timing::{self, Timing};
+
+mod home;
+pub use home::{next, Next};
+
+const MINUTE: Duration = Duration::from_secs(60);
 
 /// Rows drawn of each part of the list before one asks for more.
 const FIRST: usize = 100;
@@ -40,7 +48,9 @@ const COLORS: [Color; 8] = [
 ];
 
 pub enum AgendaEvent {
+    /// A page.
     Open(String),
+    Show(Place),
 }
 
 #[derive(Clone)]
@@ -52,6 +62,8 @@ enum Act {
     ChooseList(String, bool),
     /// Gives a database a colour, or leaves that to its icon and its place among the others.
     Color(String, Option<Color>),
+    /// Puts the rows of a database on the calendar by another of its dates.
+    ShowBy(String, String),
     /// Makes a row in a database, on a day if there is one to it.
     New(String, Option<NaiveDate>),
     Open(String),
@@ -63,7 +75,12 @@ enum Act {
 
 pub struct Agenda {
     library: Entity<Library>,
-    overview: Overview,
+    /// What it shows all of, unless it is Home.
+    overview: Option<Overview>,
+    /// The pages that were open last, and when. Home shows them.
+    pub visits: Vec<(String, i64)>,
+    /// How far their cards are scrolled.
+    recents: ScrollHandle,
     /// The first day of the month that is shown.
     month: NaiveDate,
     /// Whether what is done is listed too.
@@ -74,6 +91,8 @@ pub struct Agenda {
     /// Room for the toolbar.
     pub top: Pixels,
     _changes: gpui::Subscription,
+    /// Has Home drawn again now and then, as what it says depends on the time.
+    _clock: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<AgendaEvent> for Agenda {}
@@ -84,6 +103,8 @@ struct Source<'a> {
     node: &'a Node,
     /// `None` for a page.
     data: Option<&'a Database>,
+    /// What says when its rows are.
+    day: Option<&'a Property>,
     color: Color,
     chosen: bool,
 }
@@ -176,6 +197,14 @@ impl Task<'_> {
     }
 }
 
+/// What says when the rows of a database are, among those of others.
+fn day_of<'a>(workspace: &'a Workspace, overview: Overview, node: &'a Node) -> Option<&'a Property> {
+    match overview {
+        Overview::Calendar => workspace.calendar_day(&node.row.id),
+        Overview::Tasks => node.database.as_ref()?.day_property(),
+    }
+}
+
 /// All databases that fit, by title, and then the pages with something to do.
 fn sources(workspace: &Workspace, overview: Overview) -> Vec<Source<'_>> {
     let (lists, chosen_lists) = match overview {
@@ -197,6 +226,7 @@ fn sources(workspace: &Workspace, overview: Overview) -> Vec<Source<'_>> {
         Source {
             node,
             data: node.database.as_ref(),
+            day: day_of(workspace, overview, node),
             color: own.unwrap_or(COLORS[index % COLORS.len()]),
             chosen: chosen.contains(&node.row.id.as_str()),
         }
@@ -209,12 +239,12 @@ fn items<'a>(workspace: &'a Workspace, source: Source<'a>, today: NaiveDate) -> 
     let Source {
         node,
         data: Some(data),
+        day,
         ..
     } = source
     else {
         return Vec::new();
     };
-    let day = data.day_property();
     let rows = data.arrange(
         workspace,
         &View::default(),
@@ -226,6 +256,22 @@ fn items<'a>(workspace: &'a Workspace, source: Source<'a>, today: NaiveDate) -> 
         Item { source, row, date }
     });
     items.collect()
+}
+
+/// All that there is to do, and has been done, in what was chosen.
+fn tasks<'a>(workspace: &'a Workspace, sources: &[Source<'a>], today: NaiveDate) -> Vec<Task<'a>> {
+    let chosen = sources.iter().filter(|source| source.chosen);
+    let all = chosen.flat_map(|source| -> Vec<Task> {
+        if source.data.is_some() {
+            return items(workspace, *source, today)
+                .into_iter()
+                .map(Task::Row)
+                .collect();
+        }
+        let todos = workspace.todos(&source.node.row.id).into_iter();
+        todos.map(|todo| Task::Line(*source, todo)).collect()
+    });
+    all.collect()
 }
 
 /// How many rows there are today, or how many there still are to do.
@@ -240,6 +286,7 @@ pub fn count(workspace: &Workspace, overview: Overview) -> usize {
     let databases = workspace.chosen(overview).into_iter().map(|node| Source {
         node,
         data: node.database.as_ref(),
+        day: day_of(workspace, overview, node),
         color: COLORS[0],
         chosen: true,
     });
@@ -257,20 +304,40 @@ pub fn count(workspace: &Workspace, overview: Overview) -> usize {
         .count()
 }
 
-/// The property that a row is moved to another day with, unless its day only follows from others.
-fn editable(data: &Database) -> Option<&str> {
-    let day = data
-        .day_property()
-        .filter(|day| day.kind == PropertyKind::Date)?;
-    Some(&day.id)
+/// Whether a row can be moved to another day, or its day only follows from others.
+fn editable(day: Option<&Property>) -> bool {
+    day.is_some_and(|day| day.kind == PropertyKind::Date)
+}
+
+/// The property that a row on the calendar is moved to another day with.
+fn moved_by(workspace: &Workspace, database: &str) -> Option<String> {
+    let day = workspace.calendar_day(database);
+    day.filter(|_| editable(day)).map(|day| day.id.clone())
 }
 
 impl Agenda {
-    pub fn new(library: Entity<Library>, overview: Overview, cx: &mut Context<Self>) -> Self {
+    pub fn new(library: Entity<Library>, place: &Place, cx: &mut Context<Self>) -> Self {
+        let clock = (*place == Place::Home).then(|| {
+            cx.spawn(async move |agenda, cx| {
+                loop {
+                    cx.background_executor().timer(MINUTE).await;
+                    if agenda.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
         Self {
             _changes: cx.observe(&library, |_, _, cx| cx.notify()),
             library,
-            overview,
+            overview: match place {
+                Place::Calendar => Some(Overview::Calendar),
+                Place::Tasks => Some(Overview::Tasks),
+                _ => None,
+            },
+            visits: Vec::new(),
+            recents: ScrollHandle::new(),
+            _clock: clock,
             month: month::first_of(Stamp::today().date),
             unfolded: false,
             limit: FIRST,
@@ -304,8 +371,15 @@ impl Agenda {
 
     /// Takes back the last step in the databases that are shown, or does it again.
     pub fn undo(&mut self, back: bool, cx: &mut Context<Self>) {
-        let chosen = self.library.read(cx).workspace.chosen(self.overview);
-        let shown: Vec<String> = chosen.into_iter().map(|node| node.row.id.clone()).collect();
+        let workspace = &self.library.read(cx).workspace;
+        let overviews = match self.overview {
+            Some(overview) => vec![overview],
+            None => vec![Overview::Calendar, Overview::Tasks],
+        };
+        let chosen = overviews
+            .into_iter()
+            .flat_map(|overview| workspace.chosen(overview));
+        let shown: Vec<String> = chosen.map(|node| node.row.id.clone()).collect();
         self.library.update(cx, |library, cx| {
             library.undo(Scope::Rows(&shown), back, cx)
         });
@@ -314,7 +388,9 @@ impl Agenda {
     fn act(&mut self, act: &Act, cx: &mut Context<Self>) {
         match act {
             Act::Choose(id, on) => {
-                let overview = self.overview;
+                let Some(overview) = self.overview else {
+                    return;
+                };
                 self.attempt("remember the databases", cx, |workspace| {
                     workspace.choose(overview, id, *on)
                 });
@@ -336,12 +412,14 @@ impl Agenda {
                     workspace.set_color(id, *color)
                 });
             }
+            Act::ShowBy(id, property) => {
+                self.attempt("remember the date", cx, |workspace| {
+                    workspace.set_calendar_day(id, property)
+                });
+            }
             Act::New(database, day) => {
                 let made = self.change(database, "make a page", cx, |workspace| {
-                    let data = workspace
-                        .node(database)
-                        .and_then(|node| node.database.as_ref());
-                    let property = data.and_then(editable).map(str::to_owned);
+                    let property = moved_by(workspace, database);
                     let id = workspace.add_page(Some(database), "")?;
                     if let (Some(property), Some(day)) = (property, day) {
                         let value = Value::Date(DateRange::on(Stamp::day(*day)));
@@ -386,11 +464,11 @@ impl Agenda {
 
     fn drop_on_day(&mut self, row: &str, day: NaiveDate, cx: &mut Context<Self>) {
         let workspace = &self.library.read(cx).workspace;
-        let Some(((database, data), node)) = workspace.database_of(row).zip(workspace.node(row))
+        let Some(((database, _), node)) = workspace.database_of(row).zip(workspace.node(row))
         else {
             return;
         };
-        let Some(property) = editable(data).map(str::to_owned) else {
+        let Some(property) = moved_by(workspace, database) else {
             return;
         };
         let database = database.to_owned();
@@ -424,9 +502,8 @@ impl Agenda {
     ) -> Option<AnyElement> {
         let fits = |source: &&Source| {
             source.chosen
-                && source
-                    .data
-                    .is_some_and(|data| day.is_none() || editable(data).is_some())
+                && source.data.is_some()
+                && (day.is_none() || editable(source.day))
         };
         let into: Vec<(String, String, Color)> = sources
             .iter()
@@ -462,32 +539,28 @@ impl Agenda {
 
     fn title(&self) -> &'static str {
         match self.overview {
-            Overview::Calendar => "Calendar",
-            Overview::Tasks => "Tasks",
+            None => "Home",
+            Some(Overview::Calendar) => "Calendar",
+            Some(Overview::Tasks) => "Tasks",
         }
     }
 
     fn draw_head(&self, sources: &[Source], cx: &Context<Self>) -> AnyElement {
-        let new = new_button("new-row");
-        let day = (self.overview == Overview::Calendar).then(|| Stamp::today().date);
+        let new = new_button("new-row", "New");
+        let day = (self.overview == Some(Overview::Calendar)).then(|| Stamp::today().date);
         div()
             .flex()
             .items_center()
             .gap_2()
             .child(
-                div()
-                    .flex_1()
-                    .text_size(px(34.))
-                    .line_height(px(42.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.title()),
+                big_title(self.title()).flex_1(),
             )
             .children(self.adds(new, "new-menu".into(), day, sources, cx))
             .into_any_element()
     }
 
     /// The databases that are shown, each with its colour, and a button to add others. A click leads to
-    /// one, and a right click to other colours and to taking it out again.
+    /// one, and a right click to other colours, to its other dates and to taking it out again.
     fn draw_legend(&self, sources: &[Source], cx: &Context<Self>) -> AnyElement {
         let workspace = &self.library.read(cx).workspace;
         let (root, title) = (workspace.root(), self.title());
@@ -510,9 +583,24 @@ impl Agenda {
                 Some(_) => Act::Choose(id.clone(), false),
                 None => Act::ChooseList(id.clone(), false),
             };
+            // With a single date there is nothing to choose.
+            let dates = source.data.filter(|_| self.overview == Some(Overview::Calendar));
+            let dates: Vec<(String, String, bool)> = dates
+                .into_iter()
+                .flat_map(|data| data.properties.iter().map(move |property| (data, property)))
+                .filter(|(_, property)| property.kind.is_date())
+                .map(|(data, property)| {
+                    let on = source.day.is_some_and(|day| day.id == property.id);
+                    (property.id.clone(), data.label(property).to_owned(), on)
+                })
+                .collect();
             let menu = {
                 let id = id.clone();
                 move |_: &App| {
+                    let by = Menu::new().each(&dates, |menu, (property, label, on)| {
+                        let entry = MenuEntry::item(label.clone()).checked(*on);
+                        menu.entry(entry, Act::ShowBy(id.clone(), property.clone()))
+                    });
                     Menu::new()
                         .item(
                             "Open",
@@ -524,6 +612,9 @@ impl Agenda {
                             "paintpalette",
                             colors(own, |color| Act::Color(id.clone(), color)),
                         )
+                        .when(dates.len() > 1, |menu| {
+                            menu.submenu("Show By", "calendar", by)
+                        })
                         .separator()
                         .item(
                             format!("Remove from {title}"),
@@ -575,8 +666,8 @@ impl Agenda {
         };
         let (databases, pages) = (others(false), others(true));
         let none = match self.overview {
-            Overview::Calendar => "No Other Databases with a Date",
-            Overview::Tasks => "No Other Databases or Pages with Tasks",
+            Some(Overview::Calendar) => "No Other Databases with a Date",
+            _ => "No Other Databases or Pages with Tasks",
         };
         move |_| {
             type Choose = fn(String, bool) -> Act;
@@ -629,6 +720,30 @@ impl Agenda {
         }
     }
 
+    fn draw_overview(&self, overview: Overview, cx: &Context<Self>) -> AnyElement {
+        let sources = sources(&self.library.read(cx).workspace, overview);
+        let chosen = sources.iter().any(|source| source.chosen);
+        let body = match overview {
+            Overview::Calendar if sources.is_empty() => {
+                hint("Databases with a date property can be seen here, all on one calendar.")
+            }
+            Overview::Tasks if sources.is_empty() => hint(
+                "Databases with a status or a checkbox and pages with a to-do list can be seen here.",
+            ),
+            _ if !chosen => hint("Add what to see here with the button above."),
+            Overview::Calendar => self.draw_calendar(&sources, cx),
+            Overview::Tasks => self.draw_tasks(&sources, cx),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.draw_head(&sources, cx))
+            .child(self.draw_legend(&sources, cx))
+            .child(body)
+            .into_any_element()
+    }
+
     fn draw_calendar(&self, sources: &[Source], cx: &Context<Self>) -> AnyElement {
         let workspace = &self.library.read(cx).workspace;
         let today = Stamp::today().date;
@@ -663,7 +778,7 @@ impl Agenda {
             );
             let into = sources
                 .iter()
-                .find(|source| source.chosen && source.data.and_then(editable).is_some())
+                .find(|source| source.chosen && editable(source.day))
                 .map(|source| Act::New(source.node.row.id.clone(), Some(day)));
             month::day(day, self.month, plus)
                 .children(cards)
@@ -689,17 +804,7 @@ impl Agenda {
     fn draw_tasks(&self, sources: &[Source], cx: &Context<Self>) -> AnyElement {
         let workspace = &self.library.read(cx).workspace;
         let today = Stamp::today().date;
-        let chosen = sources.iter().filter(|source| source.chosen);
-        let all = chosen.flat_map(|source| -> Vec<Task> {
-            if source.data.is_some() {
-                return items(workspace, *source, today)
-                    .into_iter()
-                    .map(Task::Row)
-                    .collect();
-            }
-            let todos = workspace.todos(&source.node.row.id).into_iter();
-            todos.map(|todo| Task::Line(*source, todo)).collect()
-        });
+        let all = tasks(workspace, sources, today).into_iter();
         let all: Vec<(Due, Task)> = all.map(|task| (task.due(today), task)).collect();
         if all.is_empty() {
             return hint("Nothing here yet.");
@@ -912,6 +1017,14 @@ impl Agenda {
     }
 }
 
+fn big_title(text: &'static str) -> Div {
+    div()
+        .text_size(px(34.))
+        .line_height(px(42.))
+        .font_weight(FontWeight::BOLD)
+        .child(text)
+}
+
 fn hint(text: &'static str) -> AnyElement {
     div()
         .py_4()
@@ -925,21 +1038,12 @@ impl Render for Agenda {
         let stretch = self
             .bounce
             .stretch(self.scroll.bounds().size.height, window);
-        let calendar = self.overview == Overview::Calendar;
+        let calendar = self.overview == Some(Overview::Calendar);
         let content = {
             let cx = &*cx;
-            let sources = sources(&self.library.read(cx).workspace, self.overview);
-            let chosen = sources.iter().any(|source| source.chosen);
-            let body = match self.overview {
-                _ if sources.is_empty() && calendar => {
-                    hint("Databases with a date property can be seen here, all on one calendar.")
-                }
-                _ if sources.is_empty() => {
-                    hint("Databases with a status or a checkbox and pages with a to-do list can be seen here.")
-                }
-                _ if !chosen => hint("Add what to see here with the button above."),
-                Overview::Calendar => self.draw_calendar(&sources, cx),
-                Overview::Tasks => self.draw_tasks(&sources, cx),
+            let column = match self.overview {
+                Some(overview) => self.draw_overview(overview, cx),
+                None => self.draw_home(cx),
             };
             div()
                 .relative()
@@ -950,15 +1054,10 @@ impl Render for Agenda {
                 .px(px(if calendar { 32. } else { 72. }))
                 .pt_4()
                 .pb_12()
-                .flex()
-                .flex_col()
-                .gap_2()
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .text_color(theme::label())
-                .child(self.draw_head(&sources, cx))
-                .child(self.draw_legend(&sources, cx))
-                .child(body)
+                .child(column)
         };
         div()
             .relative()

@@ -264,6 +264,7 @@ pub fn install() {
             does("Show Next Tab", NextTab),
             does("Show Previous Tab", PreviousTab),
             Command::separator(),
+            does("Show Home", ShowHome),
             does("Show Calendar", ShowCalendar),
             does("Show Tasks", ShowTasks),
             does("Show Bin", ShowTrash),

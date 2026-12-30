@@ -23,6 +23,7 @@ use objc2_app_kit::{
     NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::ns_string;
+use quire_core::date::DateFormat;
 use quire_core::Color;
 use quire_core::kitty::Scheme;
 use quire_core::settings::Page;
@@ -33,7 +34,7 @@ use crate::keys::{CloseTab, CloseWindow, Escape, FindInPage};
 use crate::line::Face;
 use crate::page::icon;
 use crate::permissions::{self, Permissions};
-use crate::prefs::{Fill, Prefs};
+use crate::prefs::{Fill, Opening, Prefs, TileStyle};
 use crate::settings_sidebar::{self, SettingsSidebar, SidebarEvent};
 use crate::shortcuts::{self, Shortcuts};
 use crate::{prefs, theme, updates};
@@ -706,23 +707,56 @@ impl SettingsView {
         ]
     }
 
+    /// What the sidebar has above the pages.
+    fn draw_places() -> Vec<AnyElement> {
+        let tiles = prefs::get().tiles;
+        let home = native_switch("show-home", tiles.home)
+            .control_size(ControlSize::Small)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.home = *on));
+        let calendar = native_switch("show-calendar", tiles.calendar)
+            .control_size(ControlSize::Small)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.calendar = *on));
+        let tasks = native_switch("show-tasks", tiles.tasks)
+            .control_size(ControlSize::Small)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.tasks = *on));
+        vec![
+            row("Home", home).into_any_element(),
+            row("Calendar", calendar).into_any_element(),
+            row("Tasks", tasks).into_any_element(),
+        ]
+    }
+
     /// What the sidebar has large buttons for.
     fn draw_tiles() -> Vec<AnyElement> {
         let tiles = prefs::get().tiles;
-        let overviews = native_switch("large-overviews", tiles.overviews)
+        let overviews = native_switch("large-overviews", tiles.has_large())
             .control_size(ControlSize::Small)
+            .enabled(tiles.has_any())
             .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.overviews = *on));
         let favorites = native_switch("large-favourites", tiles.favorites)
             .control_size(ControlSize::Small)
             .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.favorites = *on));
+        let place = TileStyle::ALL.iter().position(|one| *one == tiles.style);
+        let style = native_segmented("large-style", place.unwrap_or(0))
+            .segments(TileStyle::ALL.map(TileStyle::label))
+            .on_change(|index, _, cx| {
+                let style = TileStyle::ALL.get(*index).copied().unwrap_or_default();
+                prefs::change(cx, |prefs| prefs.tiles.style = style);
+            });
         let counts = native_switch("large-counts", tiles.counts)
             .control_size(ControlSize::Small)
-            .enabled(tiles.overviews || tiles.favorites)
+            .enabled(tiles.has_large() || tiles.favorites)
             .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.counts = *on));
+        let next = native_switch("large-next", tiles.next)
+            .control_size(ControlSize::Small)
+            .enabled(tiles.has_large() && tiles.home)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.next = *on));
         vec![
-            row("Large buttons for Calendar and Tasks", overviews).into_any_element(),
+            row("Large buttons for Home, Calendar and Tasks", overviews).into_any_element(),
             row("Large buttons for Favourites", favorites).into_any_element(),
+            row("Style of large buttons", style).into_any_element(),
             row("Numbers on large buttons", counts).into_any_element(),
+            row("Next event on the Home button", next).into_any_element(),
         ]
     }
 
@@ -736,6 +770,36 @@ impl SettingsView {
                 prefs::change(cx, |prefs| prefs.appearance = appearance);
             });
         row("Look", look).into_any_element()
+    }
+
+    /// How days are written, each shown with one that cannot be taken for a month.
+    fn draw_dates() -> AnyElement {
+        let own = prefs::get().dates;
+        let place = DateFormat::ALL.iter().position(|one| *one == own);
+        let entries = DateFormat::ALL.map(|format| MenuEntry::item(format.sample()));
+        let popup = native_popup("date-format", place.unwrap_or(0))
+            .entries(entries)
+            .width(px(CHOICE))
+            .on_change(|index, _, cx| {
+                let format = DateFormat::ALL.get(*index).copied().unwrap_or_default();
+                prefs::change(cx, |prefs| prefs.dates = format);
+            });
+        row("Date format", popup).into_any_element()
+    }
+
+    /// What there is to see in a new window.
+    fn draw_opening() -> AnyElement {
+        let own = prefs::get().opening;
+        let place = Opening::ALL.iter().position(|one| *one == own);
+        let entries = Opening::ALL.map(|opening| MenuEntry::item(opening.label()));
+        let popup = native_popup("opening", place.unwrap_or(0))
+            .entries(entries)
+            .width(px(CHOICE))
+            .on_change(|index, _, cx| {
+                let opening = Opening::ALL.get(*index).copied().unwrap_or_default();
+                prefs::change(cx, |prefs| prefs.opening = opening);
+            });
+        row("Quire opens with", popup).into_any_element()
     }
 
     /// Has the row stand out that was looked for. `before` is how many rows are above these.
@@ -836,11 +900,12 @@ impl SettingsView {
     fn draw_pane(&self, cx: &Context<Self>) -> AnyElement {
         let sections = match self.pane {
             Page::General => vec![
-                section("Appearance", self.mark(0, vec![Self::draw_look()])).into_any_element(),
+                section("Appearance", self.mark(0, vec![Self::draw_look(), Self::draw_dates()])).into_any_element(),
+                section("Opening", self.mark(2, vec![Self::draw_opening()])).into_any_element(),
                 section(
                     "Icons",
                     self.mark(
-                        1,
+                        3,
                         vec![
                             self.draw_icon(New::Page, cx),
                             self.draw_icon(New::Entry, cx),
@@ -848,10 +913,13 @@ impl SettingsView {
                     ),
                 )
                 .into_any_element(),
-                section("Writing", self.mark(3, vec![Self::draw_spelling()])).into_any_element(),
-                section("Updates", self.mark(4, Self::draw_updates())).into_any_element(),
+                section("Writing", self.mark(5, vec![Self::draw_spelling()])).into_any_element(),
+                section("Updates", self.mark(6, Self::draw_updates())).into_any_element(),
             ],
-            Page::Sidebar => vec![group(self.mark(0, Self::draw_tiles())).into_any_element()],
+            Page::Sidebar => vec![
+                section("Show in Sidebar", self.mark(0, Self::draw_places())).into_any_element(),
+                section("Large Buttons", self.mark(3, Self::draw_tiles())).into_any_element(),
+            ],
             Page::Fonts => {
                 let fonts =
                     [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));

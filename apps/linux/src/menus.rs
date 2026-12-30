@@ -305,6 +305,7 @@ pub fn all(here: &Here) -> Part {
         to.row("Next Tab", NextTab),
         to.row("Previous Tab", PreviousTab),
         line(),
+        to.row("Home", ShowHome),
         to.row("Calendar", ShowCalendar),
         to.row("Tasks", ShowTasks),
         to.row("Bin", ShowTrash),

@@ -30,14 +30,14 @@ pub fn scroll_bar_below(id: &'static str, scroll: &ScrollHandle, top: Pixels) ->
 }
 
 /// What a page is made with, in the accent colour.
-pub fn new_button(id: &'static str) -> Stateful<Div> {
+pub fn new_button(id: &'static str, title: &'static str) -> Stateful<Div> {
     new_frame()
         .id(id)
         .px(px(11.))
         .py(px(4.))
         .cursor(gpui::CursorStyle::PointingHand)
         .hover(|style| style.opacity(0.88))
-        .child("New")
+        .child(title)
 }
 
 /// The same for a button of two halves.

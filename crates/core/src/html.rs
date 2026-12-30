@@ -64,7 +64,7 @@ fn css(color: Color) -> &'static str {
 }
 
 fn day(stamp: Stamp) -> String {
-    let day = stamp.date.format("%-d %b %Y").to_string();
+    let day = crate::date::written(stamp.date);
     match stamp.time {
         Some(time) => format!("{day} {}", time.format("%H:%M")),
         None => day,

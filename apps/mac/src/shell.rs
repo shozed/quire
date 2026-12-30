@@ -55,7 +55,7 @@ use crate::pdf;
 use crate::permissions::{self, Permissions};
 use crate::pick_list::{self, Dress, List, ListEvent, pick_list};
 use crate::pinned_row::PinnedRow;
-use crate::prefs;
+use crate::prefs::{self, Opening, TileStyle};
 use crate::root::root as with_views;
 use crate::settings_window;
 use crate::sheet;
@@ -211,6 +211,7 @@ pub struct Shell {
     subscriptions: Vec<gpui::Subscription>,
     page_events: Option<gpui::Subscription>,
     watch: Option<gpui::Task<()>>,
+    clock: Option<gpui::Task<()>>,
 }
 
 impl Focusable for Shell {
@@ -397,6 +398,7 @@ impl Shell {
             subscriptions: Vec::new(),
             page_events: None,
             watch: None,
+            clock: None,
             settings,
         };
         if let Some(folder) = shell.settings.folder.clone() {
@@ -426,6 +428,9 @@ impl Shell {
                 return cx.notify();
             }
         };
+        if prefs::get().opening == Opening::Home {
+            self.settings.go_home();
+        }
         let mut tabs = self.settings.tabs.clone();
         let mut first = tabs
             .get(self.settings.tab)
@@ -474,7 +479,7 @@ impl Shell {
         self.page = None;
         self.side = None;
         self.hint = None;
-        self.settings.folder = Some(folder.clone());
+        self.settings.enter(folder.clone());
         self.settings.save();
         self.stale = true;
         let (pages, shown) = {
@@ -503,6 +508,7 @@ impl Shell {
         if let Some(id) = beside.filter(|id| self.current().as_ref() != Some(id)) {
             self.fill_side(Tab::new(Place::Page(id)), window, cx);
         }
+        self.keep_time(cx);
         // Other apps, and sync services, write to the folder too.
         self.watch = Some(cx.spawn(async move |shell, cx| {
             let mut before: Option<Sight> = None;
@@ -538,7 +544,7 @@ impl Shell {
             _ => false,
         };
         // Another day may have begun, which the calendar's large button shows.
-        self.stale |= self.tiles.overviews && self.day.get() != Stamp::today().date;
+        self.stale |= self.tiles.has_large() && self.day.get() != Stamp::today().date;
         if gone {
             self.page = None;
             self.tabs.here_mut().place = Place::Nothing;
@@ -659,7 +665,12 @@ impl Shell {
         self.palette = None;
         self.hint = None;
         self.stale = true;
-        self.page = None;
+        // It was open until now.
+        if self.page.take().is_some()
+            && let Some(id) = self.settings.page.take()
+        {
+            self.settings.visit(&id);
+        }
         self.agenda = None;
         self.page_events = None;
         if self
@@ -673,17 +684,13 @@ impl Shell {
             side.active = false;
         }
         let tab = self.tabs.here();
-        let overview = match tab.place {
-            Place::Calendar => Some(Overview::Calendar),
-            Place::Tasks => Some(Overview::Tasks),
-            _ => None,
-        };
-        if let (Some(overview), Some(library)) = (overview, &self.library) {
-            let agenda = cx.new(|cx| Agenda::new(library.clone(), overview, cx));
+        let gathers = matches!(tab.place, Place::Home | Place::Calendar | Place::Tasks);
+        if let Some(library) = self.library.as_ref().filter(|_| gathers) {
+            let agenda = cx.new(|cx| Agenda::new(library.clone(), &tab.place, cx));
             agenda.read(cx).scroll.set_offset(at(tab.scroll));
-            let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| {
-                let AgendaEvent::Open(id) = event;
-                shell.follow_page(id, window, cx);
+            let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| match event {
+                AgendaEvent::Open(id) => shell.follow_page(id, window, cx),
+                AgendaEvent::Show(place) => shell.follow(place.clone(), window, cx),
             });
             self.page_events = Some(events);
             self.agenda = Some(agenda);
@@ -710,8 +717,10 @@ impl Shell {
                 });
             self.page_events = Some(events);
             self.page = Some(page);
+            self.settings.visit(&id);
             self.settings.page = Some(id);
         }
+        self.show_visits(cx);
         self.remember_tabs();
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1737,20 +1746,30 @@ impl Shell {
             color: workspace.tile_color(id).unwrap_or(usual),
             count,
             open: here == Some(id),
+            wide: false,
+            next: None,
+            card: self.tiles.style == TileStyle::Cards,
         };
-        let overview = |(place, overview, usual): (Place, Overview, Color)| {
+        let overview = |(place, overview, usual): (Place, Option<Overview>, Color)| {
             let (title, symbol) = place.label()?;
             let icon = match overview {
-                Overview::Calendar => {
+                Some(Overview::Calendar) => {
                     Icon::Chosen(format!("{}.calendar", self.day.get().day()), None)
                 }
-                Overview::Tasks => Icon::Symbol(symbol),
+                _ => Icon::Symbol(symbol),
             };
-            let count = self
-                .tiles
-                .counts
-                .then(|| agenda::count(workspace, overview));
-            Some(tile(place.id()?, title, icon, count, usual))
+            let count = overview
+                .filter(|_| self.tiles.counts)
+                .map(|overview| agenda::count(workspace, overview));
+            let tile = tile(place.id()?, title, icon, count, usual);
+            Some(Tile {
+                wide: place == Place::Home,
+                next: match place {
+                    Place::Home if self.tiles.has_next() => agenda::next(workspace),
+                    _ => None,
+                },
+                ..tile
+            })
         };
         let turns = tiles::turns(workspace.favorites().map(|node| node.row.id.as_str()));
         let favorite = |(node, turn): (&Node, Color)| {
@@ -1776,15 +1795,16 @@ impl Shell {
             }
         };
         let overviews = [
-            (Place::Calendar, Overview::Calendar, Color::Red),
-            (Place::Tasks, Overview::Tasks, Color::Blue),
+            (Place::Home, None, Color::Orange),
+            (Place::Calendar, Some(Overview::Calendar), Color::Red),
+            (Place::Tasks, Some(Overview::Tasks), Color::Blue),
         ];
         let mut rows = Vec::new();
-        if self.tiles.overviews {
-            rows.push((
-                OVERVIEW_TILES,
-                overviews.into_iter().filter_map(overview).collect(),
-            ));
+        if self.tiles.has_large() {
+            let shown = overviews
+                .into_iter()
+                .filter(|(place, ..)| self.tiles.has(place));
+            rows.push((OVERVIEW_TILES, shown.filter_map(overview).collect()));
         }
         let favorites: Vec<Tile> = workspace.favorites().zip(turns).map(favorite).collect();
         if self.tiles.favorites && !favorites.is_empty() {
@@ -1897,14 +1917,12 @@ impl Shell {
             .filter_map(|id| Some((id.clone(), workspace.tile_color(id)?)))
             .collect();
         tiles::fill(tiles);
-        let overviews: &[Place] = if self.tiles.overviews {
-            &[]
-        } else {
-            &[Place::Calendar, Place::Tasks]
-        };
+        let shown = self.tiles;
+        let mut overviews = vec![Place::Home, Place::Calendar, Place::Tasks];
+        overviews.retain(|place| shown.has(place) && !shown.overviews);
         let mut items: Vec<SidebarItem> = overviews.iter().filter_map(place).collect();
-        if self.tiles.overviews {
-            items.push(sidebar_item(OVERVIEW_TILES, "Calendar and Tasks"));
+        if self.tiles.has_large() {
+            items.push(sidebar_item(OVERVIEW_TILES, "Home, Calendar and Tasks"));
         }
         if !favorites.is_empty() {
             let group = sidebar_group("group:favorites", "Favourites");
@@ -1922,7 +1940,7 @@ impl Shell {
             rows.insert(0, Row::new("group:favorites", []));
         }
         let above = overviews.iter().filter_map(Place::id);
-        let above = above.chain(self.tiles.overviews.then_some(OVERVIEW_TILES));
+        let above = above.chain(self.tiles.has_large().then_some(OVERVIEW_TILES));
         rows.splice(0..0, above.map(|id| Row::new(id, [])));
         let was_bare = nesting::is_bare();
         if nesting::fill(rows) {
@@ -2365,7 +2383,7 @@ impl Render for Shell {
                 None => self.draw_welcome(cx),
             },
             (_, Place::Trash, _) => self.draw_trash(top, window, cx),
-            (_, Place::Calendar | Place::Tasks, _) => match &self.agenda {
+            (_, Place::Home | Place::Calendar | Place::Tasks, _) => match &self.agenda {
                 Some(agenda) => {
                     agenda.update(cx, |agenda, _| agenda.top = top);
                     agenda.clone().into_any_element()
@@ -2427,6 +2445,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|shell, _: &ToggleSplit, window, cx| {
                 shell.toggle_split(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowHome, window, cx| {
+                shell.go(Place::Home, window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ShowCalendar, window, cx| {
                 shell.go(Place::Calendar, window, cx);

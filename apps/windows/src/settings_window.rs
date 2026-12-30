@@ -19,6 +19,7 @@ use gpui_winui::{
     NavigationViewPaneDisplayMode, SystemBackdrop, TextChangeReason, TitleBar, ToggleSwitch,
     WinUiRoot,
 };
+use quire_core::date::DateFormat;
 use quire_core::Color;
 use quire_core::kitty::Scheme;
 use quire_core::settings::{Found, Page, find};
@@ -32,7 +33,7 @@ use crate::menu::MenuEntry;
 use crate::page::icon;
 use crate::pane::{self, Marker};
 use crate::permissions::{self, Permissions};
-use crate::prefs::{Fill, Prefs};
+use crate::prefs::{Fill, Opening, Prefs, TileStyle};
 use crate::shortcuts::{self, Shortcuts};
 use crate::theme::Appearance;
 use crate::theme::SystemColor;
@@ -40,9 +41,9 @@ use crate::{controls, prefs, theme, updates};
 
 const WIDTH: f32 = 840.;
 /// Enough for the longest page, unless the screen is too small for it.
-const HEIGHT: f32 = 800.;
+const HEIGHT: f32 = 904.;
 /// How many rows of the first page are above those for updates.
-const UPDATES: usize = 4;
+const UPDATES: usize = 6;
 /// Left free around the window on a small screen, for the taskbar.
 const ROOM: f32 = 80.;
 const SIDEBAR: f32 = 260.;
@@ -392,16 +393,40 @@ fn switch(
     .into_any_element()
 }
 
+/// What the sidebar has above the pages.
+fn draw_places() -> Vec<AnyElement> {
+    let tiles = prefs::get().tiles;
+    vec![
+        switch("show-home", "Home", tiles.home, true, |prefs, on| {
+            prefs.tiles.home = on;
+        }),
+        switch("show-calendar", "Calendar", tiles.calendar, true, |prefs, on| {
+            prefs.tiles.calendar = on;
+        }),
+        switch("show-tasks", "Tasks", tiles.tasks, true, |prefs, on| {
+            prefs.tiles.tasks = on;
+        }),
+    ]
+}
+
 /// What the sidebar has large buttons for.
 fn draw_tiles() -> Vec<AnyElement> {
     let tiles = prefs::get().tiles;
-    let any = tiles.overviews || tiles.favorites;
+    let any = tiles.has_large() || tiles.favorites;
+    let style = ComboBox::new("large-style")
+        .items(TileStyle::ALL.map(TileStyle::label))
+        .selected_index(TileStyle::ALL.iter().position(|one| *one == tiles.style))
+        .width(CHOICE)
+        .on_selection_changed(|index, _, cx| {
+            let style = index.and_then(|index| TileStyle::ALL.get(index).copied());
+            prefs::change(cx, |prefs| prefs.tiles.style = style.unwrap_or_default());
+        });
     vec![
         switch(
             "large-overviews",
-            "Large buttons for Calendar and Tasks",
-            tiles.overviews,
-            true,
+            "Large buttons for Home, Calendar and Tasks",
+            tiles.has_large(),
+            tiles.has_any(),
             |prefs, on| {
                 prefs.tiles.overviews = on;
             },
@@ -415,6 +440,7 @@ fn draw_tiles() -> Vec<AnyElement> {
                 prefs.tiles.favorites = on;
             },
         ),
+        row("Style of large buttons", style).into_any_element(),
         switch(
             "large-counts",
             "Numbers on large buttons",
@@ -422,6 +448,15 @@ fn draw_tiles() -> Vec<AnyElement> {
             any,
             |prefs, on| {
                 prefs.tiles.counts = on;
+            },
+        ),
+        switch(
+            "large-next",
+            "Next event on the Home button",
+            tiles.next,
+            tiles.has_large() && tiles.home,
+            |prefs, on| {
+                prefs.tiles.next = on;
             },
         ),
     ]
@@ -502,6 +537,34 @@ fn draw_look() -> AnyElement {
             prefs::change(cx, |prefs| prefs.appearance = appearance);
         });
     row("Theme", look).into_any_element()
+}
+
+/// How days are written, each shown with one that cannot be taken for a month.
+fn draw_dates() -> AnyElement {
+    let own = prefs::get().dates;
+    let format = ComboBox::new("date-format")
+        .items(DateFormat::ALL.map(DateFormat::sample))
+        .selected_index(DateFormat::ALL.iter().position(|one| *one == own))
+        .width(CHOICE)
+        .on_selection_changed(|index, _, cx| {
+            let format = index.and_then(|index| DateFormat::ALL.get(index).copied());
+            prefs::change(cx, |prefs| prefs.dates = format.unwrap_or_default());
+        });
+    row("Date format", format).into_any_element()
+}
+
+/// What there is to see in a new window.
+fn draw_opening() -> AnyElement {
+    let own = prefs::get().opening;
+    let opening = ComboBox::new("opening")
+        .items(Opening::ALL.map(Opening::label))
+        .selected_index(Opening::ALL.iter().position(|one| *one == own))
+        .width(CHOICE)
+        .on_selection_changed(|index, _, cx| {
+            let opening = index.and_then(|index| Opening::ALL.get(index).copied());
+            prefs::change(cx, |prefs| prefs.opening = opening.unwrap_or_default());
+        });
+    row("Quire opens with", opening).into_any_element()
 }
 
 impl SettingsView {
@@ -946,11 +1009,12 @@ impl SettingsView {
     fn draw_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let sections = match self.page {
             Page::General => vec![
-                section("Appearance", self.mark(0, vec![draw_look()])).into_any_element(),
+                section("Appearance", self.mark(0, vec![draw_look(), draw_dates()])).into_any_element(),
+                section("Opening", self.mark(2, vec![draw_opening()])).into_any_element(),
                 section(
                     "Icons",
                     self.mark(
-                        1,
+                        3,
                         vec![
                             self.draw_icon(New::Page, cx),
                             self.draw_icon(New::Entry, cx),
@@ -958,10 +1022,13 @@ impl SettingsView {
                     ),
                 )
                 .into_any_element(),
-                section("Writing", self.mark(3, vec![draw_spelling()])).into_any_element(),
+                section("Writing", self.mark(5, vec![draw_spelling()])).into_any_element(),
                 section("Updates", self.mark(UPDATES, draw_updates(cx))).into_any_element(),
             ],
-            Page::Sidebar => vec![group(self.mark(0, draw_tiles())).into_any_element()],
+            Page::Sidebar => vec![
+                section("Show in Sidebar", self.mark(0, draw_places())).into_any_element(),
+                section("Large Buttons", self.mark(3, draw_tiles())).into_any_element(),
+            ],
             Page::Fonts => {
                 let fonts =
                     [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));

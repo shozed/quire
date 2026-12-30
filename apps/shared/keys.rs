@@ -103,6 +103,7 @@ actions!(
         MovePage,
         CopyPageLink,
         MoveToTrash,
+        ShowHome,
         ShowCalendar,
         ShowTasks,
         ShowTrash,
@@ -252,7 +253,7 @@ fn commands() -> Vec<(Places, Box<dyn Action>)> {
             Reveal DuplicatePage MoveToTrash ToggleFavorite EditIcon ToggleTemplate FontSystem FontSerif FontMono
             ToggleSmallText ToggleFullWidth Import ExportMarkdown ExportHtml ExportPdf
             NewTab CloseTab CloseWindow NextTab PreviousTab ToggleSplit
-            ShowCalendar ShowTasks ShowTrash OpenSettings AddGuide CheckForUpdates OpenAbout
+            ShowHome ShowCalendar ShowTasks ShowTrash OpenSettings AddGuide CheckForUpdates OpenAbout
             FindNext FindPrevious NextMisspelt ToggleSpelling;
     };
     all.extend(if MAC {

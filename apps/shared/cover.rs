@@ -1,14 +1,17 @@
 //! Pictures that fill a place of another shape, and which part of them is seen there.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    canvas, point, prelude::*, px, size, Bounds, Corners, ImgResourceLoader, IntoElement, Pixels,
-    Resource, Size,
+    canvas, img, point, prelude::*, px, size, Bounds, Corners, Div, ImgResourceLoader, IntoElement,
+    ObjectFit, Pixels, Resource, SharedString, Size,
 };
+use quire_core::Color;
+
+use crate::theme;
 
 /// What is seen when nobody has moved it, in percent of the way along what does not fit: the top of a
 /// picture that is too tall, and the middle of one that is too wide.
@@ -64,6 +67,31 @@ pub fn filling(
         },
     )
     .size_full()
+}
+
+/// Puts a cover into the top of a card, whose corners it has to have as well.
+pub fn on_card(
+    frame: Div,
+    cover: &str,
+    at: Option<u8>,
+    root: &Path,
+    corners: Corners<Pixels>,
+) -> Div {
+    match cover.strip_prefix("color:").and_then(Color::parse) {
+        Some(color) => frame.bg(theme::ink(color).opacity(0.5)),
+        None if cover.contains("://") => frame.child(
+            img(SharedString::from(cover.to_owned()))
+                .size_full()
+                .rounded_t(corners.top_left)
+                .object_fit(ObjectFit::Cover),
+        ),
+        None => frame.child(filling(
+            root.join(cover),
+            at.map(f32::from),
+            corners,
+            Rc::default(),
+        )),
+    }
 }
 
 #[cfg(test)]

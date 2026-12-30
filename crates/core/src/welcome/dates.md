@@ -8,7 +8,7 @@ Right-click an entry with a date and choose Remind Me to be told in time, also w
 
 # Calendar and Tasks
 
-Both are at the top of the sidebar and gather what is in your databases: Calendar all that has a date, and Tasks all that has a status or a checkbox. Add, at the top, says which databases are in there. Tasks can also show the to-do lists of your pages.
+Both are at the top of the sidebar and gather what is in your databases: Calendar all that has a date, and Tasks all that has a status or a checkbox. Add, at the top, says which databases are in there. Tasks can also show the to-do lists of your pages. If a database has several dates, right-click its name in Calendar and choose with Show By which one counts.
 
 # A calendar on a page
 

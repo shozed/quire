@@ -12,6 +12,7 @@ pub mod facts;
 pub mod formula;
 pub mod front;
 pub mod history;
+pub mod home;
 pub mod html;
 pub mod icon;
 pub mod keybinds;

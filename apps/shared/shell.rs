@@ -12,6 +12,38 @@ impl Shell {
         }
     }
 
+    /// Keeps up with the time, which large buttons tell of: the calendar's has the day, and that of Home what
+    /// comes up next.
+    pub(super) fn keep_time(&mut self, cx: &mut Context<Self>) {
+        self.clock = Some(cx.spawn(async move |shell, cx| {
+            let mut before = None;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                let told = shell.update(cx, |shell, cx| {
+                    let library = shell.library.as_ref().filter(|_| shell.tiles.has_large())?;
+                    let next = match shell.tiles.has_next() {
+                        true => agenda::next(&library.read(cx).workspace),
+                        false => None,
+                    };
+                    Some((Stamp::today().date, next))
+                });
+                let Ok(told) = told else {
+                    break;
+                };
+                // The first time, it may be different from what it was when the folder was opened.
+                if before.replace(told.clone()) != Some(told) {
+                    let again = shell.update(cx, |shell, cx| {
+                        shell.stale = true;
+                        cx.notify();
+                    });
+                    if again.is_err() {
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+
     /// The second step on the way in, before the folder is opened.
     pub(super) fn set_up(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let permissions = cx.new(|cx| Permissions::new(window, cx));
@@ -89,6 +121,16 @@ impl Shell {
         if let Some(place) = tab.history.get(at).cloned() {
             tab.at = at;
             self.show(place, window, cx);
+        }
+    }
+
+    /// Tells Home which pages were open last.
+    pub(super) fn show_visits(&self, cx: &mut Context<Self>) {
+        if let Some(agenda) = &self.agenda {
+            agenda.update(cx, |agenda, cx| {
+                agenda.visits = self.settings.visits.clone();
+                cx.notify();
+            });
         }
     }
 

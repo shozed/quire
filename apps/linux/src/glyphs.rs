@@ -398,6 +398,7 @@ const STRONG: &[(&str, &[&str])] = &[
     ("disclosure.open", &["pan-down"]),
     ("doc.text", &["text-x-generic"]),
     ("folder", &["folder"]),
+    ("house", &["user-home", "go-home"]),
     ("italic", &["format-text-italic"]),
     ("link", &["insert-link"]),
     ("list.bullet", &["view-list-bullet"]),

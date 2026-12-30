@@ -13,7 +13,7 @@ impl Shell {
             _ => false,
         };
         // Another day may have begun, which the calendar's large button shows.
-        if self.tiles.overviews && self.day != tiles::today() {
+        if self.tiles.has_large() && self.day != tiles::today() {
             self.stale = true;
             cx.notify();
         }
@@ -58,7 +58,12 @@ impl Shell {
         self.palette = None;
         self.hint = None;
         self.stale = true;
-        self.page = None;
+        // It was open until now.
+        if self.page.take().is_some()
+            && let Some(id) = self.settings.page.take()
+        {
+            self.settings.visit(&id);
+        }
         self.agenda = None;
         self.page_events = None;
         // It went with the page that it was in.
@@ -70,17 +75,13 @@ impl Shell {
             side.active = false;
         }
         let tab = self.tabs.here();
-        let overview = match tab.place {
-            Place::Calendar => Some(Overview::Calendar),
-            Place::Tasks => Some(Overview::Tasks),
-            _ => None,
-        };
-        if let (Some(overview), Some(library)) = (overview, &self.library) {
-            let agenda = cx.new(|cx| Agenda::new(library.clone(), overview, cx));
+        let gathers = matches!(tab.place, Place::Home | Place::Calendar | Place::Tasks);
+        if let Some(library) = self.library.as_ref().filter(|_| gathers) {
+            let agenda = cx.new(|cx| Agenda::new(library.clone(), &tab.place, cx));
             agenda.read(cx).scroll.set_offset(at(tab.scroll));
-            let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| {
-                let AgendaEvent::Open(id) = event;
-                shell.follow_page(id, window, cx);
+            let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| match event {
+                AgendaEvent::Open(id) => shell.follow_page(id, window, cx),
+                AgendaEvent::Show(place) => shell.follow(place.clone(), window, cx),
             });
             self.page_events = Some(events);
             self.agenda = Some(agenda);
@@ -103,8 +104,10 @@ impl Shell {
             });
             self.page_events = Some(events);
             self.page = Some(page);
+            self.settings.visit(&id);
             self.settings.page = Some(id);
         }
+        self.show_visits(cx);
         self.remember_tabs();
         window.focus(&self.focus, cx);
         cx.notify();

@@ -473,6 +473,7 @@ impl Layer {
             QuickOpen,
             Back,
             Forward,
+            ShowHome,
             ShowCalendar,
             ShowTasks,
             ShowTrash,

@@ -9,7 +9,7 @@ use gpui::{
     Subscription, Window,
 };
 use gpui_winui::{CalendarView, CalendarViewSelectionMode, Date, DayOfWeek, ToggleSwitch};
-use quire_core::date::{DateRange, Remind, Repeat, Stamp};
+use quire_core::date::{typing_hint, DateRange, Remind, Repeat, Stamp};
 
 use crate::controls::{button, drop_down, field_look, text, text_box};
 use crate::field::{Field, FieldEvent};
@@ -129,8 +129,8 @@ impl Picker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let text = range.map(as_typed).unwrap_or_default();
-        let mut field = |text: &str, hint: &'static str| {
+        let text = range.map(DateRange::as_typed).unwrap_or_default();
+        let mut field = |text: &str, hint: SharedString| {
             cx.new(|cx| {
                 Field::new(text, field_look(), window, cx)
                     .placeholder(hint)
@@ -138,9 +138,9 @@ impl Picker {
             })
         };
         let (field, from, until) = (
-            field(&text, "31/01/2026, or “tomorrow”"),
-            field("", "18:00"),
-            field("", "18:00"),
+            field(&text, typing_hint().into()),
+            field("", "18:00".into()),
+            field("", "18:00".into()),
         );
         field.update(cx, |field, cx| field.caret_to_end(cx));
         let events = [
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn days_and_ranges_are_read_as_people_type_them() {
         let range = read("2026-03-01 → 2026-03-04").unwrap();
-        assert_eq!(as_typed(range), "01/03/2026 → 04/03/2026");
+        assert_eq!(DateRange::as_typed(range), "01/03/2026 → 04/03/2026");
         assert!(read("2026-03-04 → 2026-03-01").is_none());
         for text in [
             "2026-03-01/2026-03-04",
@@ -362,7 +362,7 @@ mod tests {
         ] {
             assert_eq!(read(text), Some(range), "{text}");
         }
-        assert_eq!(as_typed(read("01/03/2026").unwrap()), "01/03/2026");
+        assert_eq!(DateRange::as_typed(read("01/03/2026").unwrap()), "01/03/2026");
     }
 
     #[test]
@@ -393,16 +393,16 @@ mod tests {
             ),
         ] {
             let with = time_toggled(read(plain).unwrap());
-            assert_eq!(as_typed(with), timed);
+            assert_eq!(DateRange::as_typed(with), timed);
             // What the field shows is read back as the same.
             assert_eq!(read(timed), Some(with));
-            assert_eq!(as_typed(time_toggled(with)), plain);
+            assert_eq!(DateRange::as_typed(time_toggled(with)), plain);
         }
     }
 
     #[test]
     fn a_click_moves_the_end_or_the_start() {
-        let picked = |range: &str, date: &str| as_typed(day_picked(read(range), day(date)));
+        let picked = |range: &str, date: &str| DateRange::as_typed(day_picked(read(range), day(date)));
         assert_eq!(picked("", "05/03/2026"), "05/03/2026");
         assert_eq!(picked("01/03/2026 18:00", "05/03/2026"), "05/03/2026 18:00");
         let range = "02/03/2026 → 04/03/2026";
@@ -414,8 +414,8 @@ mod tests {
     #[test]
     fn an_end_comes_a_day_later_and_goes_again() {
         let with = end_toggled(read("31/03/2026 18:00").unwrap());
-        assert_eq!(as_typed(with), "31/03/2026 18:00 → 01/04/2026 18:00");
-        assert_eq!(as_typed(end_toggled(with)), "31/03/2026 18:00");
+        assert_eq!(DateRange::as_typed(with), "31/03/2026 18:00 → 01/04/2026 18:00");
+        assert_eq!(DateRange::as_typed(end_toggled(with)), "31/03/2026 18:00");
     }
 
     #[test]
@@ -423,15 +423,15 @@ mod tests {
         let range = read("01/03/2026 09:00 → 01/03/2026 10:00").unwrap();
         let at = |hour| NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
         assert_eq!(
-            as_typed(timed(range, at(12), false)),
+            DateRange::as_typed(timed(range, at(12), false)),
             "01/03/2026 12:00 → 01/03/2026 12:00"
         );
         assert_eq!(
-            as_typed(timed(range, at(8), true)),
+            DateRange::as_typed(timed(range, at(8), true)),
             "01/03/2026 08:00 → 01/03/2026 08:00"
         );
         assert_eq!(
-            as_typed(timed(range, at(11), true)),
+            DateRange::as_typed(timed(range, at(11), true)),
             "01/03/2026 09:00 → 01/03/2026 11:00"
         );
     }

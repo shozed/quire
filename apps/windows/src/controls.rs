@@ -244,13 +244,13 @@ pub fn strong(title: impl Into<SharedString>) -> gpui::Div {
 }
 
 /// What a page is made with, in the accent colour.
-pub fn new_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
+pub fn new_button(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
     new_frame()
         .id(id)
         .px(px(12.))
         .py(px(5.))
         .hover(|style| style.opacity(0.9))
-        .child("New")
+        .child(title)
 }
 
 /// The same for a button of two halves.
@@ -348,6 +348,8 @@ pub fn hinted_below(
     let hint = ToolTip::new(text)
         .placement(ToolTipPlacement::Bottom)
         .placement_rect(own);
+    // What the service puts around it is only as large as what is in it.
+    let on = on.w(size.width).h(size.height);
     ToolTipService::new(ElementId::Name(id.into()), hint, on).into_any_element()
 }
 

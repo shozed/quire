@@ -546,6 +546,14 @@ pub fn card() -> Hsla {
     look().card
 }
 
+/// Has it on one of its own, for which it needs a border.
+pub fn on_card<E: Styled>(it: E) -> E {
+    match adwaita() {
+        true => it.bg(card()).shadow(card_shadow()),
+        false => it.bg(card()).border_color(separator()),
+    }
+}
+
 pub fn accent() -> Hsla {
     look().accent
 }

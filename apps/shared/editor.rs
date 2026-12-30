@@ -15,7 +15,7 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 use quire_core::block::{Table, ordinal, parent, subtree, visible, written};
-use quire_core::date::Stamp;
+use quire_core::date::{self, Stamp};
 use quire_core::edit::{Document, Found, Pos, Unit, ticked};
 use quire_core::marks::Mark;
 use quire_core::query::Dialect;
@@ -1241,7 +1241,7 @@ impl Editor {
                     let choice = Choice {
                         icon: Icon::Symbol("calendar"),
                         title: title.into(),
-                        detail: date.format("%-d %B %Y").to_string().into(),
+                        detail: date::written(date).into(),
                         pick: Pick::Date(Stamp::day(date)),
                     };
                     found.push((score, choice));
@@ -1436,7 +1436,7 @@ impl Editor {
                 self.mention(&title, format!("page:{id}"));
             }
             Pick::Date(day) => {
-                let label = day.date.format("%-d %B %Y").to_string();
+                let label = date::written(day.date);
                 self.mention(&label, format!("date:{day}"));
             }
         }

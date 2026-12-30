@@ -33,22 +33,6 @@ pub fn read(text: &str) -> Option<DateRange> {
     })
 }
 
-/// The way people write a day here, and not the way files have it.
-pub fn stamp_as_typed(stamp: Stamp) -> String {
-    let day = stamp.date.format("%d/%m/%Y");
-    match stamp.time {
-        Some(time) => format!("{day} {}", time.format("%H:%M")),
-        None => day.to_string(),
-    }
-}
-
-pub fn as_typed(range: DateRange) -> String {
-    match range.end {
-        Some(end) => format!("{} → {}", stamp_as_typed(range.start), stamp_as_typed(end)),
-        None => stamp_as_typed(range.start),
-    }
-}
-
 /// Gives both ends of a range a time, or takes it away from them if the first has one.
 pub(super) fn time_toggled(range: DateRange) -> DateRange {
     let time = match range.start.time {
@@ -222,7 +206,7 @@ impl Picker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = range.map(as_typed).unwrap_or_default();
+        let text = range.map(DateRange::as_typed).unwrap_or_default();
         self.field.update(cx, |field, cx| field.set_text(&text, cx));
         self.show(range, cx);
         self.tell(DateEvent::Picked, window, cx);

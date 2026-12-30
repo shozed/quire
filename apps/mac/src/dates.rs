@@ -23,7 +23,7 @@ use objc2_app_kit::{
     NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSViewController,
 };
 use objc2_foundation::{NSNotification, NSRect, NSRectEdge, NSSize, NSString};
-use quire_core::date::{DateRange, Remind, Repeat, Stamp};
+use quire_core::date::{typing_hint, DateRange, Remind, Repeat, Stamp};
 
 use crate::calendar::{local, moment};
 use crate::ink::rect;
@@ -62,22 +62,6 @@ pub fn read(text: &str) -> Option<DateRange> {
         start,
         end: Some(end),
     })
-}
-
-/// The way people write a day here, and not the way files have it.
-pub fn stamp_as_typed(stamp: Stamp) -> String {
-    let day = stamp.date.format("%d/%m/%Y");
-    match stamp.time {
-        Some(time) => format!("{day} {}", time.format("%H:%M")),
-        None => day.to_string(),
-    }
-}
-
-pub fn as_typed(range: DateRange) -> String {
-    match range.end {
-        Some(end) => format!("{} → {}", stamp_as_typed(range.start), stamp_as_typed(end)),
-        None => stamp_as_typed(range.start),
-    }
 }
 
 // ---------------------------------------------------------------- changing them
@@ -578,7 +562,7 @@ impl Picker {
         let target: &AnyObject = this.as_ref();
 
         let field = NSTextField::textFieldWithString(&NSString::new(), main);
-        field.setPlaceholderString(Some(&NSString::from_str("31/01/2026, or “tomorrow”")));
+        field.setPlaceholderString(Some(&NSString::from_str(&typing_hint())));
         // SAFETY: Both only point back weakly.
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*this))) };
         this.addSubview(&field);
@@ -725,7 +709,7 @@ impl Picker {
 
     fn write(&self, range: Option<DateRange>) {
         if let Some(parts) = self.ivars().parts.get() {
-            let text = range.map(as_typed).unwrap_or_default();
+            let text = range.map(DateRange::as_typed).unwrap_or_default();
             parts.field.setStringValue(&NSString::from_str(&text));
         }
     }
@@ -974,7 +958,7 @@ mod tests {
     #[test]
     fn days_and_ranges_are_read_as_people_type_them() {
         let range = read("2026-03-01 → 2026-03-04").unwrap();
-        assert_eq!(as_typed(range), "01/03/2026 → 04/03/2026");
+        assert_eq!(DateRange::as_typed(range), "01/03/2026 → 04/03/2026");
         assert!(read("2026-03-04 → 2026-03-01").is_none());
         for text in [
             "2026-03-01/2026-03-04",
@@ -985,7 +969,7 @@ mod tests {
         ] {
             assert_eq!(read(text), Some(range), "{text}");
         }
-        assert_eq!(as_typed(read("01/03/2026").unwrap()), "01/03/2026");
+        assert_eq!(DateRange::as_typed(read("01/03/2026").unwrap()), "01/03/2026");
     }
 
     #[test]
@@ -1016,16 +1000,16 @@ mod tests {
             ),
         ] {
             let with = time_toggled(read(plain).unwrap());
-            assert_eq!(as_typed(with), timed);
+            assert_eq!(DateRange::as_typed(with), timed);
             // What the field shows is read back as the same.
             assert_eq!(read(timed), Some(with));
-            assert_eq!(as_typed(time_toggled(with)), plain);
+            assert_eq!(DateRange::as_typed(time_toggled(with)), plain);
         }
     }
 
     #[test]
     fn a_click_moves_the_end_or_the_start() {
-        let picked = |range: &str, date: &str| as_typed(day_picked(read(range), day(date)));
+        let picked = |range: &str, date: &str| DateRange::as_typed(day_picked(read(range), day(date)));
         assert_eq!(picked("", "05/03/2026"), "05/03/2026");
         assert_eq!(picked("01/03/2026 18:00", "05/03/2026"), "05/03/2026 18:00");
         let range = "02/03/2026 → 04/03/2026";
@@ -1037,14 +1021,14 @@ mod tests {
             day("05/03/2026"),
             day("07/03/2026"),
         );
-        assert_eq!(as_typed(drawn), "05/03/2026 18:00 → 07/03/2026 18:00");
+        assert_eq!(DateRange::as_typed(drawn), "05/03/2026 18:00 → 07/03/2026 18:00");
     }
 
     #[test]
     fn an_end_comes_a_day_later_and_goes_again() {
         let with = end_toggled(read("31/03/2026 18:00").unwrap());
-        assert_eq!(as_typed(with), "31/03/2026 18:00 → 01/04/2026 18:00");
-        assert_eq!(as_typed(end_toggled(with)), "31/03/2026 18:00");
+        assert_eq!(DateRange::as_typed(with), "31/03/2026 18:00 → 01/04/2026 18:00");
+        assert_eq!(DateRange::as_typed(end_toggled(with)), "31/03/2026 18:00");
     }
 
     #[test]
@@ -1052,15 +1036,15 @@ mod tests {
         let range = read("01/03/2026 09:00 → 01/03/2026 10:00").unwrap();
         let at = |hour| NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
         assert_eq!(
-            as_typed(timed(range, at(12), false)),
+            DateRange::as_typed(timed(range, at(12), false)),
             "01/03/2026 12:00 → 01/03/2026 12:00"
         );
         assert_eq!(
-            as_typed(timed(range, at(8), true)),
+            DateRange::as_typed(timed(range, at(8), true)),
             "01/03/2026 08:00 → 01/03/2026 08:00"
         );
         assert_eq!(
-            as_typed(timed(range, at(11), true)),
+            DateRange::as_typed(timed(range, at(11), true)),
             "01/03/2026 09:00 → 01/03/2026 11:00"
         );
     }
