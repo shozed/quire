@@ -39,6 +39,15 @@ const ALSO: &[(&str, &str)] = &[
     ("🍆", "aubergine"),
     ("🌽", "sweetcorn"),
     ("👖", "trousers"),
+    // Easter Eggs
+    ("🫠", "luiggi"),
+    ("🇧🇷", "luiggi"),
+    ("🍞", "jace"),
+    ("🇲🇹", "jace"),
+    ("🇬🇧", "ben"),
+    ("🌱", "ben"),
+    ("🇩🇪", "ben laura leo"),
+    ("🇬🇷", "alex"),
 ];
 
 /// Names that Unicode gives in American English, and what they are in British.
