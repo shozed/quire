@@ -98,7 +98,9 @@ impl Front {
         let exact = self.entries.iter().position(|entry| entry.key == key);
         exact.or_else(|| {
             let key = key.to_lowercase();
-            self.entries.iter().position(|entry| entry.key.to_lowercase() == key)
+            self.entries
+                .iter()
+                .position(|entry| entry.key.to_lowercase() == key)
         })
     }
 
@@ -108,7 +110,10 @@ impl Front {
 
     /// The value under a key spelled just so.
     pub fn exact(&self, key: &str) -> Option<&Json> {
-        self.entries.iter().find(|entry| entry.key == key).map(|entry| &entry.value)
+        self.entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| &entry.value)
     }
 
     pub fn text(&self, key: &str) -> Option<String> {
@@ -253,7 +258,15 @@ mod tests {
     #[test]
     fn awkward_keys_and_values_survive() {
         let mut front = Front::default();
-        for key in ["Due: when?", "\"quoted\"", "- dash", "# hash", "Ünï cödé", "1st", "a "] {
+        for key in [
+            "Due: when?",
+            "\"quoted\"",
+            "- dash",
+            "# hash",
+            "Ünï cödé",
+            "1st",
+            "a ",
+        ] {
             front.set(key, json!(format!("{key}: \n---\n")));
         }
         let source = format!("{}body", front.write());
@@ -264,7 +277,11 @@ mod tests {
 
     #[test]
     fn the_space_before_the_body_stays() {
-        for source in ["---\na: 1\n---\nText\n", "---\na: 1\n---\n\nText\n", "Text\n"] {
+        for source in [
+            "---\na: 1\n---\nText\n",
+            "---\na: 1\n---\n\nText\n",
+            "Text\n",
+        ] {
             let (front, body) = Front::split(source);
             assert_eq!(front.write() + body, source);
         }

@@ -4,15 +4,16 @@ use std::sync::OnceLock;
 
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, KeyDownEvent, Render, ScrollHandle, Window, div, prelude::*, px, size,
+    div, prelude::*, px, size, AnyElement, App, Context, FocusHandle, KeyDownEvent, Render,
+    ScrollHandle, Window,
 };
 
 use crate::controls::button;
 use crate::float::{self, SurfaceAnchor};
 use crate::linux;
-use crate::theme;
 use crate::menu::MenuEntry;
 use crate::settings_window::{choice_row, group, sheet_page};
+use crate::theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Paper {
@@ -25,7 +26,14 @@ pub enum Paper {
 }
 
 impl Paper {
-    pub const ALL: [Self; 6] = [Self::A3, Self::A4, Self::A5, Self::Letter, Self::Legal, Self::Tabloid];
+    pub const ALL: [Self; 6] = [
+        Self::A3,
+        Self::A4,
+        Self::A5,
+        Self::Letter,
+        Self::Legal,
+        Self::Tabloid,
+    ];
 
     /// What it is called in the preferences.
     pub fn name(self) -> &'static str {
@@ -75,7 +83,9 @@ impl Paper {
     /// The one that is about as large, in millimetres.
     fn fitting((width, height): (f64, f64)) -> Option<Self> {
         let is_near = |points: f64, own: f64| (points / 72. * 25.4 - own).abs() < 2.;
-        Self::ALL.into_iter().find(|paper| is_near(paper.size().0, width) && is_near(paper.size().1, height))
+        Self::ALL
+            .into_iter()
+            .find(|paper| is_near(paper.size().0, width) && is_near(paper.size().1, height))
     }
 }
 
@@ -93,7 +103,11 @@ pub struct Sheet {
 
 impl Default for Sheet {
     fn default() -> Self {
-        Self { paper: None, landscape: false, text: TEXT }
+        Self {
+            paper: None,
+            landscape: false,
+            text: TEXT,
+        }
     }
 }
 
@@ -105,7 +119,11 @@ impl Sheet {
     /// The width and the height as it lies, in points.
     pub fn size(self) -> (f64, f64) {
         let (width, height) = self.paper().size();
-        if self.landscape { (height, width) } else { (width, height) }
+        if self.landscape {
+            (height, width)
+        } else {
+            (width, height)
+        }
     }
 
     /// How much larger than usual text is.
@@ -127,7 +145,14 @@ pub fn ask(last: Sheet, window: &mut Window, cx: &mut App) -> oneshot::Receiver<
     });
     let focus = view.read(cx).focus.clone();
     let height = px(if theme::adwaita() { 328. } else { 314. });
-    float::show_sheet("Export as PDF", size(px(440.), height), view, &focus, window, cx);
+    float::show_sheet(
+        "Export as PDF",
+        size(px(440.), height),
+        view,
+        &focus,
+        window,
+        cx,
+    );
     told
 }
 
@@ -159,7 +184,9 @@ impl Options {
     ) -> AnyElement {
         let now = rows.get(chosen).cloned().unwrap_or_default();
         let entries = move |_: &App| {
-            let entry = |(index, row): (usize, &String)| MenuEntry::item(row.clone()).checked(index == chosen);
+            let entry = |(index, row): (usize, &String)| {
+                MenuEntry::item(row.clone()).checked(index == chosen)
+            };
             rows.iter().enumerate().map(entry).collect()
         };
         let view = cx.entity();
@@ -170,7 +197,15 @@ impl Options {
             });
         };
         let ends = (index == 0, index + 1 == self.places.len());
-        choice_row(title, title, now.into(), ends, &self.places[index], entries, act)
+        choice_row(
+            title,
+            title,
+            now.into(),
+            ends,
+            &self.places[index],
+            entries,
+            act,
+        )
     }
 }
 
@@ -183,33 +218,73 @@ impl Render for Options {
             texts.push(sheet.text);
             texts.sort_unstable();
         }
-        let paper = Paper::ALL.iter().position(|paper| *paper == sheet.paper()).unwrap_or_default();
+        let paper = Paper::ALL
+            .iter()
+            .position(|paper| *paper == sheet.paper())
+            .unwrap_or_default();
         let papers = Paper::ALL.map(|paper| paper.label().to_owned()).into();
-        let paper = self.draw_row(0, "Paper Size", papers, paper, |sheet, index| {
-            let paper = Paper::ALL.get(index).copied();
-            // What is usual here may be another one day.
-            sheet.paper = paper.filter(|paper| sheet.paper.is_some() || *paper != Paper::usual());
-        }, cx);
+        let paper = self.draw_row(
+            0,
+            "Paper Size",
+            papers,
+            paper,
+            |sheet, index| {
+                let paper = Paper::ALL.get(index).copied();
+                // What is usual here may be another one day.
+                sheet.paper =
+                    paper.filter(|paper| sheet.paper.is_some() || *paper != Paper::usual());
+            },
+            cx,
+        );
         let ways = vec!["Portrait".to_owned(), "Landscape".to_owned()];
-        let way = self.draw_row(1, "Orientation", ways, usize::from(sheet.landscape), |sheet, index| {
-            sheet.landscape = index == 1;
-        }, cx);
-        let size = texts.iter().position(|text| *text == sheet.text).unwrap_or_default();
+        let way = self.draw_row(
+            1,
+            "Orientation",
+            ways,
+            usize::from(sheet.landscape),
+            |sheet, index| {
+                sheet.landscape = index == 1;
+            },
+            cx,
+        );
+        let size = texts
+            .iter()
+            .position(|text| *text == sheet.text)
+            .unwrap_or_default();
         let sizes = texts.iter().map(|text| format!("{text} pt")).collect();
-        let text = self.draw_row(2, "Text Size", sizes, size, move |sheet, index| {
-            sheet.text = texts.get(index).copied().unwrap_or(sheet.text);
-        }, cx);
+        let text = self.draw_row(
+            2,
+            "Text Size",
+            sizes,
+            size,
+            move |sheet, index| {
+                sheet.text = texts.get(index).copied().unwrap_or(sheet.text);
+            },
+            cx,
+        );
         let export = button("export", "Export…")
             .primary()
             .wide()
             .on_click(cx.listener(|view, _, window, cx| view.export(window, cx)));
-        let content = div().flex().flex_col().gap(px(20.)).child(group(vec![paper, way, text])).child(export);
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(group(vec![paper, way, text]))
+            .child(export);
         let enter = cx.listener(|view, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "enter" && view.focus.is_focused(window) {
                 view.export(window, cx);
             }
         });
-        sheet_page("pdf-options", "Settings", &self.focus, &self.scroll, content).on_key_down(enter)
+        sheet_page(
+            "pdf-options",
+            "Settings",
+            &self.focus,
+            &self.scroll,
+            content,
+        )
+        .on_key_down(enter)
     }
 }
 
@@ -228,7 +303,11 @@ mod tests {
         assert_eq!(Paper::fitting((216., 279.)), Some(Paper::Letter));
         assert_eq!(Paper::fitting((100., 100.)), None);
         assert_eq!(Sheet::default().scale(), 1.);
-        let lying = Sheet { paper: Some(Paper::A4), landscape: true, text: TEXT };
+        let lying = Sheet {
+            paper: Some(Paper::A4),
+            landscape: true,
+            text: TEXT,
+        };
         assert_eq!(lying.size(), (842., 595.));
     }
 }

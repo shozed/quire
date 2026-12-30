@@ -6,22 +6,30 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    AnyElement, App, BoxShadow, FontWeight, Global, Hsla, Image, ImageFormat, IntoElement, ParentElement, Pixels,
-    SharedString, Styled, Window, div, img, point, px, rgb, svg,
+    div, img, point, px, rgb, svg, AnyElement, App, BoxShadow, FontWeight, Global, Hsla, Image,
+    ImageFormat, IntoElement, ParentElement, Pixels, SharedString, Styled, Window,
 };
 use native_theme_gpui::icons::{ThemeIcons, WidgetIcons};
 use native_theme_gpui::native_theme::{
-    Color as Shade, Contrast, CornerRadius, DialogButtonOrder, Paint, Preset, ResolvedTheme, Scheme, Theme, WidgetState,
-    detect,
+    detect, Color as Shade, Contrast, CornerRadius, DialogButtonOrder, Paint, Preset,
+    ResolvedTheme, Scheme, Theme, WidgetState,
 };
-use native_theme_gpui::{ThemeSubscription, to_hsla};
-use quire_core::Color;
+use native_theme_gpui::{to_hsla, ThemeSubscription};
 use quire_core::icon::Symbol;
+use quire_core::Color;
 
-use crate::prefs::{self, Appearance};
 use crate::glyphs;
+use crate::prefs::{self, Fill};
 
 pub const BODY: Pixels = px(15.);
+/// What may not be as it was meant.
+pub const CAUTION: SystemColor = SystemColor::Caution;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Appearance {
+    Light,
+    Dark,
+}
 
 /// The colours that symbols and texts have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +98,11 @@ pub struct MenuLook {
 
 /// The first of these that has a colour at all.
 fn fill(paints: &[&Paint]) -> Option<Hsla> {
-    paints.iter().find_map(|paint| paint.fallback_color()).map(to_hsla).filter(|color| color.a > 0.)
+    paints
+        .iter()
+        .find_map(|paint| paint.fallback_color())
+        .map(to_hsla)
+        .filter(|color| color.a > 0.)
 }
 
 fn radius(corner: CornerRadius, otherwise: f32) -> Pixels {
@@ -107,12 +119,23 @@ impl Look {
         let colors = &theme.colors;
         let (window, view) = (&colors.window, &colors.view);
         let first = |shades: &[Option<Shade>], otherwise: Hsla| {
-            shades.iter().flatten().next().copied().map_or(otherwise, to_hsla)
+            shades
+                .iter()
+                .flatten()
+                .next()
+                .copied()
+                .map_or(otherwise, to_hsla)
         };
         let dark = theme.is_dark();
         let (black, white) = (gpui::black(), gpui::white());
-        let label = first(&[view.foreground, window.foreground], if dark { white } else { black });
-        let paper = first(&[view.background, window.background], if dark { black } else { white });
+        let label = first(
+            &[view.foreground, window.foreground],
+            if dark { white } else { black },
+        );
+        let paper = first(
+            &[view.background, window.background],
+            if dark { black } else { white },
+        );
         let ground = first(&[window.background], paper);
         let accent = to_hsla(colors.accent.fill);
         let metrics = &theme.layout;
@@ -122,14 +145,18 @@ impl Look {
         let chosen = menu.item(WidgetState::HOVER);
         // Rows are as tall as their text and what is around it, but no lower than can be hit.
         let text = menu.item_label(WidgetState::NONE).line_height;
-        let height = (text + row.padding.top + row.padding.bottom).max(row.min_size[1].unwrap_or(0.));
+        let height =
+            (text + row.padding.top + row.padding.bottom).max(row.min_size[1].unwrap_or(0.));
         let side = &theme.sidebar;
         let side_chosen = fill(&[&side.item(WidgetState::SELECTED).fill]);
         // Those of GNOME are plain, where the theme says that they are as strong as in its lists.
         let plain = side_chosen.is_none() || theme.preset == Preset::Adwaita;
         let side_chosen = side_chosen.filter(|_| !plain).unwrap_or(label.opacity(0.1));
         let font = native_theme_gpui::font_family(&theme.typography.body.family);
-        let faint = first(&[view.foreground_muted, window.foreground_muted], label.opacity(0.65));
+        let faint = first(
+            &[view.foreground_muted, window.foreground_muted],
+            label.opacity(0.65),
+        );
         let raised = first(&[colors.popover.background, view.background], paper);
         let side_fill = first(&[colors.sidebar.background], ground);
         let separator = first(&[window.divider, window.border], label.opacity(0.15));
@@ -156,7 +183,11 @@ impl Look {
             field: fill(&[&theme.input.field(WidgetState::NONE).fill]).unwrap_or(paper),
             stroke: label.opacity(if dark { 0.18 } else { 0.16 }),
             side_chosen,
-            side_chosen_ink: if plain { label } else { to_hsla(side.item_label(WidgetState::SELECTED).color) },
+            side_chosen_ink: if plain {
+                label
+            } else {
+                to_hsla(side.item_label(WidgetState::SELECTED).color)
+            },
             card: first(&[colors.card.background], raised),
             corner: px(metrics.corner_radius.min(8.)),
             overlay_corner: px(metrics.corner_radius_lg.clamp(metrics.corner_radius, 14.)),
@@ -178,15 +209,24 @@ impl Look {
             verb_first: theme.dialog.button_order == Some(DialogButtonOrder::PrimaryLeft),
         };
         // With more contrast the theme knows better.
-        if look.adwaita && theme.context.contrast == Contrast::Normal { look.like_libadwaita() } else { look }
+        if look.adwaita && theme.context.contrast == Contrast::Normal {
+            look.like_libadwaita()
+        } else {
+            look
+        }
     }
 
     /// With the colours and measures that are in the style sheet of libadwaita.
     fn like_libadwaita(self) -> Self {
         let dark = self.dark;
-        let pick = |light: u32, night: u32| -> Hsla { rgb(if dark { night } else { light }).into() };
+        let pick =
+            |light: u32, night: u32| -> Hsla { rgb(if dark { night } else { light }).into() };
         let ink: Hsla = rgb(0x000006).into();
-        let label = if dark { gpui::white() } else { ink.opacity(0.8) };
+        let label = if dark {
+            gpui::white()
+        } else {
+            ink.opacity(0.8)
+        };
         let faint = label.opacity(0.55);
         let ground = pick(0xfafafb, 0x222226);
         let raised = pick(0xffffff, 0x36363a);
@@ -208,7 +248,11 @@ impl Look {
             stroke: label.opacity(0.15),
             side_chosen: label.opacity(0.1),
             side_chosen_ink: label,
-            card: if dark { gpui::white().opacity(0.08) } else { gpui::white() },
+            card: if dark {
+                gpui::white().opacity(0.08)
+            } else {
+                gpui::white()
+            },
             corner: px(9.),
             overlay_corner: px(15.),
             menu: MenuLook {
@@ -230,7 +274,11 @@ impl Look {
     pub fn side_row(&self, chosen: bool) -> (Hsla, Hsla, Hsla) {
         if chosen {
             let more = self.side_chosen;
-            (more, more.blend(self.label.opacity(0.04)), more.blend(self.label.opacity(0.08)))
+            (
+                more,
+                more.blend(self.label.opacity(0.04)),
+                more.blend(self.label.opacity(0.08)),
+            )
         } else {
             (gpui::transparent_black(), hover(), pressed())
         }
@@ -257,7 +305,10 @@ impl Global for Desktop {}
 /// Reads the theme. To be called before anything else here, and once the widgets are there.
 pub fn init(icons: WidgetIcons, cx: &mut App) {
     icons.install(cx);
-    cx.set_global(Desktop { theme: Theme::from_system_or_default(), icons });
+    cx.set_global(Desktop {
+        theme: Theme::from_system_or_default(),
+        icons,
+    });
 }
 
 /// Puts the theme on, light or dark as was chosen, or as the desktop is.
@@ -275,7 +326,11 @@ pub fn dress(appearance: Option<Appearance>, cx: &mut App) {
         None => now.scheme == Scheme::Dark,
     };
     // Both are known to the widgets then, and that which came last is shown.
-    let (shown, other) = if is_dark { (&dark, &light) } else { (&light, &dark) };
+    let (shown, other) = if is_dark {
+        (&dark, &light)
+    } else {
+        (&light, &dark)
+    };
     for theme in [other, shown] {
         if let Err(error) = native_theme_gpui::apply(theme, cx) {
             eprintln!("the theme of the desktop could not be put on: {error}");
@@ -324,19 +379,37 @@ pub fn mono() -> SharedString {
     look().mono.clone()
 }
 
-/// Around what is set into a page, such as a picture or a block of code.
+pub fn serif() -> SharedString {
+    crate::linux::serif()
+}
+
+/// The family for emoji, where it has to be said.
+pub fn emoji() -> Option<SharedString> {
+    Some(crate::linux::emoji())
+}
+
+/// Around small things, such as a row that the pointer is over.
 pub fn corner() -> Pixels {
     look().corner
 }
 
-/// Around what floats over one.
+/// Around what is set into a page, such as a picture or a block of code.
+pub fn block_corner() -> Pixels {
+    corner()
+}
+
+/// Around what floats over one, and cards.
 pub fn overlay_corner() -> Pixels {
     look().overlay_corner
 }
 
 /// Whether the app is light or dark now, whatever that comes from.
 fn appearance() -> Appearance {
-    if is_dark() { Appearance::Dark } else { Appearance::Light }
+    if is_dark() {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    }
 }
 
 pub fn system_color(color: SystemColor) -> Hsla {
@@ -395,7 +468,11 @@ pub fn side() -> Hsla {
 /// The same in a window that has the keys, or has not.
 pub fn side_in(window: &Window) -> Hsla {
     let look = look();
-    if window.is_window_active() { look.side } else { look.side_behind }
+    if window.is_window_active() {
+        look.side
+    } else {
+        look.side_behind
+    }
 }
 
 /// Between the rows of a box, and beside the pages.
@@ -415,17 +492,28 @@ pub fn dim() -> Hsla {
 
 /// Around a box in a page or a dialog, and around a chosen part of a switch.
 pub fn card_shadow() -> Vec<BoxShadow> {
-    vec![shadow(0., 0., 1., 0.03), shadow(1., 3., 1., 0.07), shadow(2., 6., 2., 0.03)]
+    vec![
+        shadow(0., 0., 1., 0.03),
+        shadow(1., 3., 1., 0.07),
+        shadow(2., 6., 2., 0.03),
+    ]
 }
 
 /// Around what floats over a page.
 pub fn float_shadow() -> Vec<BoxShadow> {
-    vec![shadow(0., 0., 1., 0.05), shadow(1., 5., 1., 0.09), shadow(2., 14., 3., 0.05)]
+    vec![
+        shadow(0., 0., 1., 0.05),
+        shadow(1., 5., 1., 0.09),
+        shadow(2., 14., 3., 0.05),
+    ]
 }
 
 /// Around what has the keys, on GNOME.
 pub fn focus_ring() -> BoxShadow {
-    BoxShadow { color: accent().opacity(0.5), ..shadow(0., 0., 3., 1.) }
+    BoxShadow {
+        color: accent().opacity(0.5),
+        ..shadow(0., 0., 3., 1.)
+    }
 }
 
 fn shadow(down: f32, blur: f32, spread: f32, strength: f32) -> BoxShadow {
@@ -458,6 +546,14 @@ pub fn card() -> Hsla {
     look().card
 }
 
+/// Has it on one of its own, for which it needs a border.
+pub fn on_card<E: Styled>(it: E) -> E {
+    match adwaita() {
+        true => it.bg(card()).shadow(card_shadow()),
+        false => it.bg(card()).border_color(separator()),
+    }
+}
+
 pub fn accent() -> Hsla {
     look().accent
 }
@@ -472,6 +568,15 @@ pub fn selection() -> Hsla {
     accent().opacity(0.32)
 }
 
+/// Behind code within a line, if there is to be anything.
+pub fn code_fill() -> Option<Hsla> {
+    match prefs::get().code_fill {
+        Fill::Usual => Some(inset()),
+        Fill::Nothing => None,
+        Fill::Of(color) => Some(wash(color)),
+    }
+}
+
 /// Behind what the pointer is over.
 pub fn hover() -> Hsla {
     label().opacity(0.07)
@@ -480,6 +585,26 @@ pub fn hover() -> Hsla {
 /// Behind what is pressed, or chosen without being where the keys go.
 pub fn pressed() -> Hsla {
     label().opacity(0.12)
+}
+
+/// Where something is given another name right in its place: a text box as the others, but no higher than
+/// what is around it.
+pub fn name_box() -> gpui::Div {
+    let shape = div()
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .rounded(corner());
+    let shape = match adwaita() {
+        true => shape
+            .border_2()
+            .px(px(1.))
+            .border_color(accent().opacity(0.5)),
+        false => shape.border_1().px(px(2.)).border_color(accent()),
+    };
+    // What is under a field on GNOME is only a tint, and there may be other names behind it.
+    shape.bg(paper().blend(field())).text_color(label())
 }
 
 /// Behind code, callouts and other blocks set apart from the text.
@@ -531,6 +656,11 @@ pub fn ink_in(color: Color, appearance: Appearance) -> Hsla {
     prefs::color(color, appearance).unwrap_or_else(|| system(color, appearance))
 }
 
+/// The same for menus.
+pub fn dot(color: Color) -> Hsla {
+    ink(color)
+}
+
 pub fn wash(color: Color) -> Hsla {
     ink(color).opacity(0.18)
 }
@@ -563,9 +693,19 @@ pub fn symbol_chosen(name: &str, size: Pixels, color: Hsla) -> AnyElement {
 
 fn drawn(path: Option<SharedString>, size: Pixels, color: Hsla) -> AnyElement {
     match path {
-        Some(path) => svg().path(path).size(size).flex_none().text_color(color).into_any_element(),
+        Some(path) => svg()
+            .path(path)
+            .size(size)
+            .flex_none()
+            .text_color(color)
+            .into_any_element(),
         None => div().size(size).flex_none().into_any_element(),
     }
+}
+
+/// Text beside a symbol, or in a small box. That of other systems has to be moved to be in the middle.
+pub fn level(text: impl IntoElement) -> gpui::Div {
+    div().child(text)
 }
 
 pub fn symbol_weighted(name: &str, size: Pixels, _: FontWeight, color: SystemColor) -> AnyElement {
@@ -578,6 +718,18 @@ pub fn tick_box_inked(color: Color) -> AnyElement {
     ticked(true, ink(color))
 }
 
+/// What a task in a page has before it, and one in a list, which can be in a colour of its own.
+pub fn todo_tick(on: bool) -> AnyElement {
+    tick_box(on)
+}
+
+pub fn task_tick(on: bool, color: Color) -> AnyElement {
+    if on {
+        tick_box_inked(color)
+    } else {
+        tick_box(false)
+    }
+}
 
 /// A box to tick. A table has too many for each to be a control of its own.
 pub fn tick_box(on: bool) -> AnyElement {
@@ -585,15 +737,35 @@ pub fn tick_box(on: bool) -> AnyElement {
 }
 
 fn ticked(on: bool, fill: Hsla) -> AnyElement {
-    let (side, corner) = if adwaita() { (px(20.), px(6.)) } else { (px(18.), corner().min(px(5.))) };
-    let shape = div().size(side).flex().flex_none().items_center().justify_center().rounded(corner);
+    let (side, corner) = if adwaita() {
+        (px(20.), px(6.))
+    } else {
+        (px(18.), corner().min(px(5.)))
+    };
+    let shape = div()
+        .size(side)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(corner);
     if !on && adwaita() {
-        return shape.border_2().border_color(label().opacity(0.15)).into_any_element();
+        return shape
+            .border_2()
+            .border_color(label().opacity(0.15))
+            .into_any_element();
     }
     if !on {
-        return shape.border_1().border_color(label().opacity(0.4)).bg(field()).into_any_element();
+        return shape
+            .border_1()
+            .border_color(label().opacity(0.4))
+            .bg(field())
+            .into_any_element();
     }
-    shape.bg(fill).child(symbol_in("checkmark", side * 0.72, on_accent())).into_any_element()
+    shape
+        .bg(fill)
+        .child(symbol_in("checkmark", side * 0.72, on_accent()))
+        .into_any_element()
 }
 
 /// A symbol that was chosen for an icon, in a square of `size`.
@@ -614,7 +786,10 @@ pub fn icon(symbol: Symbol, size: Pixels) -> AnyElement {
 /// The app's own icon.
 pub fn emblem(size: Pixels) -> AnyElement {
     static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/quire.png").to_vec()))
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/quire.png").to_vec(),
+        ))
     });
     img(ICON.clone()).size(size).flex_none().into_any_element()
 }

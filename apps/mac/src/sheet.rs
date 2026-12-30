@@ -27,8 +27,14 @@ pub enum Paper {
 }
 
 impl Paper {
-    pub const ALL: [Self; 6] =
-        [Self::A3, Self::A4, Self::A5, Self::Letter, Self::Legal, Self::Tabloid];
+    pub const ALL: [Self; 6] = [
+        Self::A3,
+        Self::A4,
+        Self::A5,
+        Self::Letter,
+        Self::Legal,
+        Self::Tabloid,
+    ];
 
     /// What it is called in the preferences.
     pub fn name(self) -> &'static str {
@@ -77,7 +83,10 @@ impl Paper {
             let size = paper.size();
             (size.width - own.width).abs() + (size.height - own.height).abs()
         };
-        Self::ALL.into_iter().min_by(|one, other| apart(one).total_cmp(&apart(other))).unwrap_or(Self::A4)
+        Self::ALL
+            .into_iter()
+            .min_by(|one, other| apart(one).total_cmp(&apart(other)))
+            .unwrap_or(Self::A4)
     }
 }
 
@@ -95,7 +104,11 @@ pub struct Sheet {
 
 impl Default for Sheet {
     fn default() -> Self {
-        Self { paper: None, landscape: false, text: TEXT }
+        Self {
+            paper: None,
+            landscape: false,
+            text: TEXT,
+        }
     }
 }
 
@@ -120,14 +133,20 @@ fn pop_up(titles: &[String], chosen: usize, main: MainThreadMarker) -> Retained<
 }
 
 fn picked<T: Copy>(button: &NSPopUpButton, from: &[T]) -> Option<T> {
-    from.get(usize::try_from(button.indexOfSelectedItem()).ok()?).copied()
+    from.get(usize::try_from(button.indexOfSelectedItem()).ok()?)
+        .copied()
 }
 
 /// Asks on the window where a PDF goes, and on which sheets. Nothing if that is cancelled.
 ///
 /// To be awaited within a task of its own: AppKit tells the window at once that it is no longer the
 /// key one, which GPUI must be free to hear.
-pub async fn ask(name: &str, folder: &Path, last: Sheet, window: &NSWindow) -> Option<(PathBuf, Sheet)> {
+pub async fn ask(
+    name: &str,
+    folder: &Path,
+    last: Sheet,
+    window: &NSWindow,
+) -> Option<(PathBuf, Sheet)> {
     let main = MainThreadMarker::from(window);
     let mut texts = TEXTS.to_vec();
     if !texts.contains(&last.text) {
@@ -137,20 +156,36 @@ pub async fn ask(name: &str, folder: &Path, last: Sheet, window: &NSWindow) -> O
     }
     let place = |found: Option<usize>| found.unwrap_or_default();
     let paper = Paper::ALL.iter().position(|paper| *paper == last.paper());
-    let papers = pop_up(&Paper::ALL.map(|paper| paper.label().to_owned()), place(paper), main);
+    let papers = pop_up(
+        &Paper::ALL.map(|paper| paper.label().to_owned()),
+        place(paper),
+        main,
+    );
     let ways = ["Portrait".to_owned(), "Landscape".to_owned()];
     let ways = pop_up(&ways, usize::from(last.landscape), main);
     let sizes: Vec<String> = texts.iter().map(|text| format!("{text} pt")).collect();
-    let sizes = pop_up(&sizes, place(texts.iter().position(|text| *text == last.text)), main);
+    let sizes = pop_up(
+        &sizes,
+        place(texts.iter().position(|text| *text == last.text)),
+        main,
+    );
 
     let (told, answered) = oneshot::channel();
     let panel = NSSavePanel::savePanel(main);
     panel.setNameFieldStringValue(&NSString::from_str(name));
-    panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()))));
+    panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(
+        &folder.to_string_lossy(),
+    ))));
     #[allow(deprecated)]
-    panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&[NSString::from_str("pdf")])));
+    panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&[NSString::from_str(
+        "pdf",
+    )])));
     panel.setCanCreateDirectories(true);
-    let rows = [("Paper Size:", &papers), ("Orientation:", &ways), ("Text Size:", &sizes)];
+    let rows = [
+        ("Paper Size:", &papers),
+        ("Orientation:", &ways),
+        ("Text Size:", &sizes),
+    ];
     panel.setAccessoryView(Some(&form(&rows, main)));
     let told = Cell::new(Some(told));
     let done = RcBlock::new(move |answer: NSModalResponse| {
@@ -165,7 +200,8 @@ pub async fn ask(name: &str, folder: &Path, last: Sheet, window: &NSWindow) -> O
     let path = panel.URL()?.path()?.to_string();
     let sheet = Sheet {
         // What the Mac usually prints on may be another one day.
-        paper: picked(&papers, &Paper::ALL).filter(|paper| last.paper.is_some() || *paper != Paper::usual()),
+        paper: picked(&papers, &Paper::ALL)
+            .filter(|paper| last.paper.is_some() || *paper != Paper::usual()),
         landscape: ways.indexOfSelectedItem() == 1,
         text: picked(&sizes, &texts).unwrap_or(last.text),
     };
@@ -186,8 +222,10 @@ fn form(rows: &[(&str, &Retained<NSPopUpButton>)], main: MainThreadMarker) -> Re
     grid.setRowAlignment(NSGridRowAlignment::FirstBaseline);
     grid.setRowSpacing(8.);
     grid.setColumnSpacing(8.);
-    grid.columnAtIndex(0).setXPlacement(NSGridCellPlacement::Trailing);
-    grid.columnAtIndex(1).setXPlacement(NSGridCellPlacement::Fill);
+    grid.columnAtIndex(0)
+        .setXPlacement(NSGridCellPlacement::Trailing);
+    grid.columnAtIndex(1)
+        .setXPlacement(NSGridCellPlacement::Fill);
     let size = grid.fittingSize();
     let around = 16.;
     let all = rect(0., 0., size.width + 2. * around, size.height + 2. * around);

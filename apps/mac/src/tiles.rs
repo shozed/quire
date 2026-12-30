@@ -17,9 +17,9 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityButtonRole, NSAnimationContext, NSBezierPath, NSColor, NSColorSpace,
-    NSEvent, NSEventModifierFlags, NSGradient, NSOutlineView, NSStringDrawing, NSTableColumn, NSView,
-    NSViewBoundsDidChangeNotification, NSWindow,
+    NSAccessibility, NSAccessibilityButtonRole, NSAnimationContext, NSBezierPath, NSColor,
+    NSColorSpace, NSEvent, NSEventModifierFlags, NSGradient, NSOutlineView, NSStringDrawing,
+    NSTableColumn, NSView, NSViewBoundsDidChangeNotification, NSWindow,
 };
 use objc2_foundation::{
     NSArray, NSIndexSet, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
@@ -27,7 +27,8 @@ use objc2_foundation::{
 use objc2_quartz_core::{CAGradientLayer, CATransaction};
 use quire_core::Color;
 
-use crate::ink::{Icon, Icons, contains, rect, rounded, semibold};
+use crate::agenda::Next;
+use crate::ink::{Icon, Icons, Look, attributes, contains, rect, rounded, semibold};
 use crate::{drop_down, nesting, theme};
 
 const HEIGHT: f64 = 60.;
@@ -45,8 +46,11 @@ const SEEN: f64 = 54.;
 const RING: f64 = 3.;
 const PADDING: f64 = 10.;
 const ICON: f64 = 22.;
+/// What the icon of a card is on.
+const DISC: f64 = 24.;
 
-/// Those of favourites that have none of their own. The calendar and the tasks have two others.
+/// Those of favourites that have none of their own. The calendar and the tasks have two others, and Home is
+/// orange.
 const COLORS: [Color; 4] = [Color::Orange, Color::Green, Color::Purple, Color::Pink];
 
 /// A colour for each of these ids. It goes by the id, so that it stays when others come and go, but for as
@@ -54,8 +58,14 @@ const COLORS: [Color; 4] = [Color::Orange, Color::Green, Color::Purple, Color::P
 pub fn turns<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<Color> {
     let mut taken: Vec<Color> = Vec::new();
     for id in ids {
-        let first = id.bytes().fold(0, |sum, byte| (sum * 31 + usize::from(byte)) % 65_521);
-        let mut from = COLORS.iter().cycle().skip(first % COLORS.len()).take(COLORS.len());
+        let first = id
+            .bytes()
+            .fold(0, |sum, byte| (sum * 31 + usize::from(byte)) % 65_521);
+        let mut from = COLORS
+            .iter()
+            .cycle()
+            .skip(first % COLORS.len())
+            .take(COLORS.len());
         let free = from.find(|color| !taken.contains(color));
         taken.push(*free.unwrap_or(&COLORS[first % COLORS.len()]));
     }
@@ -71,6 +81,12 @@ pub struct Tile {
     pub count: Option<usize>,
     /// Whether it is what the window shows.
     pub open: bool,
+    /// Whether it is across all of the sidebar, above the others.
+    pub wide: bool,
+    /// What it says comes up next.
+    pub next: Option<Next>,
+    /// Whether it is grey, with its colour behind the icon only, unless it is open.
+    pub card: bool,
 }
 
 pub enum TileEvent {
@@ -99,7 +115,8 @@ thread_local! {
 
 type Height = unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSOutlineView, &AnyObject) -> f64;
 type May = unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSOutlineView, &AnyObject) -> Bool;
-type Writer = unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSOutlineView, &AnyObject) -> *mut AnyObject;
+type Writer =
+    unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSOutlineView, &AnyObject) -> *mut AnyObject;
 type View = unsafe extern "C-unwind" fn(
     &AnyObject,
     Sel,
@@ -137,11 +154,19 @@ pub fn install(
 ) {
     TILES.with_borrow_mut(|tiles| tiles.asked = Some((Rc::new(entries), Rc::new(tell))));
     let outline = nesting::outline(window);
-    let group = || outline.as_ref().map_or(0., |outline| outline.rectOfRow(1).size.height);
+    let group = || {
+        outline
+            .as_ref()
+            .map_or(0., |outline| outline.rectOfRow(1).size.height)
+    };
     let usual = group();
     THEIRS.get_or_init(|| {
         let class = AnyClass::get(c"NGSidebarReorderSource").expect("the sidebar has been made");
-        let find = |selector| class.instance_method(selector).expect("it is asked about rows");
+        let find = |selector| {
+            class
+                .instance_method(selector)
+                .expect("it is asked about rows")
+        };
         let view = find(sel!(outlineView:viewForTableColumn:item:));
         let may = find(sel!(outlineView:shouldSelectItem:));
         let writer = find(sel!(outlineView:pasteboardWriterForItem:));
@@ -155,12 +180,18 @@ pub fn install(
                 c"d@:@@".as_ptr(),
             );
             (
-                std::mem::transmute::<Imp, View>(
-                    view.set_implementation(std::mem::transmute::<View, Imp>(view_for)),
-                ),
-                std::mem::transmute::<Imp, May>(
-                    may.set_implementation(std::mem::transmute::<May, Imp>(may_select)),
-                ),
+                std::mem::transmute::<Imp, View>(view.set_implementation(std::mem::transmute::<
+                    View,
+                    Imp,
+                >(
+                    view_for
+                ))),
+                std::mem::transmute::<Imp, May>(may.set_implementation(std::mem::transmute::<
+                    May,
+                    Imp,
+                >(
+                    may_select
+                ))),
                 std::mem::transmute::<Imp, Writer>(
                     writer.set_implementation(std::mem::transmute::<Writer, Imp>(write)),
                 ),
@@ -184,7 +215,10 @@ pub fn install(
 
 /// To be called before the sidebar is filled, with the buttons of each row that has some.
 pub fn fill(rows: impl IntoIterator<Item = (&'static str, Vec<Tile>)>) {
-    let rows = rows.into_iter().map(|(id, tiles)| (key(id), tiles)).collect();
+    let rows = rows
+        .into_iter()
+        .map(|(id, tiles)| (key(id), tiles))
+        .collect();
     TILES.with_borrow_mut(|tiles| tiles.rows = rows);
 }
 
@@ -197,7 +231,7 @@ pub fn refresh(window: &NSWindow) {
         let Some(tiles) = outline.itemAtRow(row).and_then(|item| tiles_of(&item)) else {
             continue;
         };
-        let high = height_of(tiles.len());
+        let high = height_of(&tiles);
         if let Some(view) = outline.viewAtColumn_row_makeIfNecessary(0, row, false)
             && let Some(grid) = view.downcast_ref::<Grid>()
         {
@@ -207,22 +241,40 @@ pub fn refresh(window: &NSWindow) {
         if (was - high).abs() > 0.5 {
             NSAnimationContext::beginGrouping();
             NSAnimationContext::currentContext().setDuration(0.);
-            outline.noteHeightOfRowsWithIndexesChanged(&NSIndexSet::indexSetWithIndex(row as usize));
+            outline
+                .noteHeightOfRowsWithIndexesChanged(&NSIndexSet::indexSetWithIndex(row as usize));
             NSAnimationContext::endGrouping();
         }
     }
 }
 
-fn height_of(count: usize) -> f64 {
-    let rows = count.div_ceil(2) as f64;
-    rows * (HEIGHT + GAP) - GAP + 2. * AROUND
+fn height_of(tiles: &[Tile]) -> f64 {
+    let wide = tiles.first().is_some_and(|tile| tile.wide);
+    let ends = (0..tiles.len()).map(|index| place(index, tiles.len(), wide, 0.));
+    ends.fold(0., |end, place| f64::max(end, place.origin.y + place.size.height)) + AROUND
 }
 
-/// Where the button at `index` goes in a row that is `width` wide.
-fn place(index: usize, width: f64) -> NSRect {
-    let wide = (width - 2. * MARGIN - GAP) / 2.;
+/// Where one of so many buttons goes in a row that is `width` wide. With `wide`, the first is across all of
+/// it, above the others.
+fn place(index: usize, count: usize, wide: bool, width: f64) -> NSRect {
+    let full = width - 2. * MARGIN;
+    if wide && index == 0 {
+        return rect(MARGIN, AROUND, full, HEIGHT);
+    }
+    let (index, top) = match wide {
+        true => (index - 1, AROUND + HEIGHT + GAP),
+        false => (index, AROUND),
+    };
+    let half = (full - GAP) / 2.;
+    // One alone below that is as wide.
+    let own = if wide && count == 2 { full } else { half };
     let (across, down) = ((index % 2) as f64, (index / 2) as f64);
-    rect(MARGIN + across * (wide + GAP), AROUND + down * (HEIGHT + GAP), wide, HEIGHT)
+    rect(
+        MARGIN + across * (half + GAP),
+        top + down * (HEIGHT + GAP),
+        own,
+        HEIGHT,
+    )
 }
 
 unsafe extern "C-unwind" fn height(
@@ -232,11 +284,15 @@ unsafe extern "C-unwind" fn height(
     item: &AnyObject,
 ) -> f64 {
     if let Some(tiles) = tiles_of(item) {
-        return height_of(tiles.len());
+        return height_of(&tiles);
     }
     // SAFETY: NativeGPUI answers this for all of its items.
     let group: bool = unsafe { msg_send![this, outlineView: outline, isGroupItem: item] };
-    let added = if group { TILES.with_borrow(|tiles| tiles.added) } else { 0. };
+    let added = if group {
+        TILES.with_borrow(|tiles| tiles.added)
+    } else {
+        0.
+    };
     (outline.rowHeight() - added).max(1.)
 }
 
@@ -347,11 +403,21 @@ impl Grid {
         let Some(row) = (unsafe { self.superview() }) else {
             return;
         };
-        for (index, button) in self.ivars().borrow().iter().enumerate() {
-            let place = place(index, row.bounds().size.width);
+        let buttons = self.ivars().borrow();
+        let wide = buttons
+            .first()
+            .is_some_and(|button| button.ivars().tile.borrow().wide);
+        let count = buttons.len();
+        for (index, button) in buttons.iter().enumerate() {
+            let place = place(index, count, wide, row.bounds().size.width);
             let place = self.convertRect_fromView(place, Some(&row));
             // The row need not count from the top as this does.
-            let place = rect(place.origin.x, self::place(index, 0.).origin.y, place.size.width, HEIGHT);
+            let place = rect(
+                place.origin.x,
+                self::place(index, count, wide, 0.).origin.y,
+                place.size.width,
+                place.size.height,
+            );
             button.setFrame(grown(place, RING));
         }
     }
@@ -371,15 +437,29 @@ impl Grid {
         if top + 2. * MARGIN >= SEEN {
             unsafe { layer.setMask(None) };
         } else {
-            let mask = layer.mask().and_then(|mask| mask.downcast::<CAGradientLayer>().ok());
+            let mask = layer
+                .mask()
+                .and_then(|mask| mask.downcast::<CAGradientLayer>().ok());
             let mask = mask.unwrap_or_else(CAGradientLayer::new);
-            let (clear, black) = (NSColor::clearColor().CGColor(), NSColor::blackColor().CGColor());
+            let (clear, black) = (
+                NSColor::clearColor().CGColor(),
+                NSColor::blackColor().CGColor(),
+            );
             let colors: [&AnyObject; 2] = [clear.as_ref(), black.as_ref()];
             unsafe { mask.setColors(Some(&NSArray::from_slice(&colors))) };
             mask.setFrame(area);
             let share = |y: f64| (y - top) / area.size.height;
             // The layer counts from the top like the view, or from the bottom.
-            let point = |y| NSPoint::new(0.5, if layer.contentsAreFlipped() { share(y) } else { 1. - share(y) });
+            let point = |y| {
+                NSPoint::new(
+                    0.5,
+                    if layer.contentsAreFlipped() {
+                        share(y)
+                    } else {
+                        1. - share(y)
+                    },
+                )
+            };
             mask.setStartPoint(point(GONE));
             mask.setEndPoint(point(SEEN));
             unsafe { layer.setMask(Some(&mask)) };
@@ -426,11 +506,15 @@ fn follow_scrolling(outline: &NSOutlineView) {
 
 /// Fills it with a colour that white can be read on, going from one share of white in it to another.
 pub fn shine(color: &NSColor, path: &NSBezierPath, (from, to): (f64, f64), angle: f64) {
-    let own = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()).unwrap_or_else(|| color.retain());
+    let own = color
+        .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .unwrap_or_else(|| color.retain());
     let blend = |own: &Retained<NSColor>, part: f64, with: &NSColor| {
-        own.blendedColorWithFraction_ofColor(part, with).unwrap_or_else(|| own.clone())
+        own.blendedColorWithFraction_ofColor(part, with)
+            .unwrap_or_else(|| own.clone())
     };
-    let bright = 0.3 * own.redComponent() + 0.59 * own.greenComponent() + 0.11 * own.blueComponent();
+    let bright =
+        0.3 * own.redComponent() + 0.59 * own.greenComponent() + 0.11 * own.blueComponent();
     // White could hardly be read on yellow.
     let (own, less) = match bright > 0.7 {
         true => (blend(&own, 0.12, &NSColor::blackColor()), 0.2),
@@ -449,7 +533,12 @@ pub fn shine(color: &NSColor, path: &NSBezierPath, (from, to): (f64, f64), angle
 
 fn grown(area: NSRect, by: f64) -> NSRect {
     let NSRect { origin, size } = area;
-    rect(origin.x - by, origin.y - by, size.width + 2. * by, size.height + 2. * by)
+    rect(
+        origin.x - by,
+        origin.y - by,
+        size.width + 2. * by,
+        size.height + 2. * by,
+    )
 }
 
 struct ButtonIvars {
@@ -553,11 +642,16 @@ impl Button {
         let tile = self.ivars().tile.borrow();
         let title = NSString::from_str(&tile.title);
         self.setAccessibilityLabel(Some(&title));
-        let count = tile.count.map(|count| NSString::from_str(&count.to_string()));
+        let count = tile
+            .count
+            .map(|count| NSString::from_str(&count.to_string()));
+        let next = tile.next.as_ref();
+        let next = next.map(|next| NSString::from_str(&format!("{}: {}", next.when, next.title)));
+        let value = count.or(next.clone());
         // SAFETY: Text can be the value of anything.
-        unsafe { self.setAccessibilityValue(count.as_deref().map(AsRef::as_ref)) };
+        unsafe { self.setAccessibilityValue(value.as_deref().map(AsRef::as_ref)) };
         self.setAccessibilitySelected(tile.open);
-        self.setToolTip(Some(&title));
+        self.setToolTip(Some(next.as_deref().unwrap_or(&title)));
     }
 
     /// Where it is, without the ring.
@@ -566,7 +660,10 @@ impl Button {
     }
 
     fn is_over(&self, event: &NSEvent) -> bool {
-        contains(self.bounds(), self.convertPoint_fromView(event.locationInWindow(), None))
+        contains(
+            self.bounds(),
+            self.convertPoint_fromView(event.locationInWindow(), None),
+        )
     }
 
     fn press(&self, on: bool) {
@@ -593,47 +690,105 @@ impl Button {
     }
 
     fn draw(&self) {
-        let ButtonIvars { tile, pressed, icons } = self.ivars();
+        let ButtonIvars {
+            tile,
+            pressed,
+            icons,
+        } = self.ivars();
         let tile = tile.borrow();
         let round = |area: NSRect, radius| {
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, radius, radius)
         };
-        if tile.open {
-            NSColor::labelColor().colorWithAlphaComponent(0.14).setFill();
-            round(self.bounds(), RADIUS + RING).fill();
-        }
+        let faint = |part| NSColor::labelColor().colorWithAlphaComponent(part);
         let area = grown(self.bounds(), -RING);
         let path = round(area, RADIUS);
-        // Lighter towards one corner, as if there were a light above it.
-        shine(&theme::deep_color(tile.color), &path, (0.4, 0.2), 35.);
+        let filled = tile.open || !tile.card;
+        // A card says with its colour that it is open.
+        if tile.open && !tile.card {
+            faint(0.14).setFill();
+            round(self.bounds(), RADIUS + RING).fill();
+        }
+        if filled {
+            // Lighter towards one corner, as if there were a light above it.
+            shine(&theme::deep_color(tile.color), &path, (0.4, 0.2), 35.);
+        } else {
+            faint(0.09).setFill();
+            path.fill();
+        }
         if pressed.get() {
-            NSColor::blackColor().colorWithAlphaComponent(0.15).setFill();
+            let shade = match filled {
+                true => NSColor::blackColor().colorWithAlphaComponent(0.15),
+                false => faint(0.08),
+            };
+            shade.setFill();
             path.fill();
         }
 
         let white = NSColor::whiteColor();
-        let (left, right) = (area.origin.x + PADDING, area.origin.x + area.size.width - PADDING);
+        let ink = match filled {
+            true => white.clone(),
+            false => NSColor::labelColor(),
+        };
+        let (left, right) = (
+            area.origin.x + PADDING,
+            area.origin.x + area.size.width - PADDING,
+        );
         let icon = match &tile.icon {
             // Its colour is that of the button.
             Icon::Chosen(name, _) => Icon::Chosen(name.clone(), None),
             icon => icon.clone(),
         };
-        icons.draw_solid(&icon, rect(left - 1., area.origin.y + 8., ICON, ICON), 19., &white);
+        let side = if tile.card { DISC } else { ICON };
+        let top = area.origin.y + 8.;
+        if tile.card {
+            let disc = rect(left, top, DISC, DISC);
+            if !matches!(icon, Icon::Picture(_)) {
+                match tile.open {
+                    true => white.colorWithAlphaComponent(0.25).setFill(),
+                    // As it is in the menu.
+                    false => theme::page_color(tile.color).setFill(),
+                }
+                NSBezierPath::bezierPathWithOvalInRect(disc).fill();
+            }
+            icons.draw_solid(&icon, disc, 13.5, &white);
+        } else {
+            icons.draw_solid(&icon, rect(left - 1., top, ICON, ICON), 19., &white);
+        }
         if let Some(count) = tile.count {
             let count = NSString::from_str(&count.to_string());
-            let look = rounded(17., &white);
+            let look = rounded(17., &ink);
             let size = unsafe { count.sizeWithAttributes(Some(&look)) };
-            let y = area.origin.y + 8. + (ICON - size.height) / 2.;
+            let y = top + (side - size.height) / 2.;
             let at = NSPoint::new(right - size.width, y);
             unsafe { count.drawAtPoint_withAttributes(at, Some(&look)) };
         }
         let title = NSString::from_str(&tile.title);
-        let look = semibold(13., &white);
-        let high = unsafe { title.sizeWithAttributes(Some(&look)) }.height;
-        let y = area.origin.y + HEIGHT - 7. - high;
+        let look = semibold(13., &ink);
+        let size = unsafe { title.sizeWithAttributes(Some(&look)) };
+        let y = area.origin.y + area.size.height - 7. - size.height;
         // Closer to the edge than the number, so that “Calendar” fits in the narrowest sidebar.
         let wide = right + PADDING / 2. - left;
-        unsafe { title.drawInRect_withAttributes(rect(left, y, wide, high), Some(&look)) };
+        unsafe {
+            title.drawInRect_withAttributes(rect(left, y, wide, size.height), Some(&look));
+        }
+        // Across from the icon is when it is, and across from the title what.
+        if let Some(next) = &tile.next {
+            let quiet = match filled {
+                true => white.colorWithAlphaComponent(0.85),
+                false => NSColor::secondaryLabelColor(),
+            };
+            let write = |text: &str, look: &Look, middle: f64, from: f64| {
+                let text = NSString::from_str(text);
+                let size = unsafe { text.sizeWithAttributes(Some(look)) };
+                let wide = size.width.ceil().min(right - from);
+                let area = rect(right - wide, middle - size.height / 2., wide, size.height);
+                unsafe { text.drawInRect_withAttributes(area, Some(look)) };
+            };
+            let from = left + side + PADDING;
+            write(&next.when, &attributes(12., &quiet), top + side / 2., from);
+            let from = left + size.width.ceil() + 2. * PADDING;
+            write(&next.title, &attributes(12., &ink), y + size.height / 2., from);
+        }
     }
 }
 
@@ -645,7 +800,10 @@ mod tests {
     fn colours_differ_and_the_first_stay_when_the_last_goes() {
         let ids = ["a1", "b2", "c3", "d4", "e5", "f6", "g7"];
         let all = turns(ids);
-        assert!((0..COLORS.len()).all(|index| !all[..index].contains(&all[index])), "{all:?}");
+        assert!(
+            (0..COLORS.len()).all(|index| !all[..index].contains(&all[index])),
+            "{all:?}"
+        );
         assert_eq!(turns(ids[..3].iter().copied()), all[..3]);
         assert_eq!(turns(["a1"]), all[..1]);
         assert_eq!(turns(["c3"]), turns(["c3", "zz"])[..1]);
@@ -653,13 +811,49 @@ mod tests {
 
     #[test]
     fn two_go_beside_each_other_and_a_third_below() {
-        let places = [0, 1, 2].map(|index| place(index, 236.));
+        let places = [0, 1, 2].map(|index| place(index, 3, false, 236.));
         assert_eq!(places[0].origin.x, MARGIN);
         assert_eq!(places[1].origin.x + places[1].size.width, 236. - MARGIN);
-        assert_eq!(places[1].origin.x - (places[0].origin.x + places[0].size.width), GAP);
+        assert_eq!(
+            places[1].origin.x - (places[0].origin.x + places[0].size.width),
+            GAP
+        );
         assert_eq!(places[2].origin.x, MARGIN);
-        assert_eq!(places[2].origin.y + HEIGHT + AROUND, height_of(3));
-        assert_eq!(height_of(4), height_of(3));
-        assert_eq!(height_of(2), height_of(1));
+        assert_eq!(places[2].origin.y, places[0].origin.y + HEIGHT + GAP);
+    }
+
+    #[test]
+    fn a_wide_one_has_the_others_below_it() {
+        let places = [0, 1, 2].map(|index| place(index, 3, true, 236.));
+        assert_eq!(places[0].origin.x, MARGIN);
+        assert_eq!(places[0].size, NSSize::new(236. - 2. * MARGIN, HEIGHT));
+        assert_eq!(places[1].origin.y, AROUND + HEIGHT + GAP);
+        assert_eq!(places[2].origin.y, places[1].origin.y);
+        // One alone leaves no gap beside it.
+        assert_eq!(place(1, 2, true, 236.).size.width, places[0].size.width);
+    }
+
+    #[test]
+    fn a_row_is_as_high_as_what_is_in_it() {
+        let of = |count: usize, wide: bool| {
+            let tile = |index: usize| Tile {
+                id: index.to_string(),
+                title: String::new(),
+                icon: Icon::Letters(""),
+                color: Color::Red,
+                count: None,
+                open: false,
+                wide: wide && index == 0,
+                next: None,
+                card: true,
+            };
+            height_of(&(0..count).map(tile).collect::<Vec<_>>())
+        };
+        assert_eq!(of(1, false), HEIGHT + 2. * AROUND);
+        assert_eq!(of(2, false), of(1, false));
+        assert_eq!(of(3, false), of(4, false));
+        assert_eq!(of(1, true), HEIGHT + 2. * AROUND);
+        assert_eq!(of(2, true), 2. * HEIGHT + GAP + 2. * AROUND);
+        assert_eq!(of(3, true), of(2, true));
     }
 }

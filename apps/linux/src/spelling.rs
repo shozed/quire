@@ -19,6 +19,14 @@ use crate::line::Laid;
 use crate::menu::{Menu, MenuEntry};
 use crate::prefs;
 
+#[path = "../../shared/windows-linux/spelling.rs"]
+mod paired;
+pub use paired::*;
+
+#[path = "../../shared/spelling.rs"]
+mod alike;
+pub use alike::*;
+
 type Words = Rc<[Range<usize>]>;
 
 /// Texts that are asked about at once.
@@ -50,72 +58,6 @@ thread_local! {
 /// then on.
 static RIGHT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-fn right() -> MutexGuard<'static, Option<HashSet<String>>> {
-    RIGHT.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The words that are wrong in a text, if that is known by now. Otherwise the view is drawn again as soon
-/// as it is.
-fn look_up(text: &str, view: EntityId, cx: &mut App) -> Option<Words> {
-    CHECKER.with(|checker| {
-        if let Some(known) = checker.known.borrow().get(text) {
-            return Some(known.clone());
-        }
-        checker.views.borrow_mut().insert(view);
-        if checker.asked.borrow_mut().insert(text.to_owned()) {
-            checker.queue.borrow_mut().push_back(text.to_owned());
-        }
-        if !checker.busy.replace(true) {
-            cx.spawn(async move |cx| {
-                while let Some(texts) = next() {
-                    let answers = dictionaries::ask(texts.clone()).await.unwrap_or_default();
-                    for (text, answers) in texts.into_iter().zip(answers) {
-                        let words = judge(&text, &answers).1;
-                        keep(text, words);
-                    }
-                    let views = CHECKER.with(|checker| checker.views.take());
-                    cx.update(|cx| views.into_iter().for_each(|view| cx.notify(view)));
-                }
-            })
-            .detach();
-        }
-        None
-    })
-}
-
-fn next() -> Option<Vec<String>> {
-    CHECKER.with(|checker| {
-        let mut queue = checker.queue.borrow_mut();
-        // What was typed last is what is looked at.
-        let count = queue.len().min(BATCH);
-        let texts: Vec<String> = queue.drain(..count).collect();
-        checker.busy.set(!texts.is_empty());
-        (!texts.is_empty()).then_some(texts)
-    })
-}
-
-fn keep(text: String, words: Vec<Range<usize>>) {
-    CHECKER.with(|checker| {
-        // A word may have been learnt since this was asked, and all of it be asked again.
-        if checker.asked.borrow_mut().remove(&text) {
-            let mut known = checker.known.borrow_mut();
-            if known.len() >= MOST {
-                known.clear();
-            }
-            known.insert(text, words.into());
-        }
-    });
-}
-
-/// Has everything checked anew.
-fn forget() {
-    CHECKER.with(|checker| {
-        checker.known.borrow_mut().clear();
-        checker.asked.borrow_mut().clear();
-        checker.queue.borrow_mut().clear();
-    });
-}
-
 /// What there is to say about a text, from what the dictionary of each language finds wrong in it: which
 /// language it is in, by its place, and the words that are wrong. Nothing else tells the languages apart.
 fn judge(text: &str, answers: &[Vec<Range<usize>>]) -> (usize, Vec<Range<usize>>) {
@@ -124,58 +66,39 @@ fn judge(text: &str, answers: &[Vec<Range<usize>>]) -> (usize, Vec<Range<usize>>
     let wrong: Vec<Vec<Range<usize>>> = answers
         .iter()
         .map(|words| {
-            words.iter().filter(|word| !is_right(&text[(*word).clone()])).cloned().collect()
+            words
+                .iter()
+                .filter(|word| !is_right(&text[(*word).clone()]))
+                .cloned()
+                .collect()
         })
         .collect();
     // The language that it fits best. Of several, that which comes first for the user.
-    let Some((own, words)) = wrong.iter().enumerate().min_by_key(|(_, words)| words.len()) else {
+    let Some((own, words)) = wrong
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, words)| words.len())
+    else {
         return (0, Vec::new());
     };
     if text.split_whitespace().count() >= FEW {
         return (own, words.clone());
     }
     let everywhere = |word: &Range<usize>| {
-        wrong.iter().all(|words| words.iter().any(|other| other.start < word.end && word.start < other.end))
-    };
-    (own, words.iter().filter(|word| everywhere(word)).cloned().collect())
-}
-
-/// Whether a word is none that a dictionary could have: code, an equation, a link, or part of an address.
-fn is_exempt(text: &RichText, word: &Range<usize>) -> bool {
-    let styled = text.ranges().any(|(range, style)| {
-        let within = range.start < word.end && word.start < range.end;
-        within && (style.code || style.math || style.link.is_some())
-    });
-    let all = text.as_str();
-    let start = all[..word.start].rfind(char::is_whitespace).map_or(0, |at| at + 1);
-    let end = all[word.end..].find(char::is_whitespace).map_or(all.len(), |at| word.end + at);
-    let around = all.get(start..end).unwrap_or_default();
-    styled || around.contains("://") || around.contains('@') || around.starts_with("www.")
-}
-
-/// What is left of the words of a text after it has been changed: those before and after the change.
-fn carry(old: &str, words: &[Range<usize>], new: &str) -> Vec<Range<usize>> {
-    let same = |(a, b): &(char, char)| a == b;
-    let ahead: usize =
-        old.chars().zip(new.chars()).take_while(same).map(|(letter, _)| letter.len_utf8()).sum();
-    let most = old.len().min(new.len()) - ahead;
-    let mut behind = 0;
-    for (letter, _) in old.chars().rev().zip(new.chars().rev()).take_while(same) {
-        if behind + letter.len_utf8() > most {
-            break;
-        }
-        behind += letter.len_utf8();
-    }
-    let end = old.len() - behind;
-    let moved = |at: usize| at + new.len() - old.len();
-    words
-        .iter()
-        .filter_map(|word| match word {
-            _ if word.end < ahead || (word.end <= ahead && old == new) => Some(word.clone()),
-            _ if word.start > end => Some(moved(word.start)..moved(word.end)),
-            _ => None,
+        wrong.iter().all(|words| {
+            words
+                .iter()
+                .any(|other| other.start < word.end && word.start < other.end)
         })
-        .collect()
+    };
+    (
+        own,
+        words
+            .iter()
+            .filter(|word| everywhere(word))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// What is known of the spelling of the texts in a view.
@@ -187,83 +110,7 @@ impl<K> Default for Spelling<K> {
     }
 }
 
-impl<K: Eq + Hash> Spelling<K> {
-    /// The words that are wrong in a text, for the view that shows it. `typed` is where the caret is if
-    /// something was just typed there: the word that it is at may well not be finished.
-    pub fn wrong(
-        &self,
-        key: K,
-        text: &RichText,
-        typed: Option<usize>,
-        view: EntityId,
-        cx: &mut App,
-    ) -> Vec<Range<usize>> {
-        let all = text.as_str();
-        if !prefs::get().spelling || all.trim().is_empty() {
-            return Vec::new();
-        }
-        let mut before = self.0.borrow_mut();
-        let words = match look_up(all, view, cx) {
-            Some(words) => {
-                before.insert(key, (all.to_owned(), words.clone()));
-                words
-            }
-            None => match before.get(&key) {
-                Some((old, words)) => carry(old, words, all).into(),
-                None => return Vec::new(),
-            },
-        };
-        let is_typed = |word: &&Range<usize>| typed.is_some_and(|at| word.start <= at && at <= word.end);
-        let words = words.iter().filter(|word| !is_typed(word) && !is_exempt(text, word));
-        words.cloned().collect()
-    }
-}
-
-/// The word at an offset, if that is known to be wrong.
-fn wrong_at(text: &RichText, at: usize) -> Option<Range<usize>> {
-    if !prefs::get().spelling {
-        return None;
-    }
-    let known = CHECKER.with(|checker| checker.known.borrow().get(text.as_str()).cloned())?;
-    let mut words = known.iter().filter(|word| !is_exempt(text, word));
-    words.find(|word| word.start <= at && at <= word.end).cloned()
-}
-
-/// The same for the word under the pointer, in a text that is drawn there.
-pub fn wrong_under(text: &RichText, laid: &Laid, place: Point<Pixels>) -> Option<Range<usize>> {
-    let word = wrong_at(text, laid.offset_at(place))?;
-    laid.boxes(word.clone()).iter().any(|row| row.contains(&place)).then_some(word)
-}
-
-/// The first word that is wrong from an offset on, which is answered at once.
-pub fn next_wrong(text: &RichText, from: usize) -> Option<Range<usize>> {
-    let all = text.as_str();
-    let (_, words) = judge(all, &dictionaries::check(all));
-    words.into_iter().filter(|word| word.start >= from).find(|word| !is_exempt(text, word))
-}
-
-/// What the word could have been meant to be, the likeliest first.
-fn guesses(text: &str, word: &str) -> Vec<String> {
-    let answers = dictionaries::check(text);
-    let (found, _) = judge(text, &answers);
-    // Of a few words, it cannot be told for sure which language they are in.
-    let short = text.split_whitespace().count() < FEW;
-    let languages = match found {
-        found if short && found > 0 => vec![0, found],
-        _ if short && answers.len() > 1 => vec![0, 1],
-        found => vec![found],
-    };
-    let most = GUESSES / languages.len();
-    let mut all: Vec<String> = Vec::new();
-    for language in languages {
-        for guess in dictionaries::guesses(language, word).into_iter().take(most) {
-            if guess != word && !all.contains(&guess) {
-                all.push(guess);
-            }
-        }
-    }
-    all
-}
+impl<K: Eq + Hash> Spelling<K> {}
 
 /// What can be done about a word that is wrong.
 #[derive(Clone, Debug, PartialEq)]
@@ -274,21 +121,7 @@ pub enum Mend {
     Learn(String),
 }
 
-impl Mend {
-    /// Does what is not about the text itself.
-    pub fn apply(&self, cx: &mut App) {
-        match self {
-            Self::Replace(..) => return,
-            Self::Ignore(word) => _ = right().get_or_insert_default().insert(word.clone()),
-            Self::Learn(word) => {
-                right().get_or_insert_default().insert(word.clone());
-                dictionaries::learn(word);
-            }
-        }
-        forget();
-        cx.refresh_windows();
-    }
-}
+impl Mend {}
 
 /// The rows that a menu starts with on a word that is wrong.
 pub fn menu<T>(text: &RichText, word: Range<usize>, pick: impl Fn(Mend) -> T) -> Menu<T> {
@@ -317,7 +150,10 @@ mod tests {
     fn a_text_is_in_the_language_that_it_fits_best() {
         let long = "das ist ein ganzer Satz";
         let english = vec![0..3, 8..11, 12..18];
-        assert_eq!(judge(long, &[english.clone(), vec![19..23]]), (1, vec![19..23]));
+        assert_eq!(
+            judge(long, &[english.clone(), vec![19..23]]),
+            (1, vec![19..23])
+        );
         // Both fit as well, so it is in the first.
         assert_eq!(judge(long, &[vec![0..3], vec![19..23]]), (0, vec![0..3]));
         // Of a few words, those are wrong that are in no language.
@@ -331,7 +167,10 @@ mod tests {
         let old = "teh cat sta on teh mat";
         let words = [0..3, 8..11, 15..18];
         // Typed in the middle, and all after it moves along.
-        assert_eq!(carry(old, &words, "teh cat stay on teh mat"), [0..3, 16..19]);
+        assert_eq!(
+            carry(old, &words, "teh cat stay on teh mat"),
+            [0..3, 16..19]
+        );
         assert_eq!(carry(old, &words, "teh cat sta on teh mat now"), words);
         assert_eq!(carry(old, &words, "cat sta on teh mat"), [4..7, 11..14]);
         assert!(carry(old, &words, "").is_empty());

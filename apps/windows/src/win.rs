@@ -1,6 +1,7 @@
 //! What the app asks of Windows itself: notifications that come at a time, links that lead to it from other
 //! apps, and pictures of a PDF. Elsewhere, where the app is only built to be tested, none of it is there.
 
+use std::path::PathBuf;
 use std::process::Command;
 
 use chrono::NaiveDateTime;
@@ -27,10 +28,40 @@ pub fn quiet(command: &mut Command) -> &mut Command {
     command
 }
 
-#[cfg(windows)]
-pub use here::*;
+pub use crate::common::*;
+
+/// What was picked in a dialog of the system, or nothing.
+pub async fn picked<T>(
+    asked: futures::channel::oneshot::Receiver<gpui::Result<Option<T>>>,
+    _: &mut gpui::AsyncApp,
+) -> Option<T> {
+    asked.await.ok().and_then(Result::ok).flatten()
+}
+
+/// Windows Settings has a page for them.
+pub fn has_notification_settings() -> bool {
+    true
+}
+
+pub fn open_notification_settings(cx: &gpui::App) {
+    cx.open_url("ms-settings:notifications");
+}
+
+/// What shows where a file is, as menus have it.
+pub const SHOW: &str = "Show in File Explorer";
+
+pub fn documents() -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join("Documents")
+}
+
+pub fn downloads() -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join("Downloads")
+}
+
 #[cfg(not(windows))]
 pub use elsewhere::*;
+#[cfg(windows)]
+pub use here::*;
 
 #[cfg(windows)]
 mod here {
@@ -47,8 +78,8 @@ mod here {
     use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
     use windows::UI::Color;
     use windows::UI::Notifications::{
-        NotificationSetting, ScheduledToastNotification, ToastNotification, ToastNotificationManager,
-        ToastNotifier,
+        NotificationSetting, ScheduledToastNotification, ToastNotification,
+        ToastNotificationManager, ToastNotifier,
     };
     use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE};
     use windows::Win32::Storage::FileSystem::{
@@ -59,7 +90,9 @@ mod here {
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
     use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
     use windows::core::{HSTRING, PCWSTR, Result};
@@ -68,7 +101,11 @@ mod here {
 
     /// What Windows knows the app by. While it is being worked on it is another, which leaves the reminders
     /// of the one that is installed alone.
-    const APP: &str = if cfg!(debug_assertions) { "Quire.Dev" } else { "Quire.Quire" };
+    const APP: &str = if cfg!(debug_assertions) {
+        "Quire.Dev"
+    } else {
+        "Quire.Quire"
+    };
     /// Kept beside the settings, as notifications take their picture from a file.
     const ICON: &[u8] = include_bytes!("../assets/quire.png");
 
@@ -78,7 +115,15 @@ mod here {
         let size = size_of_val(&value[..]) as u32;
         // SAFETY: all of them live until it returns, and the size is that of the text.
         unsafe {
-            RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, Some(value.as_ptr().cast()), size).ok()
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &key,
+                &name,
+                REG_SZ.0,
+                Some(value.as_ptr().cast()),
+                size,
+            )
+            .ok()
         }
     }
 
@@ -88,7 +133,7 @@ mod here {
         unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP)) }.ok();
         let own = format!(r"Software\Classes\AppUserModelId\{APP}");
         set(&own, "DisplayName", "Quire").ok();
-        if let Some(home) = crate::settings::home() {
+        if let Some(home) = quire_core::system::home() {
             let icon = home.join("quire.png");
             fs::create_dir_all(&home).ok();
             // An older version may have left another there.
@@ -98,14 +143,36 @@ mod here {
             }
         }
         // While it is being worked on, links go on leading to the one that is installed.
-        let Some(program) = std::env::current_exe().ok().filter(|_| !cfg!(debug_assertions)) else {
+        let Some(program) = std::env::current_exe()
+            .ok()
+            .filter(|_| !cfg!(debug_assertions))
+        else {
             return;
         };
+        // Updates leave the installer out, so Windows would go on showing the version that it had.
+        if program.with_file_name("uninstall.exe").exists() {
+            set(
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Quire",
+                "DisplayVersion",
+                crate::updates::VERSION,
+            )
+            .ok();
+        }
         let program = program.to_string_lossy();
         set(r"Software\Classes\quire", "", "URL:Quire").ok();
         set(r"Software\Classes\quire", "URL Protocol", "").ok();
-        set(r"Software\Classes\quire\DefaultIcon", "", &format!("\"{program}\",0")).ok();
-        set(r"Software\Classes\quire\shell\open\command", "", &format!("\"{program}\" \"%1\"")).ok();
+        set(
+            r"Software\Classes\quire\DefaultIcon",
+            "",
+            &format!("\"{program}\",0"),
+        )
+        .ok();
+        set(
+            r"Software\Classes\quire\shell\open\command",
+            "",
+            &format!("\"{program}\" \"%1\""),
+        )
+        .ok();
     }
 
     // ------------------------------------------------------------ notifications
@@ -152,7 +219,11 @@ mod here {
         toast.SetGroup(&group)?;
         toast.SetSuppressPopup(true)?;
         notifier()?.Show(&toast)?;
-        ToastNotificationManager::History()?.RemoveGroupedTagWithId(&tag, &group, &HSTRING::from(APP))
+        ToastNotificationManager::History()?.RemoveGroupedTagWithId(
+            &tag,
+            &group,
+            &HSTRING::from(APP),
+        )
     }
 
     fn add(notifier: &ToastNotifier, toast: &Toast) -> Result<()> {
@@ -162,7 +233,10 @@ mod here {
         };
         let escaped = |text: &str| {
             let kept: String = text.chars().filter(|letter| !letter.is_control()).collect();
-            kept.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+            kept.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
         };
         let content = XmlDocument::new()?;
         content.LoadXml(&HSTRING::from(format!(
@@ -176,7 +250,9 @@ mod here {
         let ticks = (when.timestamp() + 11_644_473_600) * 10_000_000;
         let scheduled = ScheduledToastNotification::CreateScheduledToastNotification(
             &content,
-            DateTime { UniversalTime: ticks },
+            DateTime {
+                UniversalTime: ticks,
+            },
         )?;
         notifier.AddToSchedule(&scheduled)
     }
@@ -245,7 +321,12 @@ mod here {
                     }
                     DisconnectNamedPipe(pipe.0).ok();
                     let text = String::from_utf8_lossy(&text);
-                    tell(text.lines().filter(|line| !line.is_empty()).map(str::to_owned).collect());
+                    tell(
+                        text.lines()
+                            .filter(|line| !line.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                    );
                 }
             }
         });
@@ -275,15 +356,23 @@ mod here {
             writer.FlushAsync()?.join()?;
             writer.DetachStream()?;
             source.Seek(0)?;
-            let page = PdfDocument::LoadFromStreamAsync(&source)?.join()?.GetPage(0)?;
+            let page = PdfDocument::LoadFromStreamAsync(&source)?
+                .join()?
+                .GetPage(0)?;
             let options = PdfPageRenderOptions::new()?;
             options.SetDestinationWidth(width)?;
             options.SetDestinationHeight(height)?;
-            options.SetBackgroundColor(Color { A: 0, R: 255, G: 255, B: 255 })?;
+            options.SetBackgroundColor(Color {
+                A: 0,
+                R: 255,
+                G: 255,
+                B: 255,
+            })?;
             // In high contrast it would swap colours, which are set to those of the text here anyway.
             options.SetIsIgnoringHighContrast(true)?;
             let drawn = InMemoryRandomAccessStream::new()?;
-            page.RenderWithOptionsToStreamAsync(&drawn, &options)?.join()?;
+            page.RenderWithOptionsToStreamAsync(&drawn, &options)?
+                .join()?;
             let size = drawn.Size()? as u32;
             let reader = DataReader::CreateDataReader(&drawn.GetInputStreamAt(0)?)?;
             reader.LoadAsync(size)?.join()?;

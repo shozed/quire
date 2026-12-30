@@ -117,9 +117,8 @@ pub fn patch(old: &str, blocks: &[Block]) -> String {
                 && a.kind == b.kind
                 && (a.indent, a.color, a.background) == (b.indent, b.color, b.background))
     };
-    let same = |a: &[Block], b: &[Block]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b))
-    };
+    let same =
+        |a: &[Block], b: &[Block]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b));
     if same(&before, blocks) {
         return old.to_owned();
     }
@@ -151,7 +150,11 @@ fn matches(
     /// Beyond this many comparisons only the two ends are looked at.
     const MOST: usize = 1_000_000;
     let mut out = vec![None; after.len()];
-    let head = before.iter().zip(after).take_while(|(a, b)| alike(a, b)).count();
+    let head = before
+        .iter()
+        .zip(after)
+        .take_while(|(a, b)| alike(a, b))
+        .count();
     let ends = before.iter().rev().zip(after.iter().rev());
     let tail = ends
         .take(before.len().min(after.len()) - head)
@@ -205,12 +208,22 @@ struct Patch<'a> {
 impl Patch<'_> {
     /// A block's lines as they were, and the empty ones after it.
     fn old(&self, index: usize) -> (String, String) {
-        let end = self.starts.get(index + 1).copied().unwrap_or(self.lines.len());
+        let end = self
+            .starts
+            .get(index + 1)
+            .copied()
+            .unwrap_or(self.lines.len());
         let lines = &self.lines[self.starts[index]..end];
-        let filled = lines.iter().rposition(|line| !line.trim().is_empty()).map_or(0, |at| at + 1);
+        let filled = lines
+            .iter()
+            .rposition(|line| !line.trim().is_empty())
+            .map_or(0, |at| at + 1);
         let body = lines[..filled].concat();
         let text = body.trim_end_matches(['\n', '\r']);
-        (text.to_owned(), body[text.len()..].to_owned() + &lines[filled..].concat())
+        (
+            text.to_owned(),
+            body[text.len()..].to_owned() + &lines[filled..].concat(),
+        )
     }
 
     /// The space that a new block at a level starts with, as its neighbours do.
@@ -274,7 +287,8 @@ impl Patch<'_> {
                 break;
             }
             let next = self.origins[index + 1];
-            let after = |origin: usize| (origin + 1 < self.before.len()).then(|| self.old(origin).1);
+            let after =
+                |origin: usize| (origin + 1 < self.before.len()).then(|| self.old(origin).1);
             if let (Some(this), Some(next)) = (origin, next)
                 && this + 1 == next
             {
@@ -335,13 +349,19 @@ fn lines_of(blocks: &[Block], index: usize) -> Vec<String> {
             let mut lines = flow(&block.text).into_iter();
             let mut first = lines.next().unwrap_or_default();
             // `- [/] half done` is a to-do as well in Obsidian.
-            if let Some(state) = first.strip_prefix("\\[").and_then(|rest| rest.chars().next())
+            if let Some(state) = first
+                .strip_prefix("\\[")
+                .and_then(|rest| rest.chars().next())
                 && !matches!(state, ' ' | 'x' | 'X' | '\\')
                 && first[2 + state.len_utf8()..].starts_with("\\] ")
             {
                 first = format!("[{state}]{}", &first[4 + state.len_utf8()..]);
             }
-            let inset = " ".repeat(if mark.starts_with('-') { 2 } else { mark.len() + 1 });
+            let inset = " ".repeat(if mark.starts_with('-') {
+                2
+            } else {
+                mark.len() + 1
+            });
             rest.extend(lines.map(|line| format!("{inset}{line}")));
             format!("{mark} {first}")
         }
@@ -371,7 +391,11 @@ fn lines_of(blocks: &[Block], index: usize) -> Vec<String> {
             } else {
                 rest = lines;
                 // An empty title would leave the next line to be the start.
-                let first = if first.is_empty() && !rest.is_empty() { "<br>" } else { &first };
+                let first = if first.is_empty() && !rest.is_empty() {
+                    "<br>"
+                } else {
+                    &first
+                };
                 let first = match first {
                     "<br>" => format!("<br>{}", rest.remove(0).trim_start_matches(['>', ' '])),
                     first => first.to_owned(),
@@ -417,7 +441,10 @@ fn lines_of(blocks: &[Block], index: usize) -> Vec<String> {
             format!("[{text}](page:{id})")
         }
         BlockKind::Database { id, view } => {
-            extra.insert("database".into(), view.clone().map_or(Value::Null, Value::from));
+            extra.insert(
+                "database".into(),
+                view.clone().map_or(Value::Null, Value::from),
+            );
             format!("[{text}](page:{id})")
         }
         BlockKind::Table(table) => {
@@ -426,6 +453,14 @@ fn lines_of(blocks: &[Block], index: usize) -> Vec<String> {
             }
             if table.header_column {
                 extra.insert("header_column".into(), true.into());
+            }
+            if !table.widths.is_empty() {
+                // As text, for which 33.3 is just that.
+                let widths = table
+                    .widths
+                    .iter()
+                    .map(|width| width.to_string().parse::<f64>().unwrap_or(0.));
+                extra.insert("widths".into(), widths.collect::<Vec<f64>>().into());
             }
             let mut rows = table.rows.iter().map(|row| {
                 let cells: Vec<_> = row
@@ -488,7 +523,11 @@ fn quoted(text: &RichText) -> Vec<String> {
     let whole = text.as_str();
     for (end, _) in whole.match_indices('\n').chain([(whole.len(), "")]) {
         let line = guard_edges(&write_inline(&text.slice(start..end)));
-        lines.push(if lines.is_empty() { line } else { format!("> {line}").trim_end().to_owned() });
+        lines.push(if lines.is_empty() {
+            line
+        } else {
+            format!("> {line}").trim_end().to_owned()
+        });
         start = (end + 1).min(whole.len());
     }
     lines
@@ -541,12 +580,8 @@ fn guard(text: &str) -> String {
 
 /// Space at either end of a line would be trimmed, or read as nesting.
 fn guard_edges(text: &str) -> String {
-    let entity = |space: &str| -> String {
-        space
-            .chars()
-            .map(|c| format!("&#{};", c as u32))
-            .collect()
-    };
+    let entity =
+        |space: &str| -> String { space.chars().map(|c| format!("&#{};", c as u32)).collect() };
     let body = text.trim_start();
     let start = &text[..text.len() - body.len()];
     let core = body.trim_end();
@@ -575,7 +610,9 @@ pub(crate) fn percent_decode(target: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        let hex = (bytes[at] == b'%').then(|| target.get(at + 1..at + 3)).flatten();
+        let hex = (bytes[at] == b'%')
+            .then(|| target.get(at + 1..at + 3))
+            .flatten();
         match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
             Some(code) => {
                 out.push(code);
@@ -730,7 +767,13 @@ fn wrap(pieces: &[(&str, Style)], depth: usize, out: &mut String) {
 }
 
 fn emphasize(pieces: &[(&str, Style)], out: &mut String) {
-    let marks = |style: &Style| [(style.strike, "~~"), (style.bold, "**"), (style.italic, "*")];
+    let marks = |style: &Style| {
+        [
+            (style.strike, "~~"),
+            (style.bold, "**"),
+            (style.italic, "*"),
+        ]
+    };
     let mut open = [false; 3];
     for (text, style) in pieces {
         turn(&mut open, marks(style), out);
@@ -784,7 +827,9 @@ fn escape(text: &str, out: &mut String) {
     while let Some(c) = text[at..].chars().next() {
         let rest = &text[at..];
         let next = rest[c.len_utf8()..].chars().next();
-        if c == '[' && let Some(end) = footnote(rest) {
+        if c == '['
+            && let Some(end) = footnote(rest)
+        {
             out.push_str(&rest[..end]);
             before = Some(']');
             at += end;
@@ -834,10 +879,14 @@ fn is_tag(rest: &str) -> bool {
         return false;
     };
     if rest.starts_with('!') {
-        return ["!--{", "!--col", "!--/col"].iter().any(|start| rest.starts_with(start));
+        return ["!--{", "!--col", "!--/col"]
+            .iter()
+            .any(|start| rest.starts_with(start));
     }
     let name = rest.strip_prefix('/').unwrap_or(rest);
-    let end = name.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(name.len());
+    let end = name
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(name.len());
     let known = FOREIGN.contains(&name[..end].to_ascii_lowercase().as_str())
         && name[end..].starts_with(['>', ' ', '/']);
     !known && name.starts_with(char::is_alphabetic)
@@ -880,7 +929,9 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
             continue;
         }
 
-        let nested = blocks.last().is_some_and(|last| !joins(last, body) || fresh);
+        let nested = blocks
+            .last()
+            .is_some_and(|last| !joins(last, body) || fresh);
         if nested || blocks.is_empty() {
             while levels.len() > 1 && levels.last().is_some_and(|&level| level > space) {
                 levels.pop();
@@ -915,7 +966,12 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
         }
 
         let (body, extra) = split_extra(body);
-        let color = |key: &str| extra.get(key).and_then(Value::as_str).and_then(Color::parse);
+        let color = |key: &str| {
+            extra
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(Color::parse)
+        };
         let finish = |mut block: Block| {
             block.indent = indent;
             block.color = color("color");
@@ -933,7 +989,9 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
             fresh = true;
             continue;
         }
-        if let Some(inner) = body.strip_prefix("$$").and_then(|rest| rest.strip_suffix("$$"))
+        if let Some(inner) = body
+            .strip_prefix("$$")
+            .and_then(|rest| rest.strip_suffix("$$"))
             && !inner.trim().is_empty()
             && !inner.contains("$$")
         {
@@ -947,9 +1005,7 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
             fresh = true;
             continue;
         }
-        if body.starts_with('|')
-            && lines.get(at).is_some_and(|line| is_table_rule(line))
-        {
+        if body.starts_with('|') && lines.get(at).is_some_and(|line| is_table_rule(line)) {
             let mut rows = vec![table_row(body)];
             at += 1;
             while let Some(line) = lines.get(at).filter(|line| line.trim().starts_with('|')) {
@@ -961,7 +1017,24 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
                 row.resize(width, RichText::new());
             }
             let flag = |key: &str| extra.get(key).and_then(Value::as_bool);
+            let widths = extra.get("widths").and_then(Value::as_array);
+            let widths: Vec<f32> = widths
+                .into_iter()
+                .flatten()
+                .filter_map(|share| {
+                    share
+                        .as_f64()
+                        .map(|share| share as f32)
+                        .filter(|share| *share > 0.)
+                })
+                .collect();
             let table = Table {
+                // Someone may have added a column elsewhere, where nobody knows of these.
+                widths: if widths.len() == width {
+                    widths
+                } else {
+                    Vec::new()
+                },
                 rows,
                 header_row: flag("header_row").unwrap_or(true),
                 header_column: flag("header_column").unwrap_or(false),
@@ -978,7 +1051,9 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
             {
                 let line = read_inline(line.trim());
                 match &mut last.kind {
-                    BlockKind::Callout { icon } if last.text.is_empty() && !icon.ends_with('\n') => {
+                    BlockKind::Callout { icon }
+                        if last.text.is_empty() && !icon.ends_with('\n') =>
+                    {
                         let name = CALLOUTS.iter().find(|(_, known)| *known == icon.as_str());
                         *icon = format!("{}\n", name.map_or(icon.as_str(), |(name, _)| name));
                     }
@@ -995,7 +1070,10 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
                     _ => None,
                 };
                 if let Some(level) = level {
-                    last.kind = BlockKind::Heading { level, toggle: None };
+                    last.kind = BlockKind::Heading {
+                        level,
+                        toggle: None,
+                    };
                     fresh = true;
                     continue;
                 }
@@ -1071,7 +1149,11 @@ fn split_extra(body: &str) -> (&str, Map<String, Value>) {
     let parsed = body.strip_suffix("-->").and_then(|rest| {
         let start = rest.rfind("<!--{")?;
         // Text that only looks like a comment was written with a backslash before it.
-        let slashes = rest[..start].bytes().rev().take_while(|&b| b == b'\\').count();
+        let slashes = rest[..start]
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b'\\')
+            .count();
         if slashes % 2 == 1 {
             return None;
         }
@@ -1152,12 +1234,17 @@ fn classify(body: &str, extra: &Map<String, Value>) -> Option<(BlockKind, RichTe
     }
     if let Some(rest) = body.strip_prefix('>') {
         let rest = rest.trim();
-        if let Some((icon, text)) = rest.strip_prefix("[!").and_then(|rest| rest.split_once(']')) {
+        if let Some((icon, text)) = rest
+            .strip_prefix("[!")
+            .and_then(|rest| rest.split_once(']'))
+        {
             let (fold, text) = match text.strip_prefix(['+', '-']) {
                 Some(rest) => (&text[..1], rest),
                 None => ("", text),
             };
-            let known = CALLOUTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(icon));
+            let known = CALLOUTS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(icon));
             let icon = match known {
                 Some((_, icon)) if fold.is_empty() => (*icon).to_owned(),
                 _ => format!("{icon}{fold}"),
@@ -1168,7 +1255,10 @@ fn classify(body: &str, extra: &Map<String, Value>) -> Option<(BlockKind, RichTe
     }
     if let Some((label, target)) = body.strip_prefix('!').and_then(whole_link) {
         let (label, pixels) = split_size(label);
-        let width = extra.get("width").and_then(Value::as_f64).map(|width| width as f32);
+        let width = extra
+            .get("width")
+            .and_then(Value::as_f64)
+            .map(|width| width as f32);
         let width = width.or(pixels.map(|pixels| pixels / PAGE_WIDTH));
         let source = read_target(target);
         return Some((BlockKind::Image { source, width }, read_inline(label)));
@@ -1429,9 +1519,12 @@ mod tests {
     fn round_trip(blocks: Vec<Block>) -> String {
         let source = write(&blocks);
         let back = read(&source);
-        let same = back.len() == blocks.len()
-            && back.iter().zip(&blocks).all(|(a, b)| a.same_as(b));
-        assert!(same, "wrote:\n{source}\nread back:\n{back:#?}\nexpected:\n{blocks:#?}");
+        let same =
+            back.len() == blocks.len() && back.iter().zip(&blocks).all(|(a, b)| a.same_as(b));
+        assert!(
+            same,
+            "wrote:\n{source}\nread back:\n{back:#?}\nexpected:\n{blocks:#?}"
+        );
         assert_eq!(write(&back), source, "a second write differs");
         source
     }
@@ -1448,9 +1541,22 @@ mod tests {
         table.rows[0][0] = "a | b".into();
         table.rows[1][1] = RichText::styled("bold", style(|style| style.bold = true));
         table.header_column = true;
+        table.widths = vec![33.3, 66.7];
         round_trip(vec![
-            Block::new(BlockKind::Heading { level: 1, toggle: None }, "Title"),
-            Block::new(BlockKind::Heading { level: 2, toggle: Some(false) }, "Folded"),
+            Block::new(
+                BlockKind::Heading {
+                    level: 1,
+                    toggle: None,
+                },
+                "Title",
+            ),
+            Block::new(
+                BlockKind::Heading {
+                    level: 2,
+                    toggle: Some(false),
+                },
+                "Folded",
+            ),
             Block::paragraph("inside").indented(1),
             Block::paragraph("text"),
             Block::default(),
@@ -1466,18 +1572,33 @@ mod tests {
             Block::paragraph("held").indented(1),
             Block::new(BlockKind::Quote, "said"),
             Block::new(BlockKind::Quote, "said next"),
-            Block::new(BlockKind::Callout { icon: "💡".into() }, "note"),
             Block::new(
-                BlockKind::Code { language: "rust".into() },
+                BlockKind::Callout {
+                    icon: "💡".into()
+                },
+                "note",
+            ),
+            Block::new(
+                BlockKind::Code {
+                    language: "rust".into(),
+                },
                 "fn main() {\n    let a = \"```\";\n\n}",
             ),
             Block::new(BlockKind::Equation, "e = mc^2"),
             Block::new(BlockKind::Divider, ""),
             Block::new(
-                BlockKind::Image { source: "assets/my pic (1).png".into(), width: Some(0.5) },
+                BlockKind::Image {
+                    source: "assets/my pic (1).png".into(),
+                    width: Some(0.5),
+                },
                 "caption",
             ),
-            Block::new(BlockKind::File { source: "assets/a.pdf".into() }, "a.pdf"),
+            Block::new(
+                BlockKind::File {
+                    source: "assets/a.pdf".into(),
+                },
+                "a.pdf",
+            ),
             Block::new(
                 BlockKind::Bookmark {
                     url: "https://example.com/a%20b".into(),
@@ -1487,9 +1608,18 @@ mod tests {
             ),
             Block::new(BlockKind::Table(table), ""),
             Block::new(BlockKind::Page { id: "abc".into() }, "Child"),
-            Block::new(BlockKind::Database { id: "def".into(), view: None }, "Tasks"),
             Block::new(
-                BlockKind::Database { id: "def".into(), view: Some("Board".into()) },
+                BlockKind::Database {
+                    id: "def".into(),
+                    view: None,
+                },
+                "Tasks",
+            ),
+            Block::new(
+                BlockKind::Database {
+                    id: "def".into(),
+                    view: Some("Board".into()),
+                },
                 "Tasks",
             ),
             Block::new(BlockKind::Contents, ""),
@@ -1535,7 +1665,14 @@ mod tests {
         ] {
             round_trip(vec![Block::paragraph(text)]);
         }
-        for text in ["[ ] not a todo", "[x] nor this", "- dash", "# hash", "[!x] y", " both "] {
+        for text in [
+            "[ ] not a todo",
+            "[x] nor this",
+            "- dash",
+            "# hash",
+            "[!x] y",
+            " both ",
+        ] {
             round_trip(vec![Block::new(BlockKind::Bullet, text)]);
             round_trip(vec![Block::new(BlockKind::Quote, text)]);
         }
@@ -1584,7 +1721,13 @@ mod tests {
             .collect();
         for first in &styles {
             for second in &styles {
-                for (one, two) in [("a ", "b"), ("a", " b"), (" a ", " b "), ("a", " "), (" ", "b")] {
+                for (one, two) in [
+                    ("a ", "b"),
+                    ("a", " b"),
+                    (" a ", " b "),
+                    ("a", " "),
+                    (" ", "b"),
+                ] {
                     let mut text = RichText::styled(one, first.clone());
                     text.push_str(two, second.clone());
                     let source = write_inline(&text);
@@ -1661,7 +1804,10 @@ mod tests {
                 BlockKind::Bullet,
                 BlockKind::Bullet,
                 BlockKind::Todo { checked: true },
-                BlockKind::Heading { level: 4, toggle: None },
+                BlockKind::Heading {
+                    level: 4,
+                    toggle: None
+                },
                 BlockKind::Divider,
                 BlockKind::Paragraph,
             ]
@@ -1703,46 +1849,93 @@ Second line -- 3.5 kg
 ";
         let blocks = read(source);
         let texts: Vec<&str> = blocks.iter().map(|block| block.text.as_str()).collect();
-        assert_eq!(texts[0], "Some marked text and a note[^1] with #tag, <kbd>K</kbd> and AT&T.\nSecond line -- 3.5 kg");
-        assert_eq!(texts[2..6], ["Careful\n- one\n\ntwo", "Folded\naway", "Untitled", "said\nmore"]);
+        assert_eq!(
+            texts[0],
+            "Some marked text and a note[^1] with #tag, <kbd>K</kbd> and AT&T.\nSecond line -- 3.5 kg"
+        );
+        assert_eq!(
+            texts[2..6],
+            [
+                "Careful\n- one\n\ntwo",
+                "Folded\naway",
+                "Untitled",
+                "said\nmore"
+            ]
+        );
         assert_eq!(texts[6..], ["cap", "Deep", "[/] half", "done\nmore of it"]);
         let icons = [&blocks[2], &blocks[3], &blocks[4]].map(|block| match &block.kind {
             BlockKind::Callout { icon } => callout_icon(icon),
             other => panic!("{other:?}"),
         });
         assert_eq!(icons, ["⚠️", "❓", "💡"]);
-        assert_eq!(blocks[6].kind, BlockKind::Image { source: "a.png".into(), width: Some(0.5) });
+        assert_eq!(
+            blocks[6].kind,
+            BlockKind::Image {
+                source: "a.png".into(),
+                width: Some(0.5)
+            }
+        );
         assert_eq!(write(&blocks), source);
         let kinds = |source: &str| -> Vec<BlockKind> {
             read(source).into_iter().map(|block| block.kind).collect()
         };
-        let heading = |level| BlockKind::Heading { level, toggle: None };
-        assert_eq!(kinds("One\n===\nTwo\n---\n$$x^2$$\n"), [heading(1), heading(2), BlockKind::Equation]);
+        let heading = |level| BlockKind::Heading {
+            level,
+            toggle: None,
+        };
+        assert_eq!(
+            kinds("One\n===\nTwo\n---\n$$x^2$$\n"),
+            [heading(1), heading(2), BlockKind::Equation]
+        );
     }
 
     #[test]
     fn breaks_and_marks_in_odd_places_survive() {
-        for text in ["a\n\nb", "a \nb", "a\n- b\n# c\n1. d\n> e\n===\n---", "\na", "a\n[TOC]\n```", "x==y== z", "=="] {
+        for text in [
+            "a\n\nb",
+            "a \nb",
+            "a\n- b\n# c\n1. d\n> e\n===\n---",
+            "\na",
+            "a\n[TOC]\n```",
+            "x==y== z",
+            "==",
+        ] {
             round_trip(vec![Block::paragraph(text)]);
             round_trip(vec![Block::new(BlockKind::Bullet, text)]);
             round_trip(vec![Block::new(BlockKind::Quote, text)]);
-            round_trip(vec![Block::new(BlockKind::Callout { icon: "💡".into() }, text)]);
-            round_trip(vec![Block::new(BlockKind::Heading { level: 2, toggle: None }, text)]);
+            round_trip(vec![Block::new(
+                BlockKind::Callout {
+                    icon: "💡".into()
+                },
+                text,
+            )]);
+            round_trip(vec![Block::new(
+                BlockKind::Heading {
+                    level: 2,
+                    toggle: None,
+                },
+                text,
+            )]);
         }
         for text in ["cap|300", "a\\|20x30", "|1"] {
-            let kind = |width| BlockKind::Image { source: "a.png".into(), width };
+            let kind = |width| BlockKind::Image {
+                source: "a.png".into(),
+                width,
+            };
             round_trip(vec![Block::new(kind(None), text)]);
             round_trip(vec![Block::new(kind(Some(0.5)), text)]);
         }
         for text in ["one", " one", "a=b", "two words"] {
-            let text = RichText::styled(text, style(|style| style.background = Some(Color::Yellow)));
+            let text =
+                RichText::styled(text, style(|style| style.background = Some(Color::Yellow)));
             round_trip(vec![Block::paragraph(text)]);
         }
     }
 
     #[test]
     fn only_what_changed_is_written_anew() {
-        let old = "# Title\nIntro *here*  \nline\n\n\n* star\n\t* tab\n* last\n\n3) c\n1) d\n\nEnd __b__";
+        let old =
+            "# Title\nIntro *here*  \nline\n\n\n* star\n\t* tab\n* last\n\n3) c\n1) d\n\nEnd __b__";
         let blocks = read(old);
         assert_eq!(patch(old, &blocks), old);
         let change = |index: usize, text: &str| {
@@ -1755,16 +1948,25 @@ Second line -- 3.5 kg
         assert_eq!(change(7, "Fin"), old.replace("End __b__", "Fin"));
         let mut more = blocks.clone();
         more.insert(5, Block::new(BlockKind::Bullet, "extra"));
-        assert_eq!(patch(old, &more), old.replace("* last\n", "* last\n- extra\n"));
+        assert_eq!(
+            patch(old, &more),
+            old.replace("* last\n", "* last\n- extra\n")
+        );
         more.insert(3, Block::new(BlockKind::Bullet, "deep").indented(1));
         assert_eq!(
             patch(old, &more),
-            old.replace("* star\n\t* tab\n* last\n", "* star\n\t- deep\n\t* tab\n* last\n- extra\n")
+            old.replace(
+                "* star\n\t* tab\n* last\n",
+                "* star\n\t- deep\n\t* tab\n* last\n- extra\n"
+            )
         );
         let mut fewer = blocks.clone();
         fewer.remove(0);
         fewer.truncate(3);
-        assert_eq!(patch(old, &fewer), "Intro *here*  \nline\n\n\n* star\n\t* tab");
+        assert_eq!(
+            patch(old, &fewer),
+            "Intro *here*  \nline\n\n\n* star\n\t* tab"
+        );
         // A number typed in order moves on; the rest of the line does not change.
         let list = "1. *a*\n2. __b__\n";
         let mut blocks = read(list);
@@ -1774,11 +1976,15 @@ Second line -- 3.5 kg
 
     #[test]
     fn a_patch_always_says_what_it_should() {
-        let mut old = "- a\n  - b\n  c\n\n> q\n\n1. x\ntext\n\n```\ncode\n\n```\n| a |\n|---|\n| b |\n".to_owned();
+        let mut old =
+            "- a\n  - b\n  c\n\n> q\n\n1. x\ntext\n\n```\ncode\n\n```\n| a |\n|---|\n| b |\n"
+                .to_owned();
         // A small generator that needs no crate.
         let mut seed = 7u64;
         let mut next = |below: usize| {
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
             (seed >> 33) as usize % below
         };
         let kinds = [
@@ -1787,23 +1993,34 @@ Second line -- 3.5 kg
             BlockKind::Numbered,
             BlockKind::Quote,
             BlockKind::Todo { checked: false },
-            BlockKind::Heading { level: 2, toggle: None },
+            BlockKind::Heading {
+                level: 2,
+                toggle: None,
+            },
             BlockKind::Divider,
             BlockKind::Toggle { open: true },
-            BlockKind::Callout { icon: "💡".into() },
+            BlockKind::Callout {
+                icon: "💡".into()
+            },
         ];
         for round in 0..4000 {
             let mut blocks = read(&old);
             for _ in 0..=next(2) {
                 let at = next(blocks.len() + 1);
                 let kind = kinds[next(kinds.len())].clone();
-                let text = if kind.has_text() { ["", "one", "- two", "a\nb"][next(4)] } else { "" };
+                let text = if kind.has_text() {
+                    ["", "one", "- two", "a\nb"][next(4)]
+                } else {
+                    ""
+                };
                 match next(3) {
                     0 if at < blocks.len() && blocks.len() > 3 => {
                         blocks.remove(at);
                     }
                     1 if at < blocks.len() => blocks[at] = Block::new(kind, text).indented(next(3)),
-                    _ if blocks.len() < 14 => blocks.insert(at, Block::new(kind, text).indented(next(3))),
+                    _ if blocks.len() < 14 => {
+                        blocks.insert(at, Block::new(kind, text).indented(next(3)))
+                    }
                     _ => {}
                 }
             }
@@ -1812,11 +2029,20 @@ Second line -- 3.5 kg
             let back = read(&new);
             let show = |blocks: &[Block]| -> Vec<String> {
                 let show = |block: &Block| {
-                    format!("{} {:?} {:?}", block.indent, block.kind, block.text.as_str())
+                    format!(
+                        "{} {:?} {:?}",
+                        block.indent,
+                        block.kind,
+                        block.text.as_str()
+                    )
                 };
                 blocks.iter().map(show).collect()
             };
-            assert_eq!(show(&back), show(&blocks), "round {round}, from:\n{old}\nto:\n{new}");
+            assert_eq!(
+                show(&back),
+                show(&blocks),
+                "round {round}, from:\n{old}\nto:\n{new}"
+            );
             old = new;
         }
     }

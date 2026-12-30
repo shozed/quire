@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use futures::channel::oneshot;
 use gpui::{
-    Anchor as Corner, Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Element, ElementId,
-    Entity, FocusHandle, Global, GlobalElementId, InspectorElementId, IntoElement, KeystrokeEvent, LayoutId,
-    MouseDownEvent, Pixels, Point, Render, SharedString, Size, Subscription, Window, WindowId, anchored, canvas,
-    deferred, div, ease_out_quint, point, prelude::*, px,
+    anchored, canvas, deferred, div, ease_out_quint, point, prelude::*, px, Anchor as Corner,
+    Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Element, ElementId, Entity,
+    FocusHandle, Global, GlobalElementId, InspectorElementId, IntoElement, KeystrokeEvent,
+    LayoutId, MouseDownEvent, Pixels, Point, Render, SharedString, Size, Subscription, Window,
+    WindowId,
 };
 
-use crate::controls::{self, Bar, button, text};
+use crate::controls::{self, button, text, Bar};
 use crate::keys::{self, Escape};
 use crate::menu::{self, Key, MenuEntry, OpenMenu};
 use crate::theme;
@@ -56,7 +57,10 @@ impl SurfaceAnchor {
 
 /// Draws `child` as it is, and has `anchor` know where.
 pub fn anchor(anchor: &SurfaceAnchor, child: impl IntoElement) -> Anchored {
-    Anchored { child: child.into_any_element(), anchor: anchor.clone() }
+    Anchored {
+        child: child.into_any_element(),
+        anchor: anchor.clone(),
+    }
 }
 
 pub struct Anchored {
@@ -140,15 +144,46 @@ struct Popover {
     left: Leave,
 }
 
+/// What was clicked in a dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Answer {
+    #[default]
+    Close,
+    Verb,
+    Other,
+}
+
 /// A question, or word of something.
 pub struct Dialog {
     pub title: SharedString,
     pub detail: SharedString,
     /// What to do about it. Without that, there is only something to be told.
     pub verb: Option<SharedString>,
+    /// Something else to do instead.
+    pub other: Option<SharedString>,
     pub close: SharedString,
     /// Whether Enter does it.
     pub eager: bool,
+}
+
+impl Dialog {
+    /// What Enter does before another button is chosen.
+    fn first(&self) -> Answer {
+        match self.verb {
+            Some(_) if self.eager => Answer::Verb,
+            _ => Answer::Close,
+        }
+    }
+
+    /// What there is to click, from left to right.
+    fn answers(&self) -> Vec<Answer> {
+        let verb = self.verb.iter().map(|_| Answer::Verb);
+        let other = self.other.iter().map(|_| Answer::Other);
+        match theme::look().verb_first {
+            true => verb.chain(other).chain([Answer::Close]).collect(),
+            false => [Answer::Close].into_iter().chain(other).chain(verb).collect(),
+        }
+    }
 }
 
 /// A dialog in the window that is about more than one thing, such as the settings of GNOME apps.
@@ -169,9 +204,9 @@ pub struct Layer {
     opened: usize,
     menu: Option<OpenMenu>,
     keys: Option<Subscription>,
-    dialogs: Vec<(usize, Dialog, oneshot::Sender<bool>)>,
+    dialogs: Vec<(usize, Dialog, oneshot::Sender<Answer>)>,
     /// Whether Tab has come to the button that does it, and not to the one that closes the dialog.
-    on_verb: bool,
+    on: Answer,
     /// Whether it was Tab that came to a button, which then shows it.
     tabbed: bool,
 }
@@ -194,8 +229,10 @@ impl Layer {
     }
 
     fn purge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (kept, gone): (Vec<_>, Vec<_>) =
-            self.popovers.drain(..).partition(|popover| popover.kept.strong_count() > 0);
+        let (kept, gone): (Vec<_>, Vec<_>) = self
+            .popovers
+            .drain(..)
+            .partition(|popover| popover.kept.strong_count() > 0);
         self.popovers = kept;
         for popover in gone {
             // Focus that has been moved elsewhere stays there.
@@ -208,14 +245,25 @@ impl Layer {
 
     /// A click somewhere else than in the popover called `name`, which it leaves, unless it is on another
     /// that was opened from it.
-    fn leave(&mut self, name: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave(
+        &mut self,
+        name: usize,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.menu.is_some() || !self.dialogs.is_empty() {
             return;
         }
-        let Some(index) = self.popovers.iter().position(|popover| popover.name == name) else {
+        let Some(index) = self
+            .popovers
+            .iter()
+            .position(|popover| popover.name == name)
+        else {
             return;
         };
-        let within = |popover: &Popover| popover.place.get().is_some_and(|place| place.contains(&at));
+        let within =
+            |popover: &Popover| popover.place.get().is_some_and(|place| place.contains(&at));
         if !self.popovers[index + 1..].iter().any(within) {
             let left = self.popovers[index].left.clone();
             window.defer(cx, move |window, cx| left(window, cx));
@@ -224,7 +272,11 @@ impl Layer {
 
     /// Leaves the popover that was opened last, if there is one, for windows where Escape does more without.
     pub fn escape(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let last = self.popovers.iter().rev().find(|popover| popover.kept.strong_count() > 0);
+        let last = self
+            .popovers
+            .iter()
+            .rev()
+            .find(|popover| popover.kept.strong_count() > 0);
         let left = last.map(|popover| popover.left.clone());
         let any = left.is_some();
         if let Some(left) = left {
@@ -233,7 +285,12 @@ impl Layer {
         any
     }
 
-    fn draw_popover(&self, popover: &Popover, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn draw_popover(
+        &self,
+        popover: &Popover,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let target = popover.anchor.bounds()?;
         let window_height = window.viewport_size().height;
         let (name, place) = (popover.name, popover.place.clone());
@@ -264,23 +321,32 @@ impl Layer {
                 layer.escape(window, cx);
             }))
             .track_focus(&popover.focus)
-            .on_mouse_down_out(cx.listener(move |layer, event: &MouseDownEvent, window, cx| {
-                layer.leave(name, event.position, window, cx);
-            }))
+            .on_mouse_down_out(
+                cx.listener(move |layer, event: &MouseDownEvent, window, cx| {
+                    layer.leave(name, event.position, window, cx);
+                }),
+            )
             .child(content)
             .child(measure(place));
-        let floating = anchored().anchor(corner).position(at).snap_to_window_with_margin(EDGE);
+        let floating = anchored()
+            .anchor(corner)
+            .position(at)
+            .snap_to_window_with_margin(EDGE);
         let floating = floating.child(enter(("popover-in", name), panel));
-        Some(deferred(floating).with_priority(OVER + name.min(OVER)).into_any_element())
+        Some(
+            deferred(floating)
+                .with_priority(OVER + name.min(OVER))
+                .into_any_element(),
+        )
     }
 
     /// Ends the dialog that is there.
-    fn answer(&mut self, done: bool, cx: &mut Context<Self>) {
+    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
         if !self.dialogs.is_empty() {
             let (.., tell) = self.dialogs.remove(0);
-            tell.send(done).ok();
+            tell.send(answer).ok();
         }
-        self.on_verb = self.dialogs.first().is_some_and(|(_, next, _)| next.eager);
+        self.on = self.dialogs.first().map(|(_, next, _)| next.first()).unwrap_or_default();
         self.tabbed = false;
         if self.dialogs.is_empty() {
             self.keys = None;
@@ -293,10 +359,13 @@ impl Layer {
             return;
         };
         match key {
-            "escape" => self.answer(false, cx),
-            "enter" | "space" => self.answer(self.on_verb && dialog.verb.is_some(), cx),
+            "escape" => self.answer(Answer::Close, cx),
+            "enter" | "space" => self.answer(self.on, cx),
             "tab" | "left" | "right" => {
-                self.on_verb = !self.on_verb && dialog.verb.is_some();
+                let all = dialog.answers();
+                let place = all.iter().position(|answer| *answer == self.on).unwrap_or(0);
+                let step = if key == "left" { all.len() - 1 } else { 1 };
+                self.on = all[(place + step) % all.len()];
                 self.tabbed = true;
             }
             _ => return,
@@ -306,28 +375,62 @@ impl Layer {
 
     fn draw_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (name, dialog, _) = self.dialogs.first()?;
-        let answer = |done: bool| cx.listener(move |layer: &mut Self, _: &gpui::ClickEvent, _, cx| layer.answer(done, cx));
+        let answer = |answer: Answer| {
+            cx.listener(move |layer: &mut Self, _: &gpui::ClickEvent, _, cx| layer.answer(answer, cx))
+        };
         let plain = theme::adwaita();
         let ring = |on: bool, button: controls::Button| {
-            let (round, on) = if plain { (px(14.), on && self.tabbed) } else { (theme::corner() + px(3.), on) };
-            let color = if on { theme::accent().opacity(0.6) } else { gpui::transparent_black() };
-            div().flex_1().min_w_0().when(!plain, |ring| ring.p(px(2.))).rounded(round).border_2().border_color(color).child(button)
+            let (round, on) = if plain {
+                (px(14.), on && self.tabbed)
+            } else {
+                (theme::corner() + px(3.), on)
+            };
+            let color = if on {
+                theme::accent().opacity(0.6)
+            } else {
+                gpui::transparent_black()
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(!plain, |ring| ring.p(px(2.)))
+                .rounded(round)
+                .border_2()
+                .border_color(color)
+                .child(button)
         };
-        let has_verb = dialog.verb.is_some();
-        let close = button("dialog-close", dialog.close.clone()).wide().on_click(answer(false));
-        let close = ring(!(self.on_verb && has_verb), close);
-        let verb = dialog.verb.clone().map(|verb| {
-            let verb = button("dialog-verb", verb).wide().on_click(answer(true));
-            // What Enter is not to do cannot be undone.
-            ring(self.on_verb, if dialog.eager { verb.primary() } else { verb.danger() })
+        let close = button("dialog-close", dialog.close.clone())
+            .wide()
+            .on_click(answer(Answer::Close));
+        let close = ring(self.on == Answer::Close, close);
+        let other = dialog.other.clone().map(|other| {
+            let other = button("dialog-other", other).wide().on_click(answer(Answer::Other));
+            ring(self.on == Answer::Other, other)
         });
+        let verb = dialog.verb.clone().map(|verb| {
+            let verb = button("dialog-verb", verb).wide().on_click(answer(Answer::Verb));
+            // What Enter is not to do cannot be undone.
+            ring(
+                self.on == Answer::Verb,
+                if dialog.eager {
+                    verb.primary()
+                } else {
+                    verb.danger()
+                },
+            )
+        });
+        // In the order that `answers` has them.
         let buttons: Vec<_> = match theme::look().verb_first {
-            true => verb.into_iter().chain([close]).collect(),
-            false => [close].into_iter().chain(verb).collect(),
+            true => verb.into_iter().chain(other).chain([close]).collect(),
+            false => [close].into_iter().chain(other).chain(verb).collect(),
         };
         // Both buttons are as wide as the longer needs.
         let long = dialog.verb.as_ref().is_some_and(|verb| verb.len() > 16);
-        let raised = if theme::is_dark() { theme::raised() } else { theme::ground() };
+        let raised = if theme::is_dark() {
+            theme::raised()
+        } else {
+            theme::ground()
+        };
         let panel = plate()
             .id(("dialog", *name))
             .occlude()
@@ -335,7 +438,14 @@ impl Layer {
             .max_w_full()
             .p(px(20.))
             // Beside the room that the ring takes.
-            .when(plain, |panel| panel.pt(px(32.)).px(px(22.)).pb(px(22.)).rounded(px(18.)).bg(raised))
+            .when(plain, |panel| {
+                panel
+                    .pt(px(32.))
+                    .px(px(22.))
+                    .pb(px(22.))
+                    .rounded(px(18.))
+                    .bg(raised)
+            })
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -348,14 +458,23 @@ impl Layer {
                 div()
                     .text_size(px(if plain { 19.5 } else { 17. }))
                     .line_height(px(if plain { 26. } else { 23. }))
-                    .font_weight(if plain { gpui::FontWeight::EXTRA_BOLD } else { gpui::FontWeight::BOLD })
+                    .font_weight(if plain {
+                        gpui::FontWeight::EXTRA_BOLD
+                    } else {
+                        gpui::FontWeight::BOLD
+                    })
                     .text_center()
                     .child(dialog.title.clone()),
             )
             .child(div().text_center().child(dialog.detail.clone()))
-            .child(div().flex().gap(px(if plain { 8. } else { 6. })).pt(px(8.)).children(buttons));
-        let behind = behind(window, cx)
-            .child(enter(("dialog-in", *name), panel));
+            .child(
+                div()
+                    .flex()
+                    .gap(px(if plain { 8. } else { 6. }))
+                    .pt(px(8.))
+                    .children(buttons),
+            );
+        let behind = behind(window, cx).child(enter(("dialog-in", *name), panel));
         Some(deferred(behind).with_priority(OVER * 4).into_any_element())
     }
 
@@ -371,38 +490,81 @@ impl Layer {
         let close = controls::window_button("sheet-close", "xmark", "Close", close_sheet);
         // It has the width of the button at both ends, so that its title is in the middle.
         let title = sheet.title.clone();
-        let bar = Bar { id: "sheet-bar", title, start: Vec::new(), end: vec![close], edges: (false, false) };
+        let bar = Bar {
+            id: "sheet-bar",
+            title,
+            start: Vec::new(),
+            end: vec![close],
+            edges: (false, false),
+        };
         let room = window.viewport_size().height - px(48.);
         // What the window can do besides is not for while this is there.
         let panel = stay!(
-            div(), NewPage, NewSubpage, NewFromTemplate, NewDatabase, NewTab, OpenFolder, Import, QuickOpen, Back,
-            Forward, ShowCalendar, ShowTasks, ShowTrash, OpenMainMenu, TogglePane, Undo, Redo, FindInPage, FindNext,
-            FindPrevious, NextTab, PreviousTab, MovePage, MoveToTrash, RevealInFiles, CopyPageLink, ToggleSplit, NextMisspelt,
+            div(),
+            NewPage,
+            NewSubpage,
+            NewFromTemplate,
+            NewDatabase,
+            NewTab,
+            OpenFolder,
+            Import,
+            QuickOpen,
+            Back,
+            Forward,
+            ShowHome,
+            ShowCalendar,
+            ShowTasks,
+            ShowTrash,
+            OpenMainMenu,
+            TogglePane,
+            Undo,
+            Redo,
+            FindInPage,
+            ReplaceInPage,
+            FindNext,
+            FindPrevious,
+            NextTab,
+            PreviousTab,
+            MovePage,
+            MoveToTrash,
+            Reveal,
+            CopyPageLink,
+            ToggleSplit,
+            NextMisspelt,
         );
-        let panel = panel
-            .id(("sheet", sheet.name))
-            .relative()
-            .occlude()
-            .flex()
-            .flex_col()
-            .w(sheet.size.width)
-            .max_w_full()
-            .h(sheet.size.height.min(room))
-            .overflow_hidden()
-            .rounded(px(15.))
-            .bg(theme::ground())
-            .shadow(theme::float_shadow())
-            .role(gpui::Role::Dialog)
-            .aria_label(sheet.title.clone())
-            .on_action(cx.listener(|layer, _: &keys::CloseTab, window, cx| layer.close_sheet(window, cx)))
-            .on_action(cx.listener(|layer, _: &keys::CloseWindow, window, cx| layer.close_sheet(window, cx)))
-            .on_action(cx.listener(|layer, _: &Escape, window, cx| {
-                if !layer.escape(window, cx) {
-                    layer.close_sheet(window, cx);
-                }
-            }))
-            .children(sheet.bar.then(|| controls::flat_bar(bar, px(46.), window, cx)))
-            .child(div().flex_1().min_h_0().child(sheet.view.clone()));
+        let panel =
+            panel
+                .id(("sheet", sheet.name))
+                .relative()
+                .occlude()
+                .flex()
+                .flex_col()
+                .w(sheet.size.width)
+                .max_w_full()
+                .h(sheet.size.height.min(room))
+                .overflow_hidden()
+                .rounded(px(15.))
+                .bg(theme::ground())
+                .shadow(theme::float_shadow())
+                .role(gpui::Role::Dialog)
+                .aria_label(sheet.title.clone())
+                .on_action(cx.listener(|layer, _: &keys::CloseTab, window, cx| {
+                    layer.close_sheet(window, cx)
+                }))
+                .on_action(cx.listener(|layer, _: &keys::CloseWindow, window, cx| {
+                    layer.close_sheet(window, cx)
+                }))
+                .on_action(cx.listener(|layer, _: &Escape, window, cx| {
+                    if !layer.escape(window, cx) {
+                        layer.close_sheet(window, cx);
+                    }
+                }))
+                .children(
+                    sheet
+                        .bar
+                        .then(|| controls::flat_bar(bar, px(46.), window, cx)),
+                )
+                .child(div().flex_1().min_h_0().child(sheet.view.clone()));
         let behind = behind(window, cx).child(enter(("sheet-in", sheet.name), panel));
         Some(deferred(behind).with_priority(OVER - 1).into_any_element())
     }
@@ -412,12 +574,18 @@ impl Layer {
         let levels = menu.draw(window, cx);
         // A click beside a menu does no more than close it.
         let around = div().absolute().inset_0().size_full().occlude();
-        let close = |layer: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
-            layer.close_menu(cx);
-            cx.stop_propagation();
-        };
+        let close =
+            |layer: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                layer.close_menu(cx);
+                cx.stop_propagation();
+            };
         let around = around.on_any_mouse_down(cx.listener(close));
-        let all = div().absolute().inset_0().size_full().child(around).children(levels);
+        let all = div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .child(around)
+            .children(levels);
         Some(deferred(all).with_priority(OVER * 3).into_any_element())
     }
 
@@ -440,12 +608,21 @@ impl Layer {
 impl Render for Layer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.purge(window, cx);
-        let popovers: Vec<_> =
-            self.popovers.iter().filter_map(|popover| self.draw_popover(popover, window, cx)).collect();
+        let popovers: Vec<_> = self
+            .popovers
+            .iter()
+            .filter_map(|popover| self.draw_popover(popover, window, cx))
+            .collect();
         let dialog = self.draw_dialog(window, cx);
         let menu = self.draw_menu(window, cx);
         let sheet = self.draw_sheet(window, cx);
-        div().absolute().inset_0().children(sheet).children(popovers).children(dialog).children(menu)
+        div()
+            .absolute()
+            .inset_0()
+            .children(sheet)
+            .children(popovers)
+            .children(dialog)
+            .children(menu)
     }
 }
 
@@ -480,9 +657,14 @@ pub fn measure(place: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
 }
 
 /// Lets something come in.
-pub fn enter(id: impl Into<ElementId>, panel: impl IntoElement + Styled + 'static) -> impl IntoElement {
+pub fn enter(
+    id: impl Into<ElementId>,
+    panel: impl IntoElement + Styled + 'static,
+) -> impl IntoElement {
     let motion = Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint());
-    panel.with_animation(id, motion, |panel, done| panel.opacity(0.2 + 0.8 * done).top(px(-6. * (1. - done))))
+    panel.with_animation(id, motion, |panel, done| {
+        panel.opacity(0.2 + 0.8 * done).top(px(-6. * (1. - done)))
+    })
 }
 
 /// What something floats on that is drawn within a page, and not by the layer.
@@ -492,7 +674,10 @@ pub fn card() -> gpui::Div {
 
 /// The same for what hangs on the pointer, which has to feel what is below that.
 pub fn plate() -> gpui::Div {
-    let plate = div().relative().rounded(theme::overlay_corner()).bg(theme::raised());
+    let plate = div()
+        .relative()
+        .rounded(theme::overlay_corner())
+        .bg(theme::raised());
     match theme::adwaita() {
         true => plate.shadow(theme::float_shadow()),
         false => plate.border_1().border_color(theme::stroke()).shadow_lg(),
@@ -563,7 +748,10 @@ fn show_menu(
         if window.window_handle() != owner {
             return;
         }
-        let Some(layer) = answering.upgrade().filter(|layer| layer.read(cx).menu.is_some()) else {
+        let Some(layer) = answering
+            .upgrade()
+            .filter(|layer| layer.read(cx).menu.is_some())
+        else {
             return;
         };
         cx.stop_propagation();
@@ -579,7 +767,13 @@ fn show_menu(
     });
     layer.update(cx, |layer, cx| {
         layer.opened += 1;
-        layer.menu = Some(OpenMenu::new(layer.opened, entries, at, choice, Rc::new(act)));
+        layer.menu = Some(OpenMenu::new(
+            layer.opened,
+            entries,
+            at,
+            choice,
+            Rc::new(act),
+        ));
         layer.keys = Some(keys);
         cx.notify();
     });
@@ -637,7 +831,14 @@ fn put_sheet(
         layer.close_menu(cx);
         layer.opened += 1;
         let before = layer.sheet.take().map_or(now, |sheet| sheet.before);
-        layer.sheet = Some(Sheet { name: layer.opened, title, view, size, bar, before });
+        layer.sheet = Some(Sheet {
+            name: layer.opened,
+            title,
+            view,
+            size,
+            bar,
+            before,
+        });
         cx.notify();
     });
 }
@@ -647,8 +848,8 @@ pub fn close_sheet(window: &mut Window, cx: &mut App) {
     Layer::of(window, cx).update(cx, |layer, cx| layer.close_sheet(window, cx));
 }
 
-/// Asks something, or tells it. The answer is whether it is to be done.
-pub fn ask(dialog: Dialog, window: &Window, cx: &mut App) -> oneshot::Receiver<bool> {
+/// Asks something, or tells it.
+pub fn ask(dialog: Dialog, window: &Window, cx: &mut App) -> oneshot::Receiver<Answer> {
     let (tell, answered) = oneshot::channel();
     let owner = window.window_handle();
     let layer = Layer::of(window, cx);
@@ -656,14 +857,16 @@ pub fn ask(dialog: Dialog, window: &Window, cx: &mut App) -> oneshot::Receiver<b
     let keys = cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
         if window.window_handle() == owner {
             cx.stop_propagation();
-            answering.update(cx, |layer, cx| layer.dialog_key(&event.keystroke.key, cx)).ok();
+            answering
+                .update(cx, |layer, cx| layer.dialog_key(&event.keystroke.key, cx))
+                .ok();
         }
     });
     layer.update(cx, |layer, cx| {
         layer.close_menu(cx);
         layer.opened += 1;
         if layer.dialogs.is_empty() {
-            layer.on_verb = dialog.eager;
+            layer.on = dialog.first();
             layer.tabbed = false;
             layer.keys = Some(keys);
         }
@@ -693,4 +896,9 @@ pub fn open_choice_below(
     act: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) {
     show_menu(entries, menu::below(button), true, window, cx, act);
+}
+
+/// What buttons over a picture stand on.
+pub fn plate_on_picture() -> gpui::Div {
+    plate().flex().gap_2().p(px(6.))
 }

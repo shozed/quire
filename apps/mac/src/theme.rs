@@ -7,23 +7,75 @@ use std::sync::Arc;
 
 use block2::RcBlock;
 use gpui::{
-    FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, Styled, div, img, px,
+    App, FontWeight, Hsla, ImageId, IntoElement, ParentElement, Pixels, RenderImage, SharedString,
+    Styled, div, img, px,
 };
 use image::{Frame, RgbaImage};
-use native_gpui::tokens::{self, Appearance, SymbolColor, SystemColor, sf_symbol_colored, system_color};
+use native_gpui::tokens::{self, SymbolColor, sf_symbol_colored, system_color};
+pub use native_gpui::tokens::{Appearance, SystemColor};
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSBitmapImageRep, NSButton, NSButtonType,
-    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace,
+    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn,
+    NSDeviceRGBColorSpace,
 };
 use objc2_foundation::NSSize;
 use quire_core::Color;
 use quire_core::icon::Symbol;
 
-use crate::prefs;
+use crate::prefs::{self, Fill};
 
 pub const BODY: Pixels = px(15.);
+
+/// What may not be as it was meant.
+pub const CAUTION: SystemColor = SystemColor::SystemOrange;
+
+/// The family of the system.
+pub fn font() -> SharedString {
+    tokens::system_font_family().into()
+}
+
+/// New York. The system has it for all apps, but under its own name it is only there for those who have installed
+/// it themselves.
+pub fn serif() -> SharedString {
+    ".AppleSystemUIFontSerif".into()
+}
+
+/// The family for code.
+pub fn mono() -> SharedString {
+    "Menlo".into()
+}
+
+/// Puts the app in light or in dark, or as the system is.
+pub fn dress(appearance: Option<Appearance>, _: &mut App) {
+    tokens::set_app_appearance(appearance);
+}
+
+/// Around small things, such as a row that the pointer is over.
+pub fn corner() -> Pixels {
+    px(6.)
+}
+
+/// Around what is set into a page, such as a picture or a block of code.
+pub fn block_corner() -> Pixels {
+    px(8.)
+}
+
+/// Around what floats over one, and cards.
+pub fn overlay_corner() -> Pixels {
+    px(12.)
+}
+
+/// On something in the accent colour.
+pub fn on_accent() -> Hsla {
+    gpui::white()
+}
+
+/// Text beside a symbol, or in a small box. That of other systems has to be moved to be in the middle.
+pub fn level(text: impl IntoElement) -> gpui::Div {
+    div().child(text)
+}
 
 pub fn label() -> Hsla {
     system_color(SystemColor::Label)
@@ -49,7 +101,14 @@ pub fn paper() -> Hsla {
 /// What lies over a page, which in the dark is a little lighter than it.
 pub fn raised() -> Hsla {
     let paper = paper();
-    if paper.l > 0.5 { paper } else { Hsla { l: paper.l + 0.045, ..paper } }
+    if paper.l > 0.5 {
+        paper
+    } else {
+        Hsla {
+            l: paper.l + 0.045,
+            ..paper
+        }
+    }
 }
 
 pub fn accent() -> Hsla {
@@ -65,9 +124,37 @@ pub fn hover() -> Hsla {
     label().opacity(0.06)
 }
 
+/// Where something is given another name right in its place, as in the Finder.
+pub fn name_box() -> gpui::Div {
+    let ring = gpui::BoxShadow {
+        color: system_color(SystemColor::KeyboardFocusIndicator),
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(3.),
+        inset: false,
+    };
+    let shape = div()
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(21.))
+        .px(px(3.))
+        .rounded(px(5.));
+    shape.bg(paper()).text_color(label()).shadow(vec![ring])
+}
+
 /// Behind code, callouts and other blocks set apart from the text.
 pub fn inset() -> Hsla {
     label().opacity(0.05)
+}
+
+/// Behind code within a line, if there is to be anything.
+pub fn code_fill() -> Option<Hsla> {
+    match prefs::get().code_fill {
+        Fill::Usual => Some(inset()),
+        Fill::Nothing => None,
+        Fill::Of(color) => Some(wash(color)),
+    }
 }
 
 /// What went wrong, is late, or is today. It stays red, whatever people have for red.
@@ -125,7 +212,9 @@ fn chosen_or(
 pub fn page_color(color: Color) -> Retained<NSColor> {
     let system = system(color);
     chosen_or(color, move |appearance| {
-        system.try_resolve(appearance).map_or_else(|| system.ns_color(), fixed)
+        system
+            .try_resolve(appearance)
+            .map_or_else(|| system.ns_color(), fixed)
     })
 }
 
@@ -137,7 +226,9 @@ pub fn deep_color(color: Color) -> Retained<NSColor> {
 /// The same, whatever was chosen for it in the settings.
 pub fn own_color(color: Color) -> Retained<NSColor> {
     let system = system(color);
-    system.try_resolve(Appearance::Light).map_or_else(|| system.ns_color(), fixed)
+    system
+        .try_resolve(Appearance::Light)
+        .map_or_else(|| system.ns_color(), fixed)
 }
 
 fn fixed(color: Hsla) -> Retained<NSColor> {
@@ -217,7 +308,10 @@ pub fn symbol(name: &str, size: Pixels, color: SystemColor) -> gpui::AnyElement 
 /// A circle to tick. A ticked one is as the system's are, white on the accent; the symbol by itself would
 /// only have a paler shade of it around the tick.
 pub fn tick(size: Pixels, on: bool) -> gpui::AnyElement {
-    let kind = SymbolColor::Palette(vec![SystemColor::AlternateSelectedControlText, SystemColor::ControlAccent]);
+    let kind = SymbolColor::Palette(vec![
+        SystemColor::AlternateSelectedControlText,
+        SystemColor::ControlAccent,
+    ]);
     if !on {
         return symbol("circle", size, SystemColor::TertiaryLabel);
     }
@@ -231,6 +325,19 @@ pub fn tick(size: Pixels, on: bool) -> gpui::AnyElement {
         .into_any_element()
 }
 
+/// What a task in a page has before it, and one in a list, which can be in a colour of its own.
+pub fn todo_tick(on: bool) -> gpui::AnyElement {
+    tick(px(17.), on)
+}
+
+pub fn task_tick(on: bool, color: Color) -> gpui::AnyElement {
+    if on {
+        tick_inked(px(16.), color)
+    } else {
+        symbol("circle", px(16.), SystemColor::TertiaryLabel)
+    }
+}
+
 /// A box to tick, which is that of the system: AppKit draws one, and this is the picture of it. A table
 /// has too many for each to be a view of its own, and those would lie over what GPUI draws on top.
 pub fn tick_box(on: bool) -> gpui::AnyElement {
@@ -238,7 +345,11 @@ pub fn tick_box(on: bool) -> gpui::AnyElement {
         return div().into_any_element();
     };
     let size = picture.size(0).map(|side| px(side.0 as f32 / SCALE as f32));
-    img(picture).flex_none().w(size.width).h(size.height).into_any_element()
+    img(picture)
+        .flex_none()
+        .w(size.width)
+        .h(size.height)
+        .into_any_element()
 }
 
 /// Pixels to a point, as on every display of today's Macs.
@@ -265,27 +376,19 @@ fn draw_tick_box(on: bool, appearance: Appearance) -> Option<Arc<RenderImage>> {
     button.setButtonType(NSButtonType::Switch);
     button.setImagePosition(NSCellImagePosition::ImageOnly);
     button.setAppearance(Some(&appearance.ns_appearance()));
-    button.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+    button.setState(if on {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    });
     let size = button.fittingSize();
     let size = NSSize::new(size.width.ceil(), size.height.ceil());
     button.setFrameSize(size);
-    let (width, height) = ((size.width * SCALE) as usize, (size.height * SCALE) as usize);
-    // SAFETY: Without planes given, it makes room for them itself.
-    let picture = unsafe {
-        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(),
-            std::ptr::null_mut(),
-            width as isize,
-            height as isize,
-            8,
-            4,
-            true,
-            false,
-            NSDeviceRGBColorSpace,
-            4 * width as isize,
-            32,
-        )
-    }?;
+    let (width, height) = (
+        (size.width * SCALE) as usize,
+        (size.height * SCALE) as usize,
+    );
+    let picture = bitmap(width, height)?;
     picture.setSize(size);
     button.cacheDisplayInRect_toBitmapImageRep(button.bounds(), &picture);
     // SAFETY: It is as large as was asked for, and lives until the end.
@@ -303,6 +406,26 @@ fn draw_tick_box(on: bool, appearance: Appearance) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![frame])))
 }
 
+/// Something to draw on, with four bytes for each pixel, of which the last is how opaque it is.
+pub fn bitmap(width: usize, height: usize) -> Option<Retained<NSBitmapImageRep>> {
+    // SAFETY: Without planes given, it makes room for them itself.
+    unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            width as isize,
+            height as isize,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            4 * width as isize,
+            32,
+        )
+    }
+}
+
 /// A ticked circle in one of the colours that people can change.
 pub fn tick_inked(size: Pixels, color: Color) -> gpui::AnyElement {
     let white = SystemColor::AlternateSelectedControlText;
@@ -316,7 +439,12 @@ pub fn tick_inked(size: Pixels, color: Color) -> gpui::AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(symbol_weighted("checkmark", size * 0.55, FontWeight::BOLD, white)),
+                .child(symbol_weighted(
+                    "checkmark",
+                    size * 0.55,
+                    FontWeight::BOLD,
+                    white,
+                )),
         )
         .into_any_element()
 }
@@ -337,7 +465,11 @@ pub fn icon(symbol: Symbol, size: Pixels) -> gpui::AnyElement {
     let drawn = draw(points)
         .and_then(|drawn| {
             let most = drawn.size.width.max(drawn.size.height);
-            if most > size { draw((points * (size / most)).floor()) } else { Some(drawn) }
+            if most > size {
+                draw((points * (size / most)).floor())
+            } else {
+                Some(drawn)
+            }
         })
         .or_else(|| named("questionmark.square.dashed", points));
     div()

@@ -4,21 +4,21 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, DragMoveEvent, Empty, Entity, EventEmitter, ElementId, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render, Role, ScrollHandle, SharedString, Window, div,
-    ease_in_out, prelude::*, px,
+    div, ease_in_out, prelude::*, px, AnyElement, Bounds, Context, DragMoveEvent, ElementId, Empty,
+    Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton, Pixels,
+    Point, Render, Role, ScrollHandle, SharedString, Window,
 };
 use quire_core::store::{Node, Workspace};
 
 use crate::controls::scroll_bar;
-use crate::ink::{Icon, icon_of};
+use crate::ink::{icon_of, Icon};
 use crate::library::Library;
-use crate::menu::{self, Menu, menu_on};
+use crate::menu::{self, menu_on, Menu};
 use crate::nesting::{Answer, Row, Sidebar};
-use crate::shell::{Act, page_menu};
-use crate::tabs::Place;
+use crate::shell::{page_menu, Act};
 use crate::tiles::{self, Tile};
 use crate::{prefs, theme};
+use quire_core::tabs::Place;
 
 pub const WIDTH: f32 = 260.;
 const NARROWEST: f32 = 180.;
@@ -49,8 +49,18 @@ struct Sizes {
 
 fn sizes() -> Sizes {
     match theme::adwaita() {
-        true => Sizes { row: 38., shape: 36., before: 14., slot: 42. },
-        false => Sizes { row: 36., shape: 34., before: 9., slot: SLOT },
+        true => Sizes {
+            row: 38.,
+            shape: 36.,
+            before: 14.,
+            slot: 42.,
+        },
+        false => Sizes {
+            row: 36.,
+            shape: 34.,
+            before: 9.,
+            slot: SLOT,
+        },
     }
 }
 
@@ -59,7 +69,11 @@ pub enum PaneEvent {
     Open(String),
     Act(String, Act),
     /// Puts a page into another, or at the top level, before the one now at the index there or after all.
-    Move { id: String, parent: Option<String>, index: Option<usize> },
+    Move {
+        id: String,
+        parent: Option<String>,
+        index: Option<usize>,
+    },
     /// Other pages are unfolded now.
     Unfolded,
     Width(f32),
@@ -121,7 +135,13 @@ struct Motion {
 
 impl Motion {
     fn new(from: f32, to: f32, lasts: u64, curve: fn(f32) -> f32) -> Self {
-        Self { from, to, start: Instant::now(), lasts: Duration::from_millis(lasts), curve }
+        Self {
+            from,
+            to,
+            start: Instant::now(),
+            lasts: Duration::from_millis(lasts),
+            curve,
+        }
     }
 
     fn at(&self, now: Instant) -> f32 {
@@ -220,18 +240,31 @@ impl Focusable for Pane {
 /// it. Another database is not seen there. It should not be in one, but its file can have been put there.
 fn inner<'a>(workspace: &'a Workspace, node: &'a Node) -> impl Iterator<Item = &'a Node> {
     let all = !node.is_database();
-    workspace.children(Some(&node.row.id)).filter(move |child| all || child.is_database())
+    workspace
+        .children(Some(&node.row.id))
+        .filter(move |child| all || child.is_database())
 }
 
 fn row(workspace: &Workspace, node: &Node) -> Row {
     let inner = inner(workspace, node).map(|child| row(workspace, child));
-    Row { database: node.is_database(), ..Row::new(&node.row.id, inner) }
+    Row {
+        database: node.is_database(),
+        ..Row::new(&node.row.id, inner)
+    }
 }
 
 impl Pane {
-    pub fn new(unfolded: Vec<String>, width: Option<f32>, open: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        unfolded: Vec<String>,
+        width: Option<f32>,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
-            sidebar: Sidebar { rows: Vec::new(), pages: PAGES.into() },
+            sidebar: Sidebar {
+                rows: Vec::new(),
+                pages: PAGES.into(),
+            },
             lines: Vec::new(),
             unfolded,
             selected: None,
@@ -265,7 +298,9 @@ impl Pane {
     /// Has it there, or out of the way.
     pub fn turn(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.open != open {
-            let from = self.turning.map_or(f32::from(self.open), |motion| motion.at(Instant::now()));
+            let from = self
+                .turning
+                .map_or(f32::from(self.open), |motion| motion.at(Instant::now()));
             self.open = open;
             self.turning = Some(Motion::new(from, f32::from(open), 200, ease_in_out));
             cx.notify();
@@ -273,11 +308,17 @@ impl Pane {
     }
 
     /// Shows what there is now.
-    pub fn fill(&mut self, library: &Entity<Library>, selected: Option<&str>, cx: &mut Context<Self>) {
+    pub fn fill(
+        &mut self,
+        library: &Entity<Library>,
+        selected: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         (self.sidebar.rows, self.lines) = self.lay_out(&library.read(cx).workspace);
         self.selected = selected.map(str::to_owned);
         let workspace = &library.read(cx).workspace;
-        self.picked.take_if(|picked| Some(picked.as_str()) != selected || !workspace.is_favorite(picked));
+        self.picked
+            .take_if(|picked| Some(picked.as_str()) != selected || !workspace.is_favorite(picked));
         cx.notify();
     }
 
@@ -319,10 +360,14 @@ impl Pane {
             tiles: Vec::new(),
         };
         let large = prefs::get().tiles;
-        if large.overviews {
-            lines.push(Line::of_tiles("tiles:overviews", tiles::overviews(workspace)));
+        if large.has_large() {
+            lines.push(Line::of_tiles(
+                "tiles:overviews",
+                tiles::overviews(workspace),
+            ));
         }
-        for overview in [Place::Calendar, Place::Tasks] {
+        let overviews = [Place::Home, Place::Calendar, Place::Tasks];
+        for overview in overviews.into_iter().filter(|place| large.has(place)) {
             lines.extend(place(overview.clone(), vec![rows.len()]).filter(|_| !large.overviews));
             rows.push(Row::new(overview.id().unwrap_or_default(), []));
         }
@@ -331,32 +376,53 @@ impl Pane {
             let group = rows.len();
             lines.push(header("group:favorites", "Favourites", vec![group]));
             if large.favorites {
-                lines.push(Line::of_tiles("tiles:favorites", tiles::favorites(workspace)));
+                lines.push(Line::of_tiles(
+                    "tiles:favorites",
+                    tiles::favorites(workspace),
+                ));
             }
             for (index, node) in favorites.iter().enumerate() {
-                lines.extend((!large.favorites).then(|| page(node, FAVORITE, vec![group, index], None)));
+                lines.extend(
+                    (!large.favorites).then(|| page(node, FAVORITE, vec![group, index], None)),
+                );
             }
-            rows.push(Row::new("group:favorites", favorites.iter().map(|node| Row::new(&node.row.id, []))));
+            rows.push(Row::new(
+                "group:favorites",
+                favorites.iter().map(|node| Row::new(&node.row.id, [])),
+            ));
         }
         let group = rows.len();
         lines.push(header(PAGES, "Pages", vec![group]));
         // Those still to be shown, with the next one last.
-        let mut left: Vec<(&Node, Vec<usize>)> =
-            workspace.children(None).enumerate().map(|(index, node)| (node, vec![group, index])).collect();
+        let mut left: Vec<(&Node, Vec<usize>)> = workspace
+            .children(None)
+            .enumerate()
+            .map(|(index, node)| (node, vec![group, index]))
+            .collect();
         left.reverse();
         while let Some((node, path)) = left.pop() {
             let within: Vec<&Node> = inner(workspace, node).collect();
             let open = self.unfolded.contains(&node.row.id);
-            lines.push(page(node, "", path.clone(), (!within.is_empty()).then_some(open)));
+            lines.push(page(
+                node,
+                "",
+                path.clone(),
+                (!within.is_empty()).then_some(open),
+            ));
             // What is folded is there until it is out of sight.
             if open || self.closing() == Some(&node.row.id) {
                 let within = within.into_iter().enumerate().rev();
-                left.extend(within.map(|(index, child)| {
-                    (child, path.iter().copied().chain([index]).collect())
-                }));
+                left.extend(
+                    within.map(|(index, child)| {
+                        (child, path.iter().copied().chain([index]).collect())
+                    }),
+                );
             }
         }
-        rows.push(Row::new(PAGES, workspace.children(None).map(|node| row(workspace, node))));
+        rows.push(Row::new(
+            PAGES,
+            workspace.children(None).map(|node| row(workspace, node)),
+        ));
         (rows, lines)
     }
 
@@ -378,7 +444,10 @@ impl Pane {
                 f32::from(!open)
             }
         };
-        self.folding = Some((id.to_owned(), Motion::new(from, f32::from(open), 160, ease_in_out)));
+        self.folding = Some((
+            id.to_owned(),
+            Motion::new(from, f32::from(open), 160, ease_in_out),
+        ));
         if open {
             self.unfolded.push(id.to_owned());
         } else {
@@ -389,15 +458,23 @@ impl Pane {
 
     /// The page that is being folded.
     fn closing(&self) -> Option<&String> {
-        self.folding.as_ref().filter(|(_, motion)| motion.to == 0.).map(|(id, _)| id)
+        self.folding
+            .as_ref()
+            .filter(|(_, motion)| motion.to == 0.)
+            .map(|(id, _)| id)
     }
 
     /// The rows in the page that is being unfolded or folded.
     fn rolling(&self) -> Range<usize> {
-        let page = self.folding.as_ref().and_then(|(id, _)| self.lines.iter().position(|line| line.id == *id));
+        let page = self
+            .folding
+            .as_ref()
+            .and_then(|(id, _)| self.lines.iter().position(|line| line.id == *id));
         page.map_or(0..0, |page| {
             let path = &self.lines[page].path;
-            let inner = self.lines[page + 1..].iter().take_while(|line| line.path.starts_with(path));
+            let inner = self.lines[page + 1..]
+                .iter()
+                .take_while(|line| line.path.starts_with(path));
             page + 1..page + 1 + inner.count()
         })
     }
@@ -412,9 +489,15 @@ impl Pane {
 
     /// The rows that can be opened, without those that are on their way out.
     fn rows(&self) -> Vec<usize> {
-        let leaving = if self.closing().is_some() { self.rolling() } else { 0..0 };
+        let leaving = if self.closing().is_some() {
+            self.rolling()
+        } else {
+            0..0
+        };
         let is_row = |row: &usize| self.lines[*row].icon.is_some();
-        (0..self.lines.len()).filter(|row| !leaving.contains(row) && is_row(row)).collect()
+        (0..self.lines.len())
+            .filter(|row| !leaving.contains(row) && is_row(row))
+            .collect()
     }
 
     /// The row of what is open. A favourite stands in for a page that is folded away, or else what it is in.
@@ -422,7 +505,8 @@ impl Pane {
     fn chosen(&self) -> Option<usize> {
         let selected = self.selected.as_deref()?;
         let rows = self.rows();
-        let find = |is: &dyn Fn(&Line) -> bool| rows.iter().copied().find(|row| is(&self.lines[*row]));
+        let find =
+            |is: &dyn Fn(&Line) -> bool| rows.iter().copied().find(|row| is(&self.lines[*row]));
         let favorite = || find(&|line| line.id.strip_prefix(FAVORITE) == Some(selected));
         let own = || find(&|line| line.id == selected);
         let mut tiles = self.lines.iter().flat_map(|line| &line.tiles);
@@ -437,7 +521,10 @@ impl Pane {
         }
         row.or_else(|| {
             let path = self.sidebar.path(selected)?;
-            rows.iter().copied().rev().find(|row| path.starts_with(&self.lines[*row].path))
+            rows.iter()
+                .copied()
+                .rev()
+                .find(|row| path.starts_with(&self.lines[*row].path))
         })
     }
 
@@ -497,7 +584,9 @@ impl Pane {
         match (part, line.path.split_last()) {
             (Part::On, _) | (_, None) => self.sidebar.answer(from, &line.path, None),
             // Right below one that is unfolded is before the first in it.
-            (Part::After, _) if line.open == Some(true) => self.sidebar.answer(from, &line.path, Some(0)),
+            (Part::After, _) if line.open == Some(true) => {
+                self.sidebar.answer(from, &line.path, Some(0))
+            }
             (Part::Before, Some((at, onto))) => self.sidebar.answer(from, onto, Some(*at)),
             (Part::After, Some((at, onto))) => self.sidebar.answer(from, onto, Some(at + 1)),
         }
@@ -522,10 +611,14 @@ impl Pane {
         let Some((.., Answer::Into(onto, index))) = self.over.take() else {
             return;
         };
-        let (Some(row), Some(parent)) = (self.sidebar.row(&dragged.path), self.sidebar.row(&onto)) else {
+        let (Some(row), Some(parent)) = (self.sidebar.row(&dragged.path), self.sidebar.row(&onto))
+        else {
             return;
         };
-        let (id, parent) = (row.id.clone(), Some(parent.id.clone()).filter(|parent| parent != PAGES));
+        let (id, parent) = (
+            row.id.clone(),
+            Some(parent.id.clone()).filter(|parent| parent != PAGES),
+        );
         if let Some(parent) = &parent {
             self.unfold(parent, cx);
         }
@@ -539,12 +632,15 @@ impl Pane {
         let high = sizes().row;
         let whole = |line: &Line| match line.tiles.len() {
             0 => high,
-            count => tiles::height_of(count),
+            _ => tiles::height_of(&line.tiles),
         };
         let mut heights: Vec<f32> = self.lines.iter().map(whole).collect();
         if let Some((_, motion)) = &self.folding {
             let rolling = self.rolling();
-            for (row, seen) in rolling.clone().zip(unrolled(rolling.len(), motion.at(now), high)) {
+            for (row, seen) in rolling
+                .clone()
+                .zip(unrolled(rolling.len(), motion.at(now), high))
+            {
                 heights[row] = seen;
             }
         }
@@ -559,7 +655,11 @@ impl Pane {
             .items_end()
             .whitespace_nowrap()
             .map(|header| match theme::adwaita() {
-                true => header.h(px(42.)).pb(px(9.)).px(px(12.)).font_weight(gpui::FontWeight::BOLD),
+                true => header
+                    .h(px(42.))
+                    .pb(px(9.))
+                    .px(px(12.))
+                    .font_weight(gpui::FontWeight::BOLD),
                 false => header
                     .h(px(sizes().row))
                     .pb(px(5.))
@@ -570,7 +670,9 @@ impl Pane {
                     .text_color(theme::secondary()),
             })
             .child(line.title.clone())
-            .on_drag_move::<Dragged>(cx.listener(move |pane, event, _, cx| pane.hold(index, event, cx)))
+            .on_drag_move::<Dragged>(
+                cx.listener(move |pane, event, _, cx| pane.hold(index, event, cx)),
+            )
             .on_drop(cx.listener(|pane, dragged: &Dragged, _, cx| pane.drop(dragged, cx)))
             .into_any_element()
     }
@@ -583,13 +685,18 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chosen = self.chosen().is_some();
-        let draw = |tile: &Tile| {
+        let places = tiles::places(&line.tiles, full);
+        let draw = |(tile, place): (&Tile, &Bounds<Pixels>)| {
             let overview = Place::of(&tile.id).label().is_some();
             let (pane, id) = (cx.entity(), tile.id.clone());
             // A page is also further down, and is selected there unless this was clicked.
             let open = self.selected.as_ref() == Some(&id) && !chosen;
-            let picked = if overview { id } else { format!("{FAVORITE}{id}") };
-            let face = tile.draw(open, full, window, move |window, cx| {
+            let picked = if overview {
+                id
+            } else {
+                format!("{FAVORITE}{id}")
+            };
+            let face = tile.draw(open, place.size, window, move |window, cx| {
                 pane.update(cx, |pane, cx| pane.pick(&picked, window, cx));
             });
             let (own, database) = (tile.own, tile.database);
@@ -604,15 +711,21 @@ impl Pane {
                 page_menu(None, database, true, false, false, false, colors)
             };
             let (pane, id) = (cx.entity(), tile.id.clone());
-            menu_on(ElementId::Name(format!("tile-menu-{id}").into()), face, build, move |act, _, cx| {
-                pane.update(cx, |_, cx| cx.emit(PaneEvent::Act(id.clone(), act.clone())));
-            })
+            menu_on(
+                ElementId::Name(format!("tile-menu-{id}").into()),
+                face,
+                build,
+                move |act, _, cx| {
+                    pane.update(cx, |_, cx| cx.emit(PaneEvent::Act(id.clone(), act.clone())));
+                },
+            )
             .into_any_element()
         };
+        let faces = line.tiles.iter().zip(&places).map(draw).collect();
         div()
             .flex_none()
-            .h(px(tiles::height_of(line.tiles.len())))
-            .child(tiles::grid(line.tiles.iter().map(draw).collect(), full))
+            .h(px(tiles::height_of(&line.tiles)))
+            .child(tiles::grid(faces, places))
             .into_any_element()
     }
 
@@ -640,18 +753,37 @@ impl Pane {
         };
         let named = |name: &str| ElementId::Name(format!("{name}-{}", line.id).into());
         // One that a page is in shows the marker for it, but is not what is open.
-        let own = self.selected.as_deref().is_some_and(|id| line.id == id || line.page() == Some(id));
+        let own = self
+            .selected
+            .as_deref()
+            .is_some_and(|id| line.id == id || line.page() == Some(id));
         let chosen = chosen && own;
-        let held = self.over.as_ref().filter(|(row, _, answer)| *row == index && *answer != Answer::Never);
+        let held = self
+            .over
+            .as_ref()
+            .filter(|(row, _, answer)| *row == index && *answer != Answer::Never);
         let held = held.map(|(_, part, _)| *part);
         let left = step * line.depth() as f32;
         let look = theme::look();
         let (fill, over, pressed) = look.side_row(chosen);
-        let ink = if chosen { look.side_chosen_ink } else { theme::label() };
+        let ink = if chosen {
+            look.side_chosen_ink
+        } else {
+            theme::label()
+        };
         let mark = |top: bool| {
-            let line = div().absolute().left(px(12. + left)).right(px(8.)).h(px(2.)).rounded_full();
+            let line = div()
+                .absolute()
+                .left(px(12. + left))
+                .right(px(8.))
+                .h(px(2.))
+                .rounded_full();
             let line = line.bg(theme::accent());
-            if top { line.top(px(-1.)) } else { line.bottom(px(-1.)) }
+            if top {
+                line.top(px(-1.))
+            } else {
+                line.bottom(px(-1.))
+            }
         };
         let chevron = line.open.map(|open| {
             let id = line.id.clone();
@@ -676,12 +808,25 @@ impl Pane {
                     cx.stop_propagation();
                     pane.fold(&id, !open, cx);
                 }))
-                .child(theme::symbol_in(symbol, px(if theme::adwaita() { 16. } else { 14. }), if chosen { ink } else { theme::secondary() }))
+                .child(theme::symbol_in(
+                    symbol,
+                    px(if theme::adwaita() { 16. } else { 14. }),
+                    if chosen { ink } else { theme::secondary() },
+                ))
         });
         let id = line.id.clone();
-        let dragged = Dragged { path: line.path.clone(), title: line.title.clone(), icon: icon.clone() };
+        let dragged = Dragged {
+            path: line.path.clone(),
+            title: line.title.clone(),
+            icon: icon.clone(),
+        };
         let movable = line.page().is_some() && !line.id.starts_with(FAVORITE);
-        let title = div().flex_1().min_w_0().mr(px(6.)).truncate().child(line.title.clone());
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .mr(px(6.))
+            .truncate()
+            .child(line.title.clone());
         let shape = div()
             .id(named("pane-row"))
             .relative()
@@ -697,21 +842,37 @@ impl Pane {
             .bg(fill)
             .hover(move |shape| shape.bg(over))
             .active(move |shape| shape.bg(pressed))
-            .when(held == Some(Part::On), |shape| shape.bg(theme::accent().opacity(0.2)))
-            .child(div().flex_none().w(px(sizes.slot)).pl(px(sizes.before)).child(icon.draw(px(16.), ink)))
+            .when(held == Some(Part::On), |shape| {
+                shape.bg(theme::accent().opacity(0.2))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(sizes.slot))
+                    .pl(px(sizes.before))
+                    .child(icon.draw(px(16.), ink)),
+            )
             .child(title)
             .children(chevron)
             .on_click(cx.listener(move |pane, _, window, cx| pane.pick(&id, window, cx)))
-            .when(movable, |shape| shape.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
-            .on_drag_move::<Dragged>(cx.listener(move |pane, event, _, cx| pane.hold(index, event, cx)))
+            .when(movable, |shape| {
+                shape.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
+            .on_drag_move::<Dragged>(
+                cx.listener(move |pane, event, _, cx| pane.hold(index, event, cx)),
+            )
             .on_drop(cx.listener(|pane, dragged: &Dragged, _, cx| pane.drop(dragged, cx)));
         let shape = match line.page().map(str::to_owned) {
             Some(page) => {
                 let (database, favorite) = (line.database, line.favorite);
                 let pane = cx.entity();
-                let build = move |_: &gpui::App| page_menu(None, database, favorite, false, false, false, Menu::new());
+                let build = move |_: &gpui::App| {
+                    page_menu(None, database, favorite, false, false, false, Menu::new())
+                };
                 menu_on(named("pane-menu"), shape, build, move |act, _, cx| {
-                    pane.update(cx, |_, cx| cx.emit(PaneEvent::Act(page.clone(), act.clone())));
+                    pane.update(cx, |_, cx| {
+                        cx.emit(PaneEvent::Act(page.clone(), act.clone()))
+                    });
                 })
                 .into_any_element()
             }
@@ -726,7 +887,13 @@ impl Pane {
             .h(px(height))
             // What is on its way is cut off by the row above.
             .when(height < sizes.row, |row| row.overflow_hidden())
-            .child(div().flex_none().px(px(6.)).py(px((sizes.row - sizes.shape) / 2.)).child(shape))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px((sizes.row - sizes.shape) / 2.))
+                    .child(shape),
+            )
             .when(held == Some(Part::Before), |row| row.child(mark(true)))
             .when(held == Some(Part::After), |row| row.child(mark(false)))
             .into_any_element()
@@ -743,7 +910,11 @@ impl Pane {
         let (name, symbol) = Place::Trash.label()?;
         let (sizes, look, chosen) = (sizes(), theme::look(), self.is_bin());
         let (fill, over, pressed) = look.side_row(chosen);
-        let ink = if chosen { look.side_chosen_ink } else { theme::label() };
+        let ink = if chosen {
+            look.side_chosen_ink
+        } else {
+            theme::label()
+        };
         let icon = Icon::Symbol(symbol).draw(px(16.), ink);
         let row = div()
             .id("pane-bin")
@@ -759,7 +930,13 @@ impl Pane {
             .hover(move |row| row.bg(over))
             .active(move |row| row.bg(pressed))
             .on_click(cx.listener(move |pane, _, window, cx| pane.pick(id, window, cx)))
-            .child(div().flex_none().w(px(sizes.slot)).pl(px(sizes.before)).child(icon))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(sizes.slot))
+                    .pl(px(sizes.before))
+                    .child(icon),
+            )
             .child(name);
         Some(row.into_any_element())
     }
@@ -773,14 +950,26 @@ impl Render for Pane {
         let (now, still) = (Instant::now(), cx.reduce_motion());
         let over = |motion: &Motion| still || motion.is_over(now);
         self.turning = self.turning.filter(|motion| !over(motion));
-        if self.folding.as_ref().is_some_and(|(_, motion)| over(motion)) {
+        if self
+            .folding
+            .as_ref()
+            .is_some_and(|(_, motion)| over(motion))
+        {
             self.settle();
         }
         let chosen = self.chosen();
-        let spread = self.turning.map_or(f32::from(self.open), |motion| motion.at(now));
+        let spread = self
+            .turning
+            .map_or(f32::from(self.open), |motion| motion.at(now));
         let full = self.full(window);
         let width = full * spread;
-        let deepest = self.lines.iter().map(Line::depth).max().unwrap_or_default().max(1);
+        let deepest = self
+            .lines
+            .iter()
+            .map(Line::depth)
+            .max()
+            .unwrap_or_default()
+            .max(1);
         let step = ((full - 2. * SLOT - TITLE) / deepest as f32).clamp(8., STEP);
         let heights = self.heights(now);
 
@@ -806,7 +995,9 @@ impl Render for Pane {
             .id("pane-rest")
             .flex_1()
             .min_h(px(24.))
-            .on_drag_move::<Dragged>(cx.listener(move |pane, event, _, cx| pane.hold(below, event, cx)))
+            .on_drag_move::<Dragged>(
+                cx.listener(move |pane, event, _, cx| pane.hold(below, event, cx)),
+            )
             .on_drop(cx.listener(|pane, dragged: &Dragged, _, cx| pane.drop(dragged, cx)));
         let bin = self.draw_bin(cx);
         let edge = div()
@@ -846,7 +1037,14 @@ impl Render for Pane {
                     )
                     .child(scroll_bar("pane-bar", &self.scroll)),
             )
-            .child(div().flex_none().px(px(6.)).pt(px(2.)).pb(px(6.)).children(bin));
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .pt(px(2.))
+                    .pb(px(6.))
+                    .children(bin),
+            );
         div()
             .id("pane")
             .relative()
@@ -873,7 +1071,14 @@ impl Render for Pane {
                 cx.notify();
             }))
             // It slides out at the left.
-            .child(div().flex().justify_end().size_full().overflow_hidden().child(inside))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(inside),
+            )
             .when(self.open, |pane| pane.child(edge))
     }
 }

@@ -2,8 +2,8 @@
 
 use gpui::{Action, App, FocusHandle, Window};
 use gpui_winui::{
-    MenuBar, MenuBarItem, MenuFlyoutItem, MenuFlyoutItemBase as Entry, MenuFlyoutSeparator, MenuFlyoutSubItem,
-    ToggleMenuFlyoutItem,
+    MenuBar, MenuBarItem, MenuFlyoutItem, MenuFlyoutItemBase as Entry, MenuFlyoutSeparator,
+    MenuFlyoutSubItem, ToggleMenuFlyoutItem,
 };
 use quire_core::store::{Look, Typeface};
 
@@ -24,6 +24,8 @@ pub struct Here {
     /// Whether another page is beside it, and whether there is anything that one could be beside.
     pub split: bool,
     pub shown: bool,
+    /// Whether there is a folder open.
+    pub open: bool,
     /// Whether words that are wrong are marked.
     pub spelling: bool,
     /// Whether one can look for a new version now.
@@ -70,19 +72,56 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
         here.onward
     } else if action.is::<ToggleSplit>() {
         here.split || here.shown
+    } else if action.is::<AddGuide>() {
+        here.open
     } else if action.is::<CheckForUpdates>() {
         here.updates
     } else if any!(
-        ToggleSmallText, ToggleFullWidth, FontSystem, FontSerif, FontMono, Bold, Italic, Underline,
-        Strikethrough, InlineCode, InlineEquation, AddLink, PlainText, Heading1, Heading2, Heading3, TodoList,
-        BulletList, NumberedList, ToggleList, CodeBlock, QuoteBlock, CalloutBlock, ToggleDone, Duplicate,
-        MoveUp, MoveDown, NextMisspelt
+        ToggleSmallText,
+        ToggleFullWidth,
+        FontSystem,
+        FontSerif,
+        FontMono,
+        Bold,
+        Italic,
+        Underline,
+        Strikethrough,
+        InlineCode,
+        InlineEquation,
+        AddLink,
+        PlainText,
+        Heading1,
+        Heading2,
+        Heading3,
+        TodoList,
+        BulletList,
+        NumberedList,
+        ToggleList,
+        CodeBlock,
+        QuoteBlock,
+        CalloutBlock,
+        ToggleDone,
+        Duplicate,
+        MoveUp,
+        MoveDown,
+        NextMisspelt
     ) {
         here.text
     } else if any!(
-        ToggleFavorite, EditIcon, DuplicatePage, MovePage, CopyPageLink, MoveToTrash,
-        NewSubpage, RevealInExplorer, ExportMarkdown, ExportHtml, ExportPdf,
-        ToggleTemplate, FindInPage
+        ToggleFavorite,
+        EditIcon,
+        DuplicatePage,
+        MovePage,
+        CopyPageLink,
+        MoveToTrash,
+        NewSubpage,
+        Reveal,
+        ExportMarkdown,
+        ExportHtml,
+        ExportPdf,
+        ToggleTemplate,
+        FindInPage,
+        ReplaceInPage
     ) {
         here.page
     } else {
@@ -94,14 +133,18 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
 struct Rows<'a>(&'a Here);
 
 impl Rows<'_> {
-    fn row(&self, title: &'static str, action: impl Action, keys: &'static str) -> Entry {
+    fn row(&self, title: &'static str, action: impl Action) -> Entry {
         let enabled = is_enabled(&action, self.0);
         let ticked = is_ticked(&action, self.0);
+        let keys = shown(&id_of(&action));
         let (focus, root) = (self.0.focus.clone(), self.0.root.clone());
         let act = move |window: &mut Window, cx: &mut App| {
             // The bar has taken the keys from the text that this is for. With them at something that went with
             // its page, nothing would hear of this.
-            let there = |focus: &&FocusHandle| root.as_ref().is_some_and(|root| root.contains(focus, window));
+            let there = |focus: &&FocusHandle| {
+                root.as_ref()
+                    .is_some_and(|root| root.contains(focus, window))
+            };
             if let Some(focus) = focus.as_ref().filter(there).or(root.as_ref()) {
                 window.focus(focus, cx);
             }
@@ -135,133 +178,150 @@ fn line() -> Entry {
 pub fn bar(here: &Here) -> MenuBar {
     let to = Rows(here);
     let file = [
-        to.row("New Tab", NewTab, "Ctrl+T"),
-        to.row("New Page", NewPage, "Ctrl+N"),
-        to.row("New Page Inside", NewSubpage, "Ctrl+Shift+N"),
-        to.row("New from Template…", NewFromTemplate, "Ctrl+Alt+N"),
-        to.row("New Database", NewDatabase, ""),
+        to.row("New Tab", NewTab),
+        to.row("New Page", NewPage),
+        to.row("New Page Inside", NewSubpage),
+        to.row("New from Template…", NewFromTemplate),
+        to.row("New Database", NewDatabase),
         line(),
-        to.row("Choose Folder…", OpenFolder, "Ctrl+O"),
-        to.row("Quick Open…", QuickOpen, "Ctrl+P"),
+        to.row("Choose Folder…", OpenFolder),
+        to.row("Quick Open…", QuickOpen),
         line(),
-        to.row("Import…", Import, ""),
+        to.row("Import…", Import),
         to.inner(
             "Export",
             [
-                to.row("Markdown or CSV…", ExportMarkdown, ""),
-                to.row("HTML…", ExportHtml, ""),
-                to.row("PDF…", ExportPdf, ""),
+                to.row("Markdown or CSV…", ExportMarkdown),
+                to.row("HTML…", ExportHtml),
+                to.row("PDF…", ExportPdf),
             ],
         ),
-        to.row("Show in File Explorer", RevealInExplorer, "Ctrl+Shift+R"),
+        to.row("Show in File Explorer", Reveal),
         line(),
-        to.row("Settings", OpenSettings, "Ctrl+,"),
-        to.row("Check for Updates…", CheckForUpdates, ""),
-        to.row("About Quire", OpenAbout, ""),
+        to.row("Settings", OpenSettings),
+        to.row("Check for Updates…", CheckForUpdates),
+        to.row("About Quire", OpenAbout),
         line(),
-        to.row("Close Tab", CloseTab, "Ctrl+W"),
-        to.row("Close Window", CloseWindow, "Ctrl+Shift+W"),
+        to.row("Close Tab", CloseTab),
+        to.row("Close Window", CloseWindow),
     ];
     let edit = [
-        to.row("Undo", Undo, "Ctrl+Z"),
-        to.row("Redo", Redo, "Ctrl+Y"),
+        to.row("Undo", Undo),
+        to.row("Redo", Redo),
         line(),
-        to.row("Cut", Cut, "Ctrl+X"),
-        to.row("Copy", Copy, "Ctrl+C"),
-        to.row("Paste", Paste, "Ctrl+V"),
-        to.row("Paste as Plain Text", PastePlain, "Ctrl+Shift+V"),
-        to.row("Select All", SelectAll, "Ctrl+A"),
+        to.row("Cut", Cut),
+        to.row("Copy", Copy),
+        to.row("Paste", Paste),
+        to.row("Paste as Plain Text", PastePlain),
+        to.row("Select All", SelectAll),
         line(),
-        to.row("Find…", FindInPage, "Ctrl+F"),
-        to.row("Find Next", FindNext, "F3"),
-        to.row("Find Previous", FindPrevious, "Shift+F3"),
+        to.row("Find…", FindInPage),
+        to.row("Replace…", ReplaceInPage),
+        to.row("Find Next", FindNext),
+        to.row("Find Previous", FindPrevious),
         line(),
         to.inner(
             "Spelling",
             [
-                to.row("Find Next Misspelling", NextMisspelt, "F7"),
-                to.row("Check Spelling While Typing", ToggleSpelling, ""),
+                to.row("Find Next Misspelling", NextMisspelt),
+                to.row("Check Spelling While Typing", ToggleSpelling),
             ],
         ),
     ];
     let format = [
-        to.row("Bold", Bold, "Ctrl+B"),
-        to.row("Italic", Italic, "Ctrl+I"),
-        to.row("Underline", Underline, "Ctrl+U"),
-        to.row("Strikethrough", Strikethrough, "Ctrl+Shift+S"),
-        to.row("Code", InlineCode, "Ctrl+E"),
-        to.row("Equation", InlineEquation, "Ctrl+Shift+E"),
-        to.row("Link…", AddLink, "Ctrl+K"),
+        to.row("Bold", Bold),
+        to.row("Italic", Italic),
+        to.row("Underline", Underline),
+        to.row("Strikethrough", Strikethrough),
+        to.row("Code", InlineCode),
+        to.row("Equation", InlineEquation),
+        to.row("Link…", AddLink),
         line(),
         to.inner(
             "Turn Into",
             [
-                to.row("Text", PlainText, "Ctrl+Alt+0"),
-                to.row("Heading 1", Heading1, "Ctrl+Alt+1"),
-                to.row("Heading 2", Heading2, "Ctrl+Alt+2"),
-                to.row("Heading 3", Heading3, "Ctrl+Alt+3"),
-                to.row("To-do List", TodoList, "Ctrl+Alt+4"),
-                to.row("Bulleted List", BulletList, "Ctrl+Alt+5"),
-                to.row("Numbered List", NumberedList, "Ctrl+Alt+6"),
-                to.row("Toggle List", ToggleList, "Ctrl+Alt+7"),
-                to.row("Code Block", CodeBlock, "Ctrl+Alt+8"),
-                to.row("Quote", QuoteBlock, ""),
-                to.row("Callout", CalloutBlock, ""),
+                to.row("Text", PlainText),
+                to.row("Heading 1", Heading1),
+                to.row("Heading 2", Heading2),
+                to.row("Heading 3", Heading3),
+                to.row("To-do List", TodoList),
+                to.row("Bulleted List", BulletList),
+                to.row("Numbered List", NumberedList),
+                to.row("Toggle List", ToggleList),
+                to.row("Code Block", CodeBlock),
+                to.row("Quote", QuoteBlock),
+                to.row("Callout", CalloutBlock),
             ],
         ),
         line(),
-        to.row("Tick Off", ToggleDone, "Ctrl+Enter"),
-        to.row("Duplicate Block", Duplicate, "Ctrl+D"),
-        to.row("Move Block Up", MoveUp, "Alt+Shift+Up"),
-        to.row("Move Block Down", MoveDown, "Alt+Shift+Down"),
+        to.row("Tick Off", ToggleDone),
+        to.row("Duplicate Block", Duplicate),
+        to.row("Move Block Up", MoveUp),
+        to.row("Move Block Down", MoveDown),
     ];
     let page = [
-        to.row("Back", Back, "Alt+Left"),
-        to.row("Forward", Forward, "Alt+Right"),
+        to.row("Back", Back),
+        to.row("Forward", Forward),
         line(),
-        to.row(star(here.favorite), ToggleFavorite, ""),
-        to.row("Change Icon…", EditIcon, ""),
+        to.row(star(here.favorite), ToggleFavorite),
+        to.row("Change Icon…", EditIcon),
         to.inner(
             "Font",
             [
-                to.row("System", FontSystem, ""),
-                to.row("Serif", FontSerif, ""),
-                to.row("Mono", FontMono, ""),
+                to.row("System", FontSystem),
+                to.row("Serif", FontSerif),
+                to.row("Mono", FontMono),
             ],
         ),
-        to.row("Small Text", ToggleSmallText, ""),
-        to.row("Full Width", ToggleFullWidth, ""),
-        to.row("Use as Template", ToggleTemplate, ""),
+        to.row("Small Text", ToggleSmallText),
+        to.row("Full Width", ToggleFullWidth),
+        to.row("Use as Template", ToggleTemplate),
         line(),
-        to.row("Duplicate", DuplicatePage, ""),
-        to.row("Move To…", MovePage, "Ctrl+Shift+P"),
-        to.row("Copy Link", CopyPageLink, "Ctrl+Shift+L"),
+        to.row("Duplicate", DuplicatePage),
+        to.row("Move To…", MovePage),
+        to.row("Copy Link", CopyPageLink),
         line(),
-        to.row("Move to Bin", MoveToTrash, ""),
+        to.row("Move to Bin", MoveToTrash),
     ];
     let view = [
-        to.row("Navigation Pane", TogglePane, "Ctrl+\\"),
-        to.row(split(here.split), ToggleSplit, "Ctrl+Shift+D"),
+        to.row("Navigation Pane", TogglePane),
+        to.row(split(here.split), ToggleSplit),
         line(),
-        to.row("Next Tab", NextTab, "Ctrl+Tab"),
-        to.row("Previous Tab", PreviousTab, "Ctrl+Shift+Tab"),
+        to.row("Next Tab", NextTab),
+        to.row("Previous Tab", PreviousTab),
         line(),
-        to.row("Calendar", ShowCalendar, ""),
-        to.row("Tasks", ShowTasks, ""),
-        to.row("Bin", ShowTrash, ""),
+        to.row("Home", ShowHome),
+        to.row("Calendar", ShowCalendar),
+        to.row("Tasks", ShowTasks),
+        to.row("Bin", ShowTrash),
     ];
+    let help = [to.row("Add Welcome Guide…", AddGuide)];
     MenuBar::new("menus")
         .item(MenuBarItem::new("File").items(file))
         .item(MenuBarItem::new("Edit").items(edit))
         .item(MenuBarItem::new("Format").items(format))
         .item(MenuBarItem::new("Page").items(page))
         .item(MenuBarItem::new("View").items(view))
+        .item(MenuBarItem::new("Help").items(help))
+}
+
+/// What the settings are called.
+pub fn settings() -> &'static str {
+    "Settings"
 }
 
 fn star(favorite: bool) -> &'static str {
-    if favorite { "Remove from Favourites" } else { "Add to Favourites" }
+    if favorite {
+        "Remove from Favourites"
+    } else {
+        "Add to Favourites"
+    }
 }
 
 pub fn split(open: bool) -> &'static str {
-    if open { "Close Split View" } else { "Open Split View…" }
+    if open {
+        "Close Split View"
+    } else {
+        "Open Split View…"
+    }
 }

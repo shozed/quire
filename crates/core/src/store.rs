@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use chrono::NaiveDate;
+use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
@@ -31,6 +31,7 @@ use crate::front::Front;
 use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
 use crate::query::{self, Dialect};
+use crate::unused::Search;
 use crate::watch::Change;
 use crate::{Color, fresh_id, markdown};
 
@@ -69,11 +70,15 @@ const REMIND: &str = "remind_before";
 const REMIND_AT: &str = "remind_at";
 
 fn percent(value: &Json) -> Option<u8> {
-    value.as_f64().map(|share| share.clamp(0., 100.).round() as u8)
+    value
+        .as_f64()
+        .map(|share| share.clamp(0., 100.).round() as u8)
 }
 
 fn read_remind(front: &Front) -> Option<Remind> {
-    [REMIND_AT, REMIND].into_iter().find_map(|key| Remind::parse(&front.text(key)?))
+    [REMIND_AT, REMIND]
+        .into_iter()
+        .find_map(|key| Remind::parse(&front.text(key)?))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,7 +155,9 @@ impl Node {
 
     /// Whether it is a database whose rows are notes from anywhere, and not in a folder of its own.
     pub fn gathers(&self) -> bool {
-        self.database.as_ref().is_some_and(|database| database.gathers)
+        self.database
+            .as_ref()
+            .is_some_and(|database| database.gathers)
     }
 
     /// Whether what is in `folder` are the rows of this database.
@@ -180,7 +187,11 @@ impl Node {
     /// What it goes by among the ids of files that do not say their own.
     fn key(&self) -> String {
         let stem = slashed(&self.stem);
-        if self.is_database() { stem + DATABASE } else { stem }
+        if self.is_database() {
+            stem + DATABASE
+        } else {
+            stem
+        }
     }
 }
 
@@ -188,7 +199,11 @@ impl Node {
 fn slashed(path: &Path) -> String {
     let path = path.to_string_lossy();
     // Elsewhere a name can have such a stroke in it.
-    if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -200,6 +215,9 @@ pub struct Trashed {
     /// Name of its file, and of its folder, in the trash.
     name: String,
     database: bool,
+    /// Whether these are attachments that nothing used, and no page.
+    #[serde(default)]
+    pub attachments: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -218,6 +236,8 @@ struct State {
     lists: Vec<String>,
     /// What tells the rows of a database from those of others there, where one was chosen.
     colors: BTreeMap<String, Color>,
+    /// The property that puts the rows of a database on the calendar there, where one was chosen.
+    days: BTreeMap<String, String>,
     /// The colours of large buttons in the sidebar, by what they open, where one was chosen.
     tiles: BTreeMap<String, Color>,
     trash: Vec<Trashed>,
@@ -250,6 +270,8 @@ pub struct Workspace {
     renew: bool,
     /// What new pages have for an icon, but not the rows of databases.
     pub new_icon: Option<String>,
+    /// The same for new entries of databases.
+    pub new_row_icon: Option<String>,
 }
 
 /// A question about notes that is a part of a page, and what it finds.
@@ -297,7 +319,10 @@ impl Library for Workspace {
     }
 
     fn row(&self, id: &str) -> Option<&Row> {
-        self.nodes.get(id).map(|node| &node.row).or_else(|| self.files.get(id).map(|(row, _)| row))
+        self.nodes
+            .get(id)
+            .map(|node| &node.row)
+            .or_else(|| self.files.get(id).map(|(row, _)| row))
     }
 
     fn about(&self, row: &str, field: FileField) -> Option<Value> {
@@ -306,7 +331,8 @@ impl Library for Workspace {
             None => (&self.files.get(row)?.1, row.strip_prefix(FILE)?.to_owned()),
         };
         let path = self.in_vault(Path::new(&path));
-        let day = |stamp: Option<Stamp>| stamp.map_or(Value::Empty, |on| Value::Date(DateRange::on(on)));
+        let day =
+            |stamp: Option<Stamp>| stamp.map_or(Value::Empty, |on| Value::Date(DateRange::on(on)));
         let from = path.rsplit_once('/').map_or("", |(folder, _)| folder);
         let name = path.rsplit('/').next().unwrap_or(&path);
         let links = |list: &[String]| Value::Links(self.lead(row, list));
@@ -314,9 +340,11 @@ impl Library for Workspace {
             FileField::Tags => Value::Choices(facts.tags.clone()),
             FileField::Folder => Value::Text(if from.is_empty() { "/" } else { from }.into()),
             FileField::FullName => Value::Text(name.into()),
-            FileField::Extension => {
-                Value::Text(name.rsplit_once('.').map_or("", |(_, extension)| extension).into())
-            }
+            FileField::Extension => Value::Text(
+                name.rsplit_once('.')
+                    .map_or("", |(_, extension)| extension)
+                    .into(),
+            ),
             FileField::Path => Value::Text(path),
             FileField::Links => links(&facts.links),
             FileField::Embeds => links(&facts.embeds),
@@ -340,16 +368,26 @@ impl Library for Workspace {
     }
 
     fn note(&self, row: &str, key: &str) -> Option<Value> {
-        self.nodes.get(row)?.front.get(key).map(|json| facts::under(key, json))
+        self.nodes
+            .get(row)?
+            .front
+            .get(key)
+            .map(|json| facts::under(key, json))
     }
 
     fn follow_link(&self, row: &str, link: &str) -> Option<String> {
         let path = links::inner(link).unwrap_or(link);
-        self.lead(row, &[path.to_owned()]).pop().filter(|id| !id.starts_with("[["))
+        self.lead(row, &[path.to_owned()])
+            .pop()
+            .filter(|id| !id.starts_with("[["))
     }
 
     fn has(&self, row: &str, key: &str) -> Option<bool> {
-        Some(self.nodes.get(row).is_some_and(|node| node.front.exact(key).is_some()))
+        Some(
+            self.nodes
+                .get(row)
+                .is_some_and(|node| node.front.exact(key).is_some()),
+        )
     }
 }
 
@@ -458,9 +496,17 @@ fn write_whole(path: &Path, text: &str) -> io::Result<()> {
 const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 
 fn is_device(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default().trim().to_ascii_uppercase();
-    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
-    let numbered = port.is_some_and(|port| port.len() == 1 && port.bytes().all(|byte| byte.is_ascii_digit()));
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    let numbered =
+        port.is_some_and(|port| port.len() == 1 && port.bytes().all(|byte| byte.is_ascii_digit()));
     DEVICES.contains(&stem.as_str()) || numbered
 }
 
@@ -471,7 +517,11 @@ pub fn file_name(title: &str) -> String {
     while name.len() > 180 {
         name.pop();
     }
-    let name = name.trim().trim_start_matches('.').trim_end_matches('.').trim();
+    let name = name
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .trim();
     if name.is_empty() {
         UNTITLED.into()
     } else if is_device(name) {
@@ -499,7 +549,9 @@ fn with_suffix(stem: &Path, suffix: &str) -> PathBuf {
 /// Whether a file with this name may have been given it for its title.
 fn fits(title: &str, name: &str) -> bool {
     let (title, name) = (file_name(title), file_name(name));
-    let number = name.strip_prefix(&title).map(|rest| rest.strip_prefix(' ').unwrap_or(rest));
+    let number = name
+        .strip_prefix(&title)
+        .map(|rest| rest.strip_prefix(' ').unwrap_or(rest));
     number.is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
@@ -518,7 +570,10 @@ fn old_key(name: &str) -> Option<&str> {
 
 /// The path from the vault of Obsidian's that `root` is in, if any, to `root`.
 fn path_in_vault(root: &Path) -> String {
-    let vault = root.ancestors().take(8).find(|folder| folder.join(".obsidian").is_dir());
+    let vault = root
+        .ancestors()
+        .take(8)
+        .find(|folder| folder.join(".obsidian").is_dir());
     let inner = vault.and_then(|vault| root.strip_prefix(vault).ok());
     inner.map(slashed).unwrap_or_default()
 }
@@ -572,6 +627,7 @@ impl Workspace {
             types: BTreeMap::new(),
             renew: false,
             new_icon: None,
+            new_row_icon: None,
         };
         let mut old = Vec::new();
         workspace.find_old(&workspace.root.clone(), &mut old)?;
@@ -623,7 +679,11 @@ impl Workspace {
                 let kind = entry.file_type()?;
                 if kind.is_dir() && !name.starts_with('.') {
                     copy(&path, &to)?;
-                } else if kind.is_file() && [PAGE, DATABASE, ".json"].iter().any(|end| name.ends_with(end)) {
+                } else if kind.is_file()
+                    && [PAGE, DATABASE, ".json"]
+                        .iter()
+                        .any(|end| name.ends_with(end))
+                {
                     fs::create_dir_all(to.parent().unwrap_or(&to))?;
                     fs::copy(&path, &to)?;
                 }
@@ -658,7 +718,10 @@ impl Workspace {
             fs::remove_file(path)?;
         }
         self.scan()?;
-        let own = self.nodes.values().filter(|node| node.own && node.seen.is_some());
+        let own = self
+            .nodes
+            .values()
+            .filter(|node| node.own && node.seen.is_some());
         let own: Vec<String> = own.map(|node| node.row.id.clone()).collect();
         self.renew = true;
         let written = own.iter().try_for_each(|id| self.save(id));
@@ -698,7 +761,9 @@ impl Workspace {
             self.scan_folder(Path::new(""), None, &mut walk)?;
             // Two bases may each be in what the other holds. Then one has to let go of it.
             let astray = walk.claims.values().find(|id| !walk.met.contains(*id));
-            let astray = astray.and_then(|id| self.nodes.get(id)).map(|node| node.stem.clone());
+            let astray = astray
+                .and_then(|id| self.nodes.get(id))
+                .map(|node| node.stem.clone());
             let Some(stem) = astray else {
                 break;
             };
@@ -708,7 +773,10 @@ impl Workspace {
             // Nor are the ids of what is in a database that cannot be read right now lost.
             for (path, id) in &known {
                 if !self.nodes.contains_key(id) {
-                    self.state.ids.entry(path.clone()).or_insert_with(|| id.clone());
+                    self.state
+                        .ids
+                        .entry(path.clone())
+                        .or_insert_with(|| id.clone());
                 }
             }
         }
@@ -745,10 +813,21 @@ impl Workspace {
     }
 
     fn read_types(&self) -> BTreeMap<String, String> {
-        let vault = self.root.ancestors().take(8).find(|folder| folder.join(".obsidian").is_dir());
-        let text = vault.and_then(|vault| fs::read_to_string(vault.join(".obsidian/types.json")).ok());
-        let json: Json = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        let types = json.get("types").and_then(Json::as_object).into_iter().flatten();
+        let vault = self
+            .root
+            .ancestors()
+            .take(8)
+            .find(|folder| folder.join(".obsidian").is_dir());
+        let text =
+            vault.and_then(|vault| fs::read_to_string(vault.join(".obsidian/types.json")).ok());
+        let json: Json = text
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let types = json
+            .get("types")
+            .and_then(Json::as_object)
+            .into_iter()
+            .flatten();
         types
             .filter_map(|(name, kind)| Some((name.to_lowercase(), kind.as_str()?.to_owned())))
             .collect()
@@ -759,7 +838,9 @@ impl Workspace {
         let inner = match self.vault.as_str() {
             "" => Some(says),
             vault if says == vault => Some(""),
-            vault => says.strip_prefix(vault).and_then(|rest| rest.strip_prefix('/')),
+            vault => says
+                .strip_prefix(vault)
+                .and_then(|rest| rest.strip_prefix('/')),
         };
         inner.map(PathBuf::from)
     }
@@ -790,7 +871,8 @@ impl Workspace {
             }
             let Some(stem) = name.strip_suffix(DATABASE) else {
                 if name.ends_with(OLD_DATABASE) {
-                    self.unread.push((folder.join(&name), "it is not a database".into()));
+                    self.unread
+                        .push((folder.join(&name), "it is not a database".into()));
                 }
                 continue;
             };
@@ -824,8 +906,13 @@ impl Workspace {
                 // The vault may have been another one when it was made.
                 let stem = slashed(&found.stem);
                 let inner = self.from_vault(&says);
-                let same = inner.as_deref() == Some(&found.stem) || says.ends_with(&format!("/{stem}"));
-                if same { found.stem.clone() } else { inner.unwrap_or_default() }
+                let same =
+                    inner.as_deref() == Some(&found.stem) || says.ends_with(&format!("/{stem}"));
+                if same {
+                    found.stem.clone()
+                } else {
+                    inner.unwrap_or_default()
+                }
             });
             let own = found.node.own;
             let is_there = |folder: &Path| {
@@ -851,10 +938,20 @@ impl Workspace {
             }
         }
         // Those with a folder of their own name come first.
-        found.sort_by_key(|found| (found.node.folder.is_some(), !found.node.own, found.stem.clone()));
+        found.sort_by_key(|found| {
+            (
+                found.node.folder.is_some(),
+                !found.node.own,
+                found.stem.clone(),
+            )
+        });
         let mut claims = BTreeMap::new();
         for mut found in found {
-            let folder = found.node.folder.clone().unwrap_or_else(|| found.stem.clone());
+            let folder = found
+                .node
+                .folder
+                .clone()
+                .unwrap_or_else(|| found.stem.clone());
             found.node.stem = found.stem;
             self.give_id(&mut found.node, known);
             let id = found.node.row.id.clone();
@@ -875,11 +972,16 @@ impl Workspace {
 
     /// Whether there are pages in folders within this one.
     fn holds_folders(&self, folder: &Path) -> bool {
-        let entries = fs::read_dir(self.root.join(folder)).into_iter().flatten().flatten();
-        entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).any(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            !name.starts_with('.') && self.holds_pages(&folder.join(name))
-        })
+        let entries = fs::read_dir(self.root.join(folder))
+            .into_iter()
+            .flatten()
+            .flatten();
+        entries
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .any(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                !name.starts_with('.') && self.holds_pages(&folder.join(name))
+            })
     }
 
     fn give_id(&mut self, node: &mut Node, known: &BTreeMap<String, String>) {
@@ -927,7 +1029,10 @@ impl Workspace {
             let mut inner = parent.map(str::to_owned);
             // A folder with no page of its own shows as an empty one, if it holds any pages. What
             // is in that of a base that cannot be read right now are its rows, and wait for it.
-            let read = self.nodes.values().any(|node| node.is_database() && node.stem == stem);
+            let read = self
+                .nodes
+                .values()
+                .any(|node| node.is_database() && node.stem == stem);
             let bare = directory && !page && (!base || read) && owner.is_none();
             let bare = bare && {
                 let holds = self.holds_pages(&stem);
@@ -941,7 +1046,8 @@ impl Workspace {
                 let source = match page.then(|| fs::read_to_string(&path)).transpose() {
                     Ok(source) => source,
                     Err(error) => {
-                        self.unread.push((with_suffix(&stem, PAGE), error.to_string()));
+                        self.unread
+                            .push((with_suffix(&stem, PAGE), error.to_string()));
                         continue;
                     }
                 };
@@ -958,7 +1064,10 @@ impl Workspace {
                 inner = Some(id);
             }
             if base {
-                let id = self.nodes.values().find(|node| node.is_database() && node.stem == stem);
+                let id = self
+                    .nodes
+                    .values()
+                    .find(|node| node.is_database() && node.stem == stem);
                 match id.map(|node| node.row.id.clone()) {
                     Some(id) => self.scan_base(&id, parent, walk)?,
                     None => self.others.push(slashed(&with_suffix(&stem, DATABASE))),
@@ -966,7 +1075,10 @@ impl Workspace {
             }
             // A base that shows the very folder it is in stands where that would.
             if let Some(id) = owner
-                && self.nodes.get(&id).is_some_and(|node| node.stem.parent() == Some(&stem))
+                && self
+                    .nodes
+                    .get(&id)
+                    .is_some_and(|node| node.stem.parent() == Some(&stem))
             {
                 self.scan_base(&id, inner.as_deref(), walk)?;
             }
@@ -974,12 +1086,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn scan_base(
-        &mut self,
-        id: &str,
-        parent: Option<&str>,
-        walk: &mut Walk,
-    ) -> io::Result<()> {
+    fn scan_base(&mut self, id: &str, parent: Option<&str>, walk: &mut Walk) -> io::Result<()> {
         if !walk.met.insert(id.to_owned()) {
             return Ok(());
         }
@@ -995,7 +1102,11 @@ impl Workspace {
     }
 
     fn find_others(&mut self, folder: &Path) {
-        for entry in fs::read_dir(self.root.join(folder)).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(self.root.join(folder))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = folder.join(&name);
             if name.starts_with('.') {
@@ -1013,7 +1124,12 @@ impl Workspace {
         self.linked = OnceLock::new();
         self.listed = OnceLock::new();
         let inline = self.inline.values_mut().map(|inline| &mut inline.node);
-        for node in self.nodes.values_mut().filter(|node| node.is_database()).chain(inline) {
+        for node in self
+            .nodes
+            .values_mut()
+            .filter(|node| node.is_database())
+            .chain(inline)
+        {
             node.gathered = OnceLock::new();
         }
     }
@@ -1045,9 +1161,10 @@ impl Workspace {
             (id.clone(), (Row::new(id, title, created, edited), facts))
         });
         self.files = files.collect();
-        let databases = self.nodes.values().filter_map(|node| {
-            Some((node.row.id.clone(), self.merged(node)?))
-        });
+        let databases = self
+            .nodes
+            .values()
+            .filter_map(|node| Some((node.row.id.clone(), self.merged(node)?)));
         let databases: Vec<(String, Database)> = databases.collect();
         for (id, database) in databases {
             if let Some(node) = self.nodes.get_mut(&id) {
@@ -1055,9 +1172,11 @@ impl Workspace {
                 node.gathered = OnceLock::new();
             }
         }
-        let pages = self.nodes.values().filter(|node| !node.is_database()).map(|node| {
-            (node.row.id.clone(), self.made_out(node))
-        });
+        let pages = self
+            .nodes
+            .values()
+            .filter(|node| !node.is_database())
+            .map(|node| (node.row.id.clone(), self.made_out(node)));
         for (id, (values, look, body, memo)) in pages.collect::<Vec<_>>() {
             if let Some(node) = self.nodes.get_mut(&id) {
                 node.row.values = values;
@@ -1083,7 +1202,10 @@ impl Workspace {
 
     /// What a page that was only just read means.
     fn made_out(&self, node: &Node) -> (BTreeMap<String, Value>, Look, String, Memo) {
-        let database = node.parent.as_deref().and_then(|parent| self.database(parent));
+        let database = node
+            .parent
+            .as_deref()
+            .and_then(|parent| self.database(parent));
         let values = database.map(|database| self.read_values(database, &node.front, &node.from()));
         let look = self.read_look(&node.front, &node.from());
         let (body, memo) = self.with_links(node, |context| links::read(&node.body, context));
@@ -1107,8 +1229,14 @@ impl Workspace {
     }
 
     fn knows_page(&self, path: &Path, source: &str) -> bool {
-        let stem = path.to_str().and_then(|path| path.strip_suffix(PAGE)).map(Path::new);
-        let node = self.nodes.values().find(|node| !node.is_database() && Some(node.stem.as_path()) == stem);
+        let stem = path
+            .to_str()
+            .and_then(|path| path.strip_suffix(PAGE))
+            .map(Path::new);
+        let node = self
+            .nodes
+            .values()
+            .find(|node| !node.is_database() && Some(node.stem.as_path()) == stem);
         let Some(node) = node.filter(|node| node.seen == Some(fingerprint(source))) else {
             return false;
         };
@@ -1121,7 +1249,8 @@ impl Workspace {
         read.parent.clone_from(&node.parent);
         let (values, look, body, _) = self.made_out(&read);
         let (read, known) = (&read.row, &node.row);
-        (&read.id, &read.title, read.repeat, read.remind) == (&known.id, &known.title, known.repeat, known.remind)
+        (&read.id, &read.title, read.repeat, read.remind)
+            == (&known.id, &known.title, known.repeat, known.remind)
             && (&values, &look, &body) == (&known.values, &node.look, &node.body)
     }
 
@@ -1131,7 +1260,9 @@ impl Workspace {
         if let Some(node) = self.nodes.get(id) {
             let views = |database: &Database| {
                 let views = database.views.iter();
-                views.map(|view| (view.id.clone(), view.name.clone())).collect()
+                views
+                    .map(|view| (view.id.clone(), view.name.clone()))
+                    .collect()
             };
             return Some(Target {
                 title: node.title().to_owned(),
@@ -1168,12 +1299,20 @@ impl Workspace {
             Some(database) if database.gathers && reading => {
                 let filter = base::as_written(&database.raw);
                 let rows = self.notes(database, &filter, id);
-                rows.iter().filter_map(|row| self.nodes.get(&row.id)).collect()
+                rows.iter()
+                    .filter_map(|row| self.nodes.get(&row.id))
+                    .collect()
             }
-            Some(database) if database.gathers => {
-                self.gather(node).iter().filter_map(|row| self.nodes.get(&row.id)).collect()
-            }
-            _ => self.nodes.values().filter(|row| row.parent.as_deref() == Some(id)).collect(),
+            Some(database) if database.gathers => self
+                .gather(node)
+                .iter()
+                .filter_map(|row| self.nodes.get(&row.id))
+                .collect(),
+            _ => self
+                .nodes
+                .values()
+                .filter(|row| row.parent.as_deref() == Some(id))
+                .collect(),
         };
         rows.sort_by(|a, b| a.stem.cmp(&b.stem));
         rows.into_iter().map(|row| &row.front).collect()
@@ -1206,7 +1345,10 @@ impl Workspace {
 
     /// All files that a filter lets through, by name, with their values as a database has them.
     fn notes(&self, database: &Database, filter: &Filter, host: &str) -> Vec<Row> {
-        let here = Here { workspace: self, host };
+        let here = Here {
+            workspace: self,
+            host,
+        };
         // Where it depends on the page that it is on, that has to wait until this is known.
         let all = base::asks_for_this(filter);
         let today = Stamp::today().date;
@@ -1217,8 +1359,14 @@ impl Workspace {
         let rows = rows.filter(|row| all || filter.passes(&here, database, row, today));
         let mut found: Vec<(String, String, Row)> = rows
             .map(|row| {
-                let name = self.about(&row.id, FileField::FullName).unwrap_or_default().plain();
-                let path = self.about(&row.id, FileField::Path).unwrap_or_default().plain();
+                let name = self
+                    .about(&row.id, FileField::FullName)
+                    .unwrap_or_default()
+                    .plain();
+                let path = self
+                    .about(&row.id, FileField::Path)
+                    .unwrap_or_default()
+                    .plain();
                 (name, path, row)
             })
             .collect();
@@ -1238,9 +1386,9 @@ impl Workspace {
     /// The rows of a database that gathers them.
     fn gather<'a>(&'a self, node: &'a Node) -> &'a [Row] {
         match node.database.as_ref().filter(|database| database.gathers) {
-            Some(database) => {
-                node.gathered.get_or_init(|| self.notes(database, &database.filter, &node.row.id))
-            }
+            Some(database) => node
+                .gathered
+                .get_or_init(|| self.notes(database, &database.filter, &node.row.id)),
             None => &[],
         }
     }
@@ -1250,9 +1398,13 @@ impl Workspace {
         let Some(node) = self.node(id).filter(|node| node.gathers()) else {
             return self.all_rows(id).cloned().collect();
         };
-        let pages = self.nodes.values().filter(|page| !page.is_database() && page.seen.is_some());
+        let pages = self
+            .nodes
+            .values()
+            .filter(|page| !page.is_database() && page.seen.is_some());
         let database = node.database.iter();
-        let rows = database.flat_map(|database| pages.clone().map(|page| self.row_for(database, page)));
+        let rows =
+            database.flat_map(|database| pages.clone().map(|page| self.row_for(database, page)));
         let mut rows: Vec<Row> = rows.collect();
         rows.sort_by(|a, b| a.id.cmp(&b.id));
         rows
@@ -1261,7 +1413,13 @@ impl Workspace {
     // ------------------------------------------------------------ queries in pages
 
     /// A piece of code in the page `host` as a database, if it is a query that makes sense.
-    fn read_inline(&self, id: &str, host: &str, dialect: Dialect, source: &str) -> Result<Node, String> {
+    fn read_inline(
+        &self,
+        id: &str,
+        host: &str,
+        dialect: Dialect,
+        source: &str,
+    ) -> Result<Node, String> {
         let mut keys: BTreeMap<&str, usize> = BTreeMap::new();
         if dialect != Dialect::Base {
             for entry in self.nodes.values().flat_map(|node| &node.front.entries) {
@@ -1277,15 +1435,29 @@ impl Workspace {
         if query.all {
             let mut fields: Vec<String> = vec!["file.name".into()];
             let filter = base::as_written(&query.whole);
-            let database = Database { gathers: true, ..Database::default() };
-            let found = self.notes(&database, &filter, host).into_iter().map(|row| row.id);
+            let database = Database {
+                gathers: true,
+                ..Database::default()
+            };
+            let found = self
+                .notes(&database, &filter, host)
+                .into_iter()
+                .map(|row| row.id);
             let found: HashSet<String> = found.collect();
             let has = |key: &str| {
-                let mut notes = self.nodes.values().filter(|node| found.contains(&node.row.id));
+                let mut notes = self
+                    .nodes
+                    .values()
+                    .filter(|node| found.contains(&node.row.id));
                 notes.any(|node| node.front.exact(key).is_some())
             };
             let own = |key: &str| RESERVED.contains(&key);
-            fields.extend(names.iter().filter(|key| !own(key) && has(key)).map(|key| format!("note.{key}")));
+            fields.extend(
+                names
+                    .iter()
+                    .filter(|key| !own(key) && has(key))
+                    .map(|key| format!("note.{key}")),
+            );
             query.whole["views"][0]["order"] = json!(fields);
         }
         let now = Stamp::now();
@@ -1293,11 +1465,18 @@ impl Workspace {
             row: Row::new(id.to_owned(), dialect.label().to_owned(), now, now),
             look: Look::default(),
             parent: None,
-            database: Some(Database { gathers: true, ..Database::default() }),
+            database: Some(Database {
+                gathers: true,
+                ..Database::default()
+            }),
             body: String::new(),
             memo: Memo::new(),
             front: Front::default(),
-            stem: self.nodes.get(host).map(|node| node.stem.clone()).unwrap_or_default(),
+            stem: self
+                .nodes
+                .get(host)
+                .map(|node| node.stem.clone())
+                .unwrap_or_default(),
             folder: None,
             own: false,
             facts: Facts::default(),
@@ -1311,7 +1490,9 @@ impl Workspace {
             let rows = self.fronts(&node, true);
             let raw = node.database.as_ref().map(|database| &database.raw);
             let empty = Map::new();
-            self.in_scene_of(&node, &rows, |scene| base::merge(None, raw.unwrap_or(&empty), true, scene))
+            self.in_scene_of(&node, &rows, |scene| {
+                base::merge(None, raw.unwrap_or(&empty), true, scene)
+            })
         };
         node.database = Some(database);
         Ok(node)
@@ -1319,17 +1500,38 @@ impl Workspace {
 
     /// What a query on the page `host` finds, as a database, for once.
     pub fn query(&self, host: &str, language: &str, source: &str) -> Result<Node, String> {
-        self.read_inline("", host, Dialect::of(language).ok_or("This is no query")?, source)
+        self.read_inline(
+            "",
+            host,
+            Dialect::of(language).ok_or("This is no query")?,
+            source,
+        )
     }
 
     /// Has a query in a page be there as a database under an id of its own.
-    pub fn set_inline(&mut self, id: &str, host: &str, language: &str, source: &str) -> Result<(), String> {
+    pub fn set_inline(
+        &mut self,
+        id: &str,
+        host: &str,
+        language: &str,
+        source: &str,
+    ) -> Result<(), String> {
         let dialect = Dialect::of(language).ok_or("This is no query")?;
-        let node = self.read_inline(id, host, dialect, source).inspect_err(|_| {
-            self.inline.remove(id);
-        })?;
+        let node = self
+            .read_inline(id, host, dialect, source)
+            .inspect_err(|_| {
+                self.inline.remove(id);
+            })?;
         let (host, source) = (host.to_owned(), source.to_owned());
-        self.inline.insert(id.to_owned(), Inline { host, dialect, source, node });
+        self.inline.insert(
+            id.to_owned(),
+            Inline {
+                host,
+                dialect,
+                source,
+                node,
+            },
+        );
         Ok(())
     }
 
@@ -1344,12 +1546,16 @@ impl Workspace {
 
     /// Whether something about a database can be changed other than by writing its query anew.
     pub fn is_fixed(&self, id: &str) -> bool {
-        self.inline.get(id).is_some_and(|inline| inline.dialect != Dialect::Base)
+        self.inline
+            .get(id)
+            .is_some_and(|inline| inline.dialect != Dialect::Base)
     }
 
     fn update_inline(&mut self, id: &str, change: impl FnOnce(&mut Node)) -> io::Result<()> {
         if self.is_fixed(id) {
-            return Err(invalid("this is a query, and what it says has to be changed in its text"));
+            return Err(invalid(
+                "this is a query, and what it says has to be changed in its text",
+            ));
         }
         let mut node = self.inline.get(id).ok_or_else(|| missing(id))?.node.clone();
         change(&mut node);
@@ -1369,7 +1575,10 @@ impl Workspace {
 
     /// The library as the page `host` sees it, or a database that is not on any.
     pub fn seen_from<'a>(&'a self, host: &'a str) -> Here<'a> {
-        Here { workspace: self, host }
+        Here {
+            workspace: self,
+            host,
+        }
     }
 
     /// A row as a database has it, with the values that it goes by there.
@@ -1383,12 +1592,22 @@ impl Workspace {
     /// What the notes in a database that gathers them have that it does not show yet, what most
     /// of them have first.
     pub fn further_keys(&self, id: &str) -> Vec<String> {
-        let Some((node, database)) = self.node(id).and_then(|node| Some((node, node.database.as_ref()?)))
+        let Some((node, database)) = self
+            .node(id)
+            .and_then(|node| Some((node, node.database.as_ref()?)))
         else {
             return Vec::new();
         };
         // These say something of the page, not of what it is about.
-        let own = ["id", "title", "icon", "font", "full_width", "small_text", COVER_AT];
+        let own = [
+            "id",
+            "title",
+            "icon",
+            "font",
+            "full_width",
+            "small_text",
+            COVER_AT,
+        ];
         let known: HashSet<String> = database
             .properties
             .iter()
@@ -1397,7 +1616,12 @@ impl Workspace {
             .collect();
         let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
         for front in self.fronts(node, false) {
-            for key in front.entries.iter().map(|entry| &entry.key).filter(|key| !key.is_empty()) {
+            for key in front
+                .entries
+                .iter()
+                .map(|entry| &entry.key)
+                .filter(|key| !key.is_empty())
+            {
                 let lower = key.to_lowercase();
                 if !known.contains(&lower) && !own.contains(&lower.as_str()) {
                     counts.entry(lower).or_insert_with(|| (key.clone(), 0)).1 += 1;
@@ -1413,7 +1637,9 @@ impl Workspace {
     pub fn property_for(&self, id: &str, key: &str) -> Option<Property> {
         let node = self.node(id)?;
         let mut database = node.database.clone()?;
-        let new = self.in_scene(node, |scene| base::add_key(&mut database, key, false, scene))?;
+        let new = self.in_scene(node, |scene| {
+            base::add_key(&mut database, key, false, scene)
+        })?;
         database.property(&new).cloned()
     }
 
@@ -1423,7 +1649,10 @@ impl Workspace {
         let mut out: Vec<String> = Vec::new();
         for link in links {
             let id = match self.places.find(link, &from) {
-                Some(entry) => entry.id.clone().unwrap_or_else(|| format!("{FILE}{}", entry.path)),
+                Some(entry) => entry
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| format!("{FILE}{}", entry.path)),
                 None => format!("[[{link}]]"),
             };
             if !out.contains(&id) {
@@ -1454,16 +1683,28 @@ impl Workspace {
         if !database.gathers {
             return self.add_page(Some(id), title);
         }
-        let filters = [Some(&database.filter), view.and_then(|view| database.view(view)).map(|view| &view.filter)];
+        let filters = [
+            Some(&database.filter),
+            view.and_then(|view| database.view(view))
+                .map(|view| &view.filter),
+        ];
         let mut folder = base::new_folder(&database.raw).map(str::to_owned);
         let mut tags: Vec<String> = Vec::new();
         for (inside, more) in filters.into_iter().flatten().map(base::needs) {
             folder = folder.or(inside);
-            tags.extend(more.into_iter().filter(|tag| !tags.contains(tag)).collect::<Vec<_>>());
+            tags.extend(
+                more.into_iter()
+                    .filter(|tag| !tags.contains(tag))
+                    .collect::<Vec<_>>(),
+            );
         }
-        let folder = self.from_vault(folder.as_deref().unwrap_or(&self.vault)).unwrap_or_default();
+        let folder = self
+            .from_vault(folder.as_deref().unwrap_or(&self.vault))
+            .unwrap_or_default();
         // It must not lead out of the workspace.
-        let inner = folder.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        let inner = folder
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
         let folder = if inner { folder } else { PathBuf::new() };
         let stem = self.free_stem(&folder, title, None);
         let new = fresh_id();
@@ -1472,6 +1713,9 @@ impl Workspace {
         front.set("id", json!(new));
         if stem.file_name().is_none_or(|name| name != title) {
             front.set("title", json!(title));
+        }
+        if let Some(icon) = &self.new_row_icon {
+            front.set("icon", json!(icon));
         }
         if !tags.is_empty() {
             front.set("tags", json!(tags));
@@ -1495,12 +1739,19 @@ impl Workspace {
         let Some(gathering) = self.database(database).filter(|database| database.gathers) else {
             return self.set_value(row, property, value);
         };
-        let property = gathering.property(property).ok_or_else(|| missing(property))?.clone();
+        let property = gathering
+            .property(property)
+            .ok_or_else(|| missing(property))?
+            .clone();
         let node = self.nodes.get(row).filter(|node| !node.is_database());
-        let node = node.ok_or_else(|| invalid("only notes have properties, and this is another file"))?;
+        let node =
+            node.ok_or_else(|| invalid("only notes have properties, and this is another file"))?;
         let key = base::key_of(&property);
         if !is_typed(&property) || key == "id" {
-            return Err(invalid(format!("“{}” cannot be changed here", property.name)));
+            return Err(invalid(format!(
+                "“{}” cannot be changed here",
+                property.name
+            )));
         }
         let was_done = self.is_done(row);
         let from = node.from();
@@ -1511,12 +1762,22 @@ impl Workspace {
             front.set(&end_key(&key), end);
         }
         // It may be one of the few that say something of the page itself.
-        let name = node.stem.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = node
+            .stem
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let path = self.root.join(with_suffix(&node.stem, PAGE));
         let fresh = read_page(&front.write(), &name, &path);
         let look = self.read_look(&front, &from);
-        let own = node.parent.as_deref().and_then(|parent| self.database(parent));
-        let values = own.map(|database| self.read_values(database, &front, &from)).unwrap_or_default();
+        let own = node
+            .parent
+            .as_deref()
+            .and_then(|parent| self.database(parent));
+        let values = own
+            .map(|database| self.read_values(database, &front, &from))
+            .unwrap_or_default();
         self.update(row, |node| {
             node.front = front;
             node.look = look;
@@ -1534,14 +1795,19 @@ impl Workspace {
         let Some(path) = links::inner(text) else {
             return text.to_owned();
         };
-        self.places.find(path, from).map_or(path, |entry| &entry.path).to_owned()
+        self.places
+            .find(path, from)
+            .map_or(path, |entry| &entry.path)
+            .to_owned()
     }
 
     fn read_look(&self, front: &Front, from: &str) -> Look {
         let typeface = front.text("font").unwrap_or_default();
         Look {
             icon: front.text("icon").filter(|icon| is_icon(icon)),
-            cover: front.text("cover").map(|cover| self.read_path(&cover, from)),
+            cover: front
+                .text("cover")
+                .map(|cover| self.read_path(&cover, from)),
             cover_at: front.get(COVER_AT).and_then(percent),
             full_width: front.flag("full_width"),
             small_text: front.flag("small_text"),
@@ -1552,8 +1818,16 @@ impl Workspace {
         }
     }
 
-    fn read_values(&self, database: &Database, front: &Front, from: &str) -> BTreeMap<String, Value> {
-        let typed = database.properties.iter().filter(|property| is_typed(property));
+    fn read_values(
+        &self,
+        database: &Database,
+        front: &Front,
+        from: &str,
+    ) -> BTreeMap<String, Value> {
+        let typed = database
+            .properties
+            .iter()
+            .filter(|property| is_typed(property));
         typed
             .map(|property| (property.id.clone(), self.read_value(property, front, from)))
             .filter(|(_, value)| *value != Value::Empty)
@@ -1575,10 +1849,19 @@ impl Workspace {
                 Value::Links(items.into_iter().map(find).collect())
             }
             Value::Files(items) => {
-                Value::Files(items.iter().map(|item| self.read_path(item, from)).collect())
+                let read = |item: &String| {
+                    let path = self.read_path(item, from);
+                    // What it is called, if the file is not.
+                    let label = links::inner(item).and_then(|_| links::dangling(item));
+                    let label = label.filter(|label| item.contains('|') && !label.is_empty());
+                    label.map_or(path.clone(), |label| format!("{path}|{label}"))
+                };
+                Value::Files(items.iter().map(read).collect())
             }
             Value::Date(date) if date.end.is_none() => {
-                let end = front.text(&end_key(&key)).and_then(|text| Stamp::parse(&text));
+                let end = front
+                    .text(&end_key(&key))
+                    .and_then(|text| Stamp::parse(&text));
                 Value::Date(DateRange { end, ..date })
             }
             value => value,
@@ -1598,7 +1881,11 @@ impl Workspace {
             let target = self.target(id);
             let name = target.and_then(|target| {
                 let name = self.places.name(&target.path, from)?;
-                Some(if name.contains('/') { format!("{name}|{}", target.title) } else { name })
+                Some(if name.contains('/') {
+                    format!("{name}|{}", target.title)
+                } else {
+                    name
+                })
             });
             name.map_or_else(|| json!(id), |name| json!(format!("[[{name}]]")))
         };
@@ -1625,7 +1912,9 @@ impl Workspace {
         let refers = |node: &Node| {
             let links = || {
                 let parts = node.body.split("page:").skip(1);
-                parts.filter_map(|part| part.split([')', '#']).next()).any(|id| meant.contains(id))
+                parts
+                    .filter_map(|part| part.split([')', '#']).next())
+                    .any(|id| meant.contains(id))
             };
             let values = || {
                 node.row.values.values().any(|value| match value {
@@ -1634,11 +1923,15 @@ impl Workspace {
                 })
             };
             let base = |database: &Database| {
-                let folder = || base::folder_of(&database.raw) != Some(self.in_vault(node.inside()));
+                let folder =
+                    || base::folder_of(&database.raw) != Some(self.in_vault(node.inside()));
                 node.own || (!node.gathers() && folder())
             };
             node.seen.is_some()
-                && node.database.as_ref().map_or_else(|| links() || values(), base)
+                && node
+                    .database
+                    .as_ref()
+                    .map_or_else(|| links() || values(), base)
         };
         let ids = |test: &dyn Fn(&Node) -> bool| -> Vec<String> {
             let nodes = self.nodes.values().filter(|node| test(node));
@@ -1682,7 +1975,9 @@ impl Workspace {
     // ------------------------------------------------------------ looking
 
     pub fn node(&self, id: &str) -> Option<&Node> {
-        self.nodes.get(id).or_else(|| self.inline.get(id).map(|inline| &inline.node))
+        self.nodes
+            .get(id)
+            .or_else(|| self.inline.get(id).map(|inline| &inline.node))
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
@@ -1701,19 +1996,26 @@ impl Workspace {
 
     /// What a database shows: its pages but for those that are there to make others from.
     pub fn rows(&self, database: &str) -> impl Iterator<Item = &Row> {
-        self.all_rows(database).filter(|row| !self.is_template(&row.id))
+        self.all_rows(database)
+            .filter(|row| !self.is_template(&row.id))
     }
 
     /// The same for a database that may be none of those in the workspace.
     pub fn rows_of<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = &'a Row> {
         let own = if node.gathers() { "" } else { &node.row.id };
-        self.gather(node).iter().chain(self.rows(own).filter(|_| !node.gathers()))
+        self.gather(node)
+            .iter()
+            .chain(self.rows(own).filter(|_| !node.gathers()))
     }
 
     /// All pages of a database, with its templates.
     pub fn all_rows(&self, database: &str) -> impl Iterator<Item = &Row> {
-        let gathered = self.node(database).map_or(&[][..], |node| self.gather(node));
-        let children = self.children(Some(database)).filter(|node| !node.is_database());
+        let gathered = self
+            .node(database)
+            .map_or(&[][..], |node| self.gather(node));
+        let children = self
+            .children(Some(database))
+            .filter(|node| !node.is_database());
         gathered.iter().chain(children.map(|node| &node.row))
     }
 
@@ -1736,13 +2038,20 @@ impl Workspace {
 
     /// Markdown as it is in memory, put as in a file; in that of `page`, if that is known.
     pub fn markdown_of(&self, page: Option<&str>, text: &str) -> String {
-        let from = page.and_then(|id| self.nodes.get(id)).map(Node::from).unwrap_or_default();
-        links::write(text, &Memo::new(), &links::Context {
-            places: &self.places,
-            own: page.unwrap_or_default(),
-            from: &from,
-            target: &|id| self.target(id),
-        })
+        let from = page
+            .and_then(|id| self.nodes.get(id))
+            .map(Node::from)
+            .unwrap_or_default();
+        links::write(
+            text,
+            &Memo::new(),
+            &links::Context {
+                places: &self.places,
+                own: page.unwrap_or_default(),
+                from: &from,
+                target: &|id| self.target(id),
+            },
+        )
     }
 
     /// Markdown from elsewhere as it is in memory, for `page`.
@@ -1758,7 +2067,11 @@ impl Workspace {
         // One that names a folder as well does not find it by itself.
         let old = format!("({})", markdown::write_target(link));
         let new = format!("(page:{id})");
-        if self.nodes.get(page).is_some_and(|node| node.body.contains(&old)) {
+        if self
+            .nodes
+            .get(page)
+            .is_some_and(|node| node.body.contains(&old))
+        {
             self.update(page, |node| node.body = node.body.replace(&old, &new))?;
         }
         Ok(id)
@@ -1767,7 +2080,9 @@ impl Workspace {
     /// The body of a page as its file has it.
     pub fn markdown(&self, id: &str) -> Option<String> {
         let node = self.nodes.get(id)?;
-        Some(self.with_links(node, |context| links::write(&node.body, &node.memo, context)))
+        Some(self.with_links(node, |context| {
+            links::write(&node.body, &node.memo, context)
+        }))
     }
 
     pub fn blocks(&self, id: &str) -> Vec<Block> {
@@ -1897,7 +2212,10 @@ impl Workspace {
         let parent = node.parent.as_deref().and_then(|id| self.database(id));
         let dated = parent.is_some_and(|database| {
             let dates = [PropertyKind::Created, PropertyKind::Edited];
-            database.properties.iter().any(|property| dates.contains(&property.kind))
+            database
+                .properties
+                .iter()
+                .any(|property| dates.contains(&property.kind))
         });
         if node.own {
             front.set("id", json!(node.row.id));
@@ -1914,7 +2232,11 @@ impl Workspace {
         if was.cover != look.cover || (self.renew && node.own) {
             let cover = look.cover.as_ref().map(|cover| {
                 let plain = cover.contains(':') || cover.starts_with("[[");
-                if plain { cover.clone() } else { format!("[[{cover}]]") }
+                if plain {
+                    cover.clone()
+                } else {
+                    format!("[[{cover}]]")
+                }
             });
             front.set("cover", json!(cover));
         }
@@ -1937,7 +2259,10 @@ impl Workspace {
             );
         }
         if front.text(REPEAT).and_then(|text| Repeat::parse(&text)) != node.row.repeat {
-            front.set(REPEAT, json!(node.row.repeat.map(|repeat| repeat.to_string())));
+            front.set(
+                REPEAT,
+                json!(node.row.repeat.map(|repeat| repeat.to_string())),
+            );
         }
         let remind = node.row.remind;
         if read_remind(&front) != remind {
@@ -1954,7 +2279,12 @@ impl Workspace {
             if !is_typed(property) {
                 continue;
             }
-            let value = node.row.values.get(&property.id).cloned().unwrap_or_default();
+            let value = node
+                .row
+                .values
+                .get(&property.id)
+                .cloned()
+                .unwrap_or_default();
             if self.read_value(property, &front, &from) == value && !(self.renew && node.own) {
                 continue;
             }
@@ -1968,7 +2298,9 @@ impl Workspace {
                 front.set(&end_key(&key), end);
             }
         }
-        let body = self.with_links(node, |context| links::write(&node.body, &node.memo, context));
+        let body = self.with_links(node, |context| {
+            links::write(&node.body, &node.memo, context)
+        });
         Ok(Composed {
             text: front.write() + &body,
             front,
@@ -2001,7 +2333,11 @@ impl Workspace {
         let (key, new) = (node.key(), node.seen.is_none());
         let (created, edited) = times(&path);
         let body = Front::split(&text).1;
-        let known = if node.is_database() { Facts::default() } else { Facts::read(&front, body) };
+        let known = if node.is_database() {
+            Facts::default()
+        } else {
+            Facts::read(&front, body)
+        };
         let facts = Facts {
             size: text.len() as u64,
             created: Some(created),
@@ -2034,7 +2370,10 @@ impl Workspace {
         let Some(node) = id.and_then(|id| self.nodes.get(id)) else {
             return Ok(());
         };
-        if node.own && node.is_database() && node.seen != Some(fingerprint(&self.compose(node)?.text)) {
+        if node.own
+            && node.is_database()
+            && node.seen != Some(fingerprint(&self.compose(node)?.text))
+        {
             let id = node.row.id.clone();
             return self.save(&id);
         }
@@ -2099,7 +2438,8 @@ impl Workspace {
     }
 
     pub fn is_done(&self, row: &str) -> bool {
-        self.database_of(row).is_some_and(|(_, database)| database.is_done(&self.nodes[row].row))
+        self.database_of(row)
+            .is_some_and(|(_, database)| database.is_done(&self.nodes[row].row))
     }
 
     /// Makes the next of a row that repeats, just below the one that is done. That one is not to
@@ -2109,7 +2449,9 @@ impl Workspace {
             return Ok(());
         };
         let row = &self.nodes[id].row;
-        let day = database.day_property().filter(|day| day.kind == PropertyKind::Date);
+        let day = database
+            .day_property()
+            .filter(|day| day.kind == PropertyKind::Date);
         let due = day.and_then(|day| Some((day.id.clone(), row.values.get(&day.id)?.date()?)));
         let (Some(repeat), Some((day, range)), Some((mark, todo))) =
             (row.repeat, due, database.done_value(false))
@@ -2153,14 +2495,21 @@ impl Workspace {
         match parent {
             Some(id) if self.nodes.get(id).is_some_and(Node::gathers) => {
                 let title = self.nodes.get(id).map_or(UNTITLED, Node::title);
-                Err(invalid(format!("“{title}” only shows notes that are elsewhere")))
+                Err(invalid(format!(
+                    "“{title}” only shows notes that are elsewhere"
+                )))
             }
             Some(id) if !self.owns_folder(id) => {
                 let title = self.nodes.get(id).map_or(UNTITLED, Node::title);
                 let what = format!("the folder “{title}” belongs to a database");
                 Err(io::Error::new(io::ErrorKind::InvalidInput, what))
             }
-            Some(id) => Ok(self.nodes.get(id).ok_or_else(|| missing(id))?.inside().to_owned()),
+            Some(id) => Ok(self
+                .nodes
+                .get(id)
+                .ok_or_else(|| missing(id))?
+                .inside()
+                .to_owned()),
             None => Ok(PathBuf::new()),
         }
     }
@@ -2210,7 +2559,12 @@ impl Workspace {
         let now = Stamp::now();
         let id = fresh_id();
         let is_row = parent.is_some_and(|parent| self.database(parent).is_some());
-        let icon = self.new_icon.clone().filter(|_| database.is_none() && !is_row);
+        let icon = if is_row {
+            &self.new_row_icon
+        } else {
+            &self.new_icon
+        };
+        let icon = icon.clone().filter(|_| database.is_none());
         let node = Node {
             row: Row {
                 id: id.clone(),
@@ -2221,7 +2575,10 @@ impl Workspace {
                 repeat: None,
                 remind: None,
             },
-            look: Look { icon, ..Look::default() },
+            look: Look {
+                icon,
+                ..Look::default()
+            },
             parent: parent.map(str::to_owned),
             database,
             body,
@@ -2279,7 +2636,12 @@ impl Workspace {
     }
 
     fn copy_below(&mut self, id: &str, title: &str) -> io::Result<String> {
-        let parent = self.nodes.get(id).ok_or_else(|| missing(id))?.parent.clone();
+        let parent = self
+            .nodes
+            .get(id)
+            .ok_or_else(|| missing(id))?
+            .parent
+            .clone();
         let copy = self.copy_into(id, parent.as_deref(), title)?;
         let siblings = self.state.order.get(parent.as_deref().unwrap_or_default());
         let below = siblings
@@ -2380,13 +2742,20 @@ impl Workspace {
 
     /// A page and all in it, and the names of their files.
     fn whereabouts(&self, id: &str) -> (Vec<String>, HashSet<String>) {
-        let inside = self.nodes.values().filter(|node| self.is_inside(&node.row.id, id));
-        inside.map(|node| (node.row.id.clone(), last_name(&node.path()))).unzip()
+        let inside = self
+            .nodes
+            .values()
+            .filter(|node| self.is_inside(&node.row.id, id));
+        inside
+            .map(|node| (node.row.id.clone(), last_name(&node.path())))
+            .unzip()
     }
 
     pub fn rename(&mut self, id: &str, title: &str) -> io::Result<()> {
         if file_of(id).is_some() {
-            return Err(invalid("only notes can be renamed here, and this is another file"));
+            return Err(invalid(
+                "only notes can be renamed here, and this is another file",
+            ));
         }
         let node = self.nodes.get(id).ok_or_else(|| missing(id))?;
         if node.row.title == title {
@@ -2495,9 +2864,14 @@ impl Workspace {
 
     /// The templates for the rows of a database, or those for pages anywhere else, by title.
     pub fn templates(&self, database: Option<&str>) -> Vec<&Node> {
-        let all = self.state.templates.iter().filter_map(|id| self.nodes.get(id));
-        let mut fitting: Vec<&Node> =
-            all.filter(|node| self.database_of(&node.row.id).map(|(id, _)| id) == database).collect();
+        let all = self
+            .state
+            .templates
+            .iter()
+            .filter_map(|id| self.nodes.get(id));
+        let mut fitting: Vec<&Node> = all
+            .filter(|node| self.database_of(&node.row.id).map(|(id, _)| id) == database)
+            .collect();
         fitting.sort_by_key(|node| (node.title().to_lowercase(), node.row.id.clone()));
         fitting
     }
@@ -2516,7 +2890,9 @@ impl Workspace {
     pub fn fitting(&self, overview: Overview) -> Vec<&Node> {
         // What gathers its rows shows those of others once more.
         let fits = |node: &&Node| {
-            node.database.as_ref().is_some_and(|own| overview.fits(own) && !own.gathers)
+            node.database
+                .as_ref()
+                .is_some_and(|own| overview.fits(own) && !own.gathers)
         };
         let mut all: Vec<&Node> = self.nodes.values().filter(fits).collect();
         all.sort_by_key(|node| (node.title().to_lowercase(), node.row.id.clone()));
@@ -2537,7 +2913,10 @@ impl Workspace {
     }
 
     pub fn choose(&mut self, overview: Overview, id: &str, on: bool) -> io::Result<()> {
-        let shown = self.chosen(overview).into_iter().map(|node| node.row.id.clone());
+        let shown = self
+            .chosen(overview)
+            .into_iter()
+            .map(|node| node.row.id.clone());
         let shown: Vec<String> = shown.collect();
         let chosen = match overview {
             Overview::Calendar => &mut self.state.calendar,
@@ -2556,21 +2935,34 @@ impl Workspace {
     pub fn todos(&self, page: &str) -> Vec<Todo> {
         let page = self.nodes.get(page).filter(|node| !node.is_database());
         // Most pages have none, which is soon seen.
-        let Some(node) = page.filter(|node| ["[ ]", "[x]", "[X]"].iter().any(|mark| node.body.contains(mark))) else {
+        let Some(node) = page.filter(|node| {
+            ["[ ]", "[x]", "[X]"]
+                .iter()
+                .any(|mark| node.body.contains(mark))
+        }) else {
             return Vec::new();
         };
-        let blocks = markdown::read(&node.body).into_iter().filter_map(|block| match block.kind {
-            BlockKind::Todo { checked } => Some((checked, block.text.as_str().trim().to_owned())),
-            _ => None,
-        });
-        let todos = blocks.enumerate().map(|(index, (done, text))| Todo { index, text, done });
+        let blocks = markdown::read(&node.body)
+            .into_iter()
+            .filter_map(|block| match block.kind {
+                BlockKind::Todo { checked } => {
+                    Some((checked, block.text.as_str().trim().to_owned()))
+                }
+                _ => None,
+            });
+        let todos = blocks
+            .enumerate()
+            .map(|(index, (done, text))| Todo { index, text, done });
         todos.filter(|todo| !todo.text.is_empty()).collect()
     }
 
     /// The pages with a to-do list, by title.
     pub fn lists(&self) -> Vec<&Node> {
         let listed = self.listed.get_or_init(|| {
-            let pages = self.nodes.keys().filter(|id| !self.is_template(id) && !self.todos(id).is_empty());
+            let pages = self
+                .nodes
+                .keys()
+                .filter(|id| !self.is_template(id) && !self.todos(id).is_empty());
             pages.cloned().collect()
         });
         self.by_title(listed)
@@ -2579,7 +2971,8 @@ impl Workspace {
     /// Those of them that are to be seen among the tasks. Unlike databases, none are until they are chosen.
     pub fn chosen_lists(&self) -> Vec<&Node> {
         let mut chosen = self.by_title(&self.state.lists);
-        chosen.retain(|node| !self.is_template(&node.row.id) && !self.todos(&node.row.id).is_empty());
+        chosen
+            .retain(|node| !self.is_template(&node.row.id) && !self.todos(&node.row.id).is_empty());
         chosen
     }
 
@@ -2600,8 +2993,12 @@ impl Workspace {
     /// Ticks a line of a page off, or no longer. Nothing happens if another has come in its place.
     pub fn tick(&mut self, page: &str, todo: &Todo, done: bool) -> io::Result<()> {
         let mut blocks = self.blocks(page);
-        let mut lines = blocks.iter_mut().filter(|block| matches!(block.kind, BlockKind::Todo { .. }));
-        let line = lines.nth(todo.index).filter(|block| block.text.as_str().trim() == todo.text);
+        let mut lines = blocks
+            .iter_mut()
+            .filter(|block| matches!(block.kind, BlockKind::Todo { .. }));
+        let line = lines
+            .nth(todo.index)
+            .filter(|block| block.text.as_str().trim() == todo.text);
         let Some(line) = line else {
             return Ok(());
         };
@@ -2619,6 +3016,21 @@ impl Workspace {
             Some(color) => self.state.colors.insert(id.to_owned(), color),
             None => self.state.colors.remove(id),
         };
+        self.save_state()
+    }
+
+    /// What says when the rows of a database are, on the calendar that shows several: the property that
+    /// was chosen for it, as long as there is one, or what it goes by elsewhere.
+    pub fn calendar_day(&self, id: &str) -> Option<&Property> {
+        let data = self.database(id)?;
+        let chosen = self.state.days.get(id).and_then(|day| data.property(day));
+        chosen
+            .filter(|day| day.kind.is_date())
+            .or_else(|| data.day_property())
+    }
+
+    pub fn set_calendar_day(&mut self, id: &str, property: &str) -> io::Result<()> {
+        self.state.days.insert(id.to_owned(), property.to_owned());
         self.save_state()
     }
 
@@ -2750,11 +3162,19 @@ impl Workspace {
         })?;
         if self.database(id).is_some_and(|database| database.gathers) {
             let has = |row: &&Row| {
-                row.values.get(property).is_some_and(|value| value.items().iter().any(|one| one == from))
+                row.values
+                    .get(property)
+                    .is_some_and(|value| value.items().iter().any(|one| one == from))
             };
             let rows: Vec<Row> = self.all_rows(id).filter(has).cloned().collect();
             for row in rows {
-                let new = |name: &String| if name == from { to.to_owned() } else { name.clone() };
+                let new = |name: &String| {
+                    if name == from {
+                        to.to_owned()
+                    } else {
+                        name.clone()
+                    }
+                };
                 let value = match &row.values[property] {
                     Value::Choices(names) => Value::Choices(names.iter().map(new).collect()),
                     _ => Value::Choice(to.to_owned()),
@@ -2791,8 +3211,11 @@ impl Workspace {
     /// Puts the rows of a database in this order. Those that it does not name go to the end.
     pub(crate) fn arrange_rows(&mut self, id: &str, order: &[String]) -> io::Result<()> {
         if let Some(rows) = self.state.order.get_mut(id) {
-            let places: HashMap<&String, usize> =
-                order.iter().enumerate().map(|(place, row)| (row, place)).collect();
+            let places: HashMap<&String, usize> = order
+                .iter()
+                .enumerate()
+                .map(|(place, row)| (row, place))
+                .collect();
             rows.sort_by_key(|row| places.get(row).copied().unwrap_or(usize::MAX));
         }
         self.save_state()
@@ -2815,6 +3238,7 @@ impl Workspace {
             when: Stamp::now().to_string(),
             name: name.into_owned(),
             database: node.is_database(),
+            attachments: false,
         };
         let extension = node.extension();
         let along = node.folder.is_none() && self.owns_folder(id);
@@ -2852,7 +3276,13 @@ impl Workspace {
             .position(|entry| entry.id == id)
             .ok_or_else(|| missing(id))?;
         let entry = self.state.trash[index].clone();
-        let parent = entry.parent.as_deref().filter(|id| self.nodes.contains_key(*id));
+        if entry.attachments {
+            return self.put_back(id);
+        }
+        let parent = entry
+            .parent
+            .as_deref()
+            .filter(|id| self.nodes.contains_key(*id));
         let folder = self.folder_of(parent)?;
         let stem = self.root.join(self.free_stem(&folder, &entry.title, None));
         let extension = if entry.database { DATABASE } else { PAGE };
@@ -2877,10 +3307,100 @@ impl Workspace {
             }
         }
         // A file that had to take another name would otherwise pass that on as its title.
-        if self.nodes.get(id).is_some_and(|node| node.title() != entry.title) {
+        if self
+            .nodes
+            .get(id)
+            .is_some_and(|node| node.title() != entry.title)
+        {
             self.update(id, |node| node.row.title = entry.title)?;
         }
         self.save_state()
+    }
+
+    /// For finding the attachments that nothing uses. `also` are texts from elsewhere that may name some.
+    pub fn look_for_unused(&self, also: Vec<String>) -> Search {
+        let mut folders = self.root.ancestors().take(8);
+        let vault = folders.find(|folder| folder.join(".obsidian").is_dir());
+        Search {
+            vault: vault.unwrap_or(&self.root).to_owned(),
+            attachments: self.root.join(ATTACHMENTS),
+            also,
+        }
+    }
+
+    /// Moves attachments to the trash, where they are one entry. They are given by their paths among the
+    /// others.
+    pub fn throw_out(&mut self, files: &[PathBuf]) -> io::Result<()> {
+        let id = fresh_id();
+        let (from, to) = (
+            self.root.join(ATTACHMENTS),
+            self.trash_folder().join(&id).join(ATTACHMENTS),
+        );
+        let (mut moved, mut trouble) = (0, None);
+        for file in files {
+            match move_file(&from.join(file), &to.join(file)) {
+                Ok(()) => moved += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    trouble = Some(error);
+                    break;
+                }
+            }
+        }
+        // Those that are there already must be found again, whatever became of the rest.
+        if moved > 0 {
+            let title = match moved {
+                1 => "1 Unused Attachment".to_owned(),
+                _ => format!("{moved} Unused Attachments"),
+            };
+            let entry = Trashed {
+                id,
+                title,
+                parent: None,
+                when: Stamp::now().to_string(),
+                name: ATTACHMENTS.to_owned(),
+                database: false,
+                attachments: true,
+            };
+            self.state.trash.insert(0, entry);
+            self.save_state()?;
+            self.scan()?;
+        }
+        trouble.map_or(Ok(()), Err)
+    }
+
+    /// Puts attachments back where they were. One whose place was taken since gets a number.
+    fn put_back(&mut self, id: &str) -> io::Result<()> {
+        fn walk(from: &Path, to: &Path) -> io::Result<()> {
+            for entry in fs::read_dir(from)? {
+                let entry = entry?;
+                let new = to.join(entry.file_name());
+                if entry.file_type()?.is_dir() {
+                    walk(&entry.path(), &new)?;
+                    fs::remove_dir(entry.path())?;
+                    continue;
+                }
+                let stem = new.file_stem().unwrap_or_default().to_string_lossy();
+                let end = new.extension().map(|end| format!(".{}", end.to_string_lossy()));
+                let end = end.unwrap_or_default();
+                let numbered = (2..).map(|number| to.join(format!("{stem}-{number}{end}")));
+                let mut places = std::iter::once(new.clone()).chain(numbered);
+                if let Some(free) = places.find(|place| !place.exists()) {
+                    move_file(&entry.path(), &free)?;
+                }
+            }
+            Ok(())
+        }
+        let folder = self.trash_folder().join(id);
+        let kept = folder.join(ATTACHMENTS);
+        if kept.is_dir() {
+            walk(&kept, &self.root.join(ATTACHMENTS))?;
+            fs::remove_dir(&kept)?;
+        }
+        fs::remove_dir(folder).ok();
+        self.state.trash.retain(|entry| entry.id != id);
+        self.save_state()?;
+        self.scan()
     }
 
     /// Deletes for good what is in the trash under this id.
@@ -2897,6 +3417,7 @@ impl Workspace {
         self.state.templates.retain(|template| template != id);
         self.state.lists.retain(|list| list != id);
         self.state.colors.remove(id);
+        self.state.days.remove(id);
         self.state.tiles.remove(id);
         self.save_state()
     }
@@ -2904,31 +3425,37 @@ impl Workspace {
     // ------------------------------------------------------------ the world outside
 
     /// Copies a file into the workspace and says where, relative to it.
-    pub fn attach(&self, file: &Path) -> io::Result<String> {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        self.attach_as(&name, |to| fs::copy(file, to).map(drop))
+    /// Copies a file that is added to `page` in among the attachments. Says where it is there.
+    pub fn attach(&self, file: &Path, page: &str) -> io::Result<String> {
+        let extension = file.extension().unwrap_or_default().to_string_lossy();
+        self.attach_as(page, &extension, |to| fs::copy(file, to).map(drop))
     }
 
-    pub fn attach_bytes(&self, name: &str, bytes: &[u8]) -> io::Result<String> {
-        self.attach_as(name, |to| fs::write(to, bytes))
+    pub fn attach_bytes(&self, extension: &str, bytes: &[u8], page: &str) -> io::Result<String> {
+        self.attach_as(page, extension, |to| fs::write(to, bytes))
     }
 
+    /// An attachment is called by when it was added, and to which page.
     fn attach_as(
         &self,
-        name: &str,
+        page: &str,
+        extension: &str,
         put: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<String> {
         let folder = self.root.join(ATTACHMENTS);
         fs::create_dir_all(&folder)?;
-        let name = file_name(name);
-        let (stem, extension) = match name.rsplit_once('.') {
-            Some((stem, extension)) => (stem.to_owned(), format!(".{extension}")),
-            None => (name.clone(), String::new()),
+        let stem = file_name(&format!(
+            "{}_{page}",
+            Local::now().format("%Y-%m-%d-%H%M%S")
+        ));
+        let extension = match extension {
+            "" => String::new(),
+            extension => format!(".{}", file_name(extension)),
         };
-        let mut free = name;
+        let mut free = format!("{stem}{extension}");
         let mut number = 2;
         while folder.join(&free).exists() {
-            free = format!("{stem} {number}{extension}");
+            free = format!("{stem}-{number}{extension}");
             number += 1;
         }
         put(&folder.join(&free))?;
@@ -2942,8 +3469,14 @@ impl Workspace {
             let nodes = workspace.nodes.iter();
             nodes
                 .map(|(id, node)| {
-                    let what = format!("{}{:?}{:?}{:?}", node.body, node.row.values, node.look, node.database);
-                    (id.clone(), (node.stem.clone(), node.seen, fingerprint(&what)))
+                    let what = format!(
+                        "{}{:?}{:?}{:?}",
+                        node.body, node.row.values, node.look, node.database
+                    );
+                    (
+                        id.clone(),
+                        (node.stem.clone(), node.seen, fingerprint(&what)),
+                    )
                 })
                 .collect()
         };
@@ -2952,6 +3485,15 @@ impl Workspace {
         self.scan()?;
         Ok((picture(self), files(self)) != before)
     }
+}
+
+/// Moves a file to a folder that need not be there yet.
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::symlink_metadata(from)?;
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::rename(from, to)
 }
 
 /// What a node's file is to hold.
@@ -2992,7 +3534,10 @@ fn is_typed(property: &Property) -> bool {
 /// When a file was made and last changed.
 fn times(path: &Path) -> (Stamp, Stamp) {
     let about = fs::metadata(path).ok();
-    let edited = about.as_ref().and_then(|about| about.modified().ok()).map(Stamp::of);
+    let edited = about
+        .as_ref()
+        .and_then(|about| about.modified().ok())
+        .map(Stamp::of);
     let created = about.and_then(|about| about.created().ok()).map(Stamp::of);
     let edited = edited.unwrap_or_else(Stamp::now);
     (created.unwrap_or(edited), edited)
@@ -3006,7 +3551,9 @@ fn read_page(source: &str, name: &str, path: &Path) -> Node {
     let id = front.text("id").unwrap_or_default();
     let own = !id.is_empty() && stamp("created").is_some() && stamp("edited").is_some();
     // After a file of ours was renamed elsewhere, a title kept beside it is an old one.
-    let title = front.text("title").filter(|title| !own || fits(title, name));
+    let title = front
+        .text("title")
+        .filter(|title| !own || fits(title, name));
     Node {
         row: Row {
             id,
@@ -3051,7 +3598,9 @@ fn read_database(source: &str, name: &str, path: &Path) -> Result<Node, String> 
     Ok(Node {
         row: Row {
             id: text("id").unwrap_or_default(),
-            title: text("title").filter(|title| fits(title, name)).unwrap_or_else(|| name.to_owned()),
+            title: text("title")
+                .filter(|title| fits(title, name))
+                .unwrap_or_else(|| name.to_owned()),
             created: stamp("created").unwrap_or(made),
             edited: stamp("edited").unwrap_or(changed),
             values: BTreeMap::new(),
@@ -3174,7 +3723,11 @@ mod tests {
     #[cfg(windows)]
     fn lock(folder: &Folder, file: &str) -> fs::File {
         use std::os::windows::fs::OpenOptionsExt;
-        fs::OpenOptions::new().read(true).share_mode(0).open(folder.0.join(file)).unwrap()
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(folder.0.join(file))
+            .unwrap()
     }
 
     #[test]
@@ -3197,7 +3750,10 @@ mod tests {
         let folder = Folder::new();
         for (left, tidy) in [
             ("words\n\n<br>\n", "words"),
-            ("*  words\n\n[[Page]]&#32;\n\nmore\n\n<br>\n\n<br>\n", "*  words\n\n[[Page]]\n\nmore"),
+            (
+                "*  words\n\n[[Page]]&#32;\n\nmore\n\n<br>\n\n<br>\n",
+                "*  words\n\n[[Page]]\n\nmore",
+            ),
             ("- ![](a.png)\n\n    <br>\n", "- ![](a.png)"),
             ("# words<br>\n", "# words"),
             ("one\n\n<br>\n\ntwo\n", "one\n\n<br>\n\ntwo"),
@@ -3207,8 +3763,13 @@ mod tests {
             fs::write(folder.0.join("Page.md"), left).unwrap();
             let mut workspace = folder.open();
             let page = workspace.nodes().next().unwrap().row.id.clone();
-            assert_eq!(workspace.markdown(&page).unwrap().trim_end(), left.trim_end());
-            workspace.update(&page, |node| node.look.icon = Some("📚".into())).unwrap();
+            assert_eq!(
+                workspace.markdown(&page).unwrap().trim_end(),
+                left.trim_end()
+            );
+            workspace
+                .update(&page, |node| node.look.icon = Some("📚".into()))
+                .unwrap();
             assert_eq!(workspace.markdown(&page).unwrap().trim_end(), tidy);
         }
     }
@@ -3218,7 +3779,14 @@ mod tests {
         let column = || Block::new(BlockKind::Column { share: 1. }, "").indented(1);
         let words = |text: &str| Block::paragraph(text).indented(2);
         let list = Block::new(BlockKind::Columns, "");
-        let mut blocks = vec![list, column(), words("one "), column(), words("two"), words("")];
+        let mut blocks = vec![
+            list,
+            column(),
+            words("one "),
+            column(),
+            words("two"),
+            words(""),
+        ];
         assert_eq!(block::written(&blocks).len(), 5);
         assert_eq!(block::written(&blocks)[2].text.as_str(), "one");
         blocks.remove(4);
@@ -3231,15 +3799,25 @@ mod tests {
         let mut workspace = folder.open();
         let page = workspace.add_page(None, "Page").unwrap();
         let [words, more, empty] = ["words", "more", ""].map(Block::paragraph);
-        let blocks = [words.clone(), empty.clone(), more, empty.clone(), empty.clone()];
+        let blocks = [
+            words.clone(),
+            empty.clone(),
+            more,
+            empty.clone(),
+            empty.clone(),
+        ];
         workspace.save_blocks(&page, &blocks).unwrap();
         let written = folder.open().markdown(&page).unwrap();
         // Those in between are, as nothing else would say that they are there.
         assert_eq!(written.matches("<br>").count(), 1, "{written}");
         assert!(written.trim_end().ends_with("more"), "{written}");
-        workspace.save_blocks(&page, &[words, empty.clone()]).unwrap();
+        workspace
+            .save_blocks(&page, &[words, empty.clone()])
+            .unwrap();
         assert_eq!(folder.open().markdown(&page).unwrap().trim(), "words");
-        workspace.save_blocks(&page, &[empty.clone(), empty]).unwrap();
+        workspace
+            .save_blocks(&page, &[empty.clone(), empty])
+            .unwrap();
         assert_eq!(folder.open().markdown(&page).unwrap().trim(), "");
     }
 
@@ -3250,9 +3828,11 @@ mod tests {
         let page = workspace.add_page(None, "Page").unwrap();
         let database = workspace.add_database(None, "List").unwrap();
         for id in [&page, &database] {
-            let change = |at| move |node: &mut Node| {
-                node.look.cover = Some("Attachments/a.png".into());
-                node.look.cover_at = at;
+            let change = |at| {
+                move |node: &mut Node| {
+                    node.look.cover = Some("Attachments/a.png".into());
+                    node.look.cover_at = at;
+                }
             };
             workspace.update(id, change(Some(20))).unwrap();
             assert_eq!(folder.open().node(id).unwrap().look.cover_at, Some(20));
@@ -3260,7 +3840,12 @@ mod tests {
             assert_eq!(folder.open().node(id).unwrap().look.cover_at, None);
         }
         for file in folder.files() {
-            assert!(!fs::read_to_string(folder.0.join(&file)).unwrap().contains(COVER_AT), "{file}");
+            assert!(
+                !fs::read_to_string(folder.0.join(&file))
+                    .unwrap()
+                    .contains(COVER_AT),
+                "{file}"
+            );
         }
     }
 
@@ -3287,7 +3872,11 @@ mod tests {
             fs::write(folder.0.join("Page.md"), source).unwrap();
             let workspace = folder.open();
             let id = workspace.nodes().next().unwrap().row.id.clone();
-            workspace.blocks(&id).into_iter().map(|block| format!("{:?} {:?}", block.kind, block.text)).collect::<Vec<_>>()
+            workspace
+                .blocks(&id)
+                .into_iter()
+                .map(|block| format!("{:?} {:?}", block.kind, block.text))
+                .collect::<Vec<_>>()
         };
         let plain = read(source);
         assert!(plain.len() > 8 && plain.iter().all(|block| !block.contains("\\r")));
@@ -3334,14 +3923,22 @@ mod tests {
         let folder = Folder::new();
         let mut workspace = folder.open();
         let plans = workspace.add_page(None, "Plans").unwrap();
-        let trip = workspace.add_page(Some(&plans), "Trip: Rome/Paris?").unwrap();
-        workspace.add_page(Some(&plans), "Trip: Rome/Paris?").unwrap();
+        let trip = workspace
+            .add_page(Some(&plans), "Trip: Rome/Paris?")
+            .unwrap();
+        workspace
+            .add_page(Some(&plans), "Trip: Rome/Paris?")
+            .unwrap();
         workspace
             .save_blocks(&trip, &[Block::paragraph("Pack")])
             .unwrap();
         assert_eq!(
             folder.files(),
-            ["Plans.md", "Plans/Trip- Rome-Paris- 2.md", "Plans/Trip- Rome-Paris-.md"]
+            [
+                "Plans.md",
+                "Plans/Trip- Rome-Paris- 2.md",
+                "Plans/Trip- Rome-Paris-.md"
+            ]
         );
 
         let again = folder.open();
@@ -3367,9 +3964,19 @@ mod tests {
         // One that is in there already, from elsewhere, comes out again.
         drop(workspace);
         fs::create_dir_all(folder.0.join("One")).unwrap();
-        fs::rename(folder.0.join("Page/Two.base"), folder.0.join("One/Two.base")).unwrap();
+        fs::rename(
+            folder.0.join("Page/Two.base"),
+            folder.0.join("One/Two.base"),
+        )
+        .unwrap();
         let mut workspace = folder.open();
-        let two = workspace.nodes().find(|node| node.title() == "Two").unwrap().row.id.clone();
+        let two = workspace
+            .nodes()
+            .find(|node| node.title() == "Two")
+            .unwrap()
+            .row
+            .id
+            .clone();
         let one = workspace.node(&two).unwrap().parent.clone().unwrap();
         assert_eq!(workspace.node(&one).unwrap().title(), "One");
         workspace.move_to(&two, None, 0).unwrap();
@@ -3390,7 +3997,9 @@ mod tests {
             ["Alpha.md", "Alpha/B.md", "Alpha/B/C.md", "D.md"]
         );
         workspace.move_to(&b, Some(&d), 0).unwrap();
-        workspace.save_blocks(&c, &[Block::paragraph("hi")]).unwrap();
+        workspace
+            .save_blocks(&c, &[Block::paragraph("hi")])
+            .unwrap();
         assert_eq!(folder.files(), ["Alpha.md", "D.md", "D/B.md", "D/B/C.md"]);
         assert!(workspace.move_to(&d, Some(&c), 0).is_err());
         // Only the case differs, which is the same file on most Macs.
@@ -3410,14 +4019,21 @@ mod tests {
         workspace.move_to(&ids[0], None, 3).unwrap();
         fs::write(folder.0.join("Added.md"), "# From elsewhere\n").unwrap();
         let again = folder.open();
-        assert_eq!(titles(again.children(None)), ["Three", "Two", "One", "Added"]);
+        assert_eq!(
+            titles(again.children(None)),
+            ["Three", "Two", "One", "Added"]
+        );
     }
 
     #[test]
     fn a_folder_of_plain_markdown_opens_without_touching_it() {
         let folder = Folder::new();
         fs::create_dir_all(folder.0.join("Notes/Deep")).unwrap();
-        fs::write(folder.0.join("Notes/Deep/x.md"), "---\nmine: 1\n---\n\ntext\n").unwrap();
+        fs::write(
+            folder.0.join("Notes/Deep/x.md"),
+            "---\nmine: 1\n---\n\ntext\n",
+        )
+        .unwrap();
         fs::write(folder.0.join("picture.png"), "").unwrap();
         fs::create_dir_all(folder.0.join("Empty")).unwrap();
         let mut workspace = folder.open();
@@ -3455,7 +4071,9 @@ mod tests {
             .unwrap();
         let text = |text: &str| Value::Text(text.into());
         workspace.set_value(&row, &ids[0], text("2.5")).unwrap();
-        workspace.set_value(&row, &ids[1], text("not an icon")).unwrap();
+        workspace
+            .set_value(&row, &ids[1], text("not an icon"))
+            .unwrap();
         workspace
             .set_value(&row, &ids[2], Value::Choice("Soon".into()))
             .unwrap();
@@ -3523,7 +4141,9 @@ mod tests {
         let a = workspace.add_page(None, "A").unwrap();
         let b = workspace.add_page(Some(&a), "B").unwrap();
         let c = workspace.add_page(Some(&b), "C").unwrap();
-        workspace.save_blocks(&c, &[Block::paragraph("kept")]).unwrap();
+        workspace
+            .save_blocks(&c, &[Block::paragraph("kept")])
+            .unwrap();
         workspace.move_to_trash(&b).unwrap();
         assert_eq!(folder.files(), ["A.md"]);
         assert!(workspace.node(&c).is_none());
@@ -3557,8 +4177,17 @@ mod tests {
             .unwrap();
         workspace.add_page(None, "After").unwrap();
         let copy = workspace.duplicate(&page).unwrap();
-        assert_eq!(titles(workspace.children(None)), ["Page", "Page copy", "After"]);
-        let child = workspace.children(Some(&copy)).next().unwrap().row.id.clone();
+        assert_eq!(
+            titles(workspace.children(None)),
+            ["Page", "Page copy", "After"]
+        );
+        let child = workspace
+            .children(Some(&copy))
+            .next()
+            .unwrap()
+            .row
+            .id
+            .clone();
         assert_ne!(child, inner);
         assert!(workspace.node(&copy).unwrap().body.contains(&child));
         assert_eq!(workspace.backlinks(&inner).len(), 1);
@@ -3579,28 +4208,59 @@ mod tests {
         let day = |text: &str| Value::Date(DateRange::parse(text).unwrap());
         let bins = workspace.add_page(Some(&tasks), "Bins").unwrap();
         workspace.add_page(Some(&tasks), "Last").unwrap();
-        workspace.update(&bins, |node| node.body = "- [x] glass\n- [ ] paper\n".into()).unwrap();
-        workspace.set_value(&bins, &due, day("2999-01-31T18:00")).unwrap();
+        workspace
+            .update(&bins, |node| {
+                node.body = "- [x] glass\n- [ ] paper\n".into()
+            })
+            .unwrap();
+        workspace
+            .set_value(&bins, &due, day("2999-01-31T18:00"))
+            .unwrap();
         workspace.set_repeat(&bins, Repeat::parse("month")).unwrap();
-        workspace.set_remind(&bins, Remind::parse("1 hour")).unwrap();
-        assert!(read(&folder, "Tasks/Bins.md").contains("\nrepeat_every: \"month\"\nremind_before: \"1 hour\"\n"));
+        workspace
+            .set_remind(&bins, Remind::parse("1 hour"))
+            .unwrap();
+        assert!(
+            read(&folder, "Tasks/Bins.md")
+                .contains("\nrepeat_every: \"month\"\nremind_before: \"1 hour\"\n")
+        );
 
         let mut workspace = folder.open();
-        assert_eq!(workspace.node(&bins).unwrap().row.repeat, Repeat::parse("1 month"));
-        workspace.set_value(&bins, &done, Value::Checked(true)).unwrap();
+        assert_eq!(
+            workspace.node(&bins).unwrap().row.repeat,
+            Repeat::parse("1 month")
+        );
+        workspace
+            .set_value(&bins, &done, Value::Checked(true))
+            .unwrap();
         for workspace in [&workspace, &folder.open()] {
             let rows: Vec<&Row> = workspace.rows(&tasks).collect();
-            assert_eq!(rows.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), ["Bins", "Bins", "Last"]);
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.title.as_str())
+                    .collect::<Vec<_>>(),
+                ["Bins", "Bins", "Last"]
+            );
             assert!(workspace.is_done(&rows[0].id) && !workspace.is_done(&rows[1].id));
             assert_eq!(rows[0].values[&due], day("2999-01-31T18:00"));
             assert_eq!(rows[1].values[&due], day("2999-02-28T18:00"));
-            assert_eq!((rows[0].repeat, rows[1].repeat), (None, Repeat::parse("month")));
+            assert_eq!(
+                (rows[0].repeat, rows[1].repeat),
+                (None, Repeat::parse("month"))
+            );
             assert_eq!(rows[1].remind, Some(Remind::Before(60)));
-            assert_eq!(workspace.node(&rows[1].id).unwrap().body, "- [ ] glass\n- [ ] paper\n");
+            assert_eq!(
+                workspace.node(&rows[1].id).unwrap().body,
+                "- [ ] glass\n- [ ] paper\n"
+            );
         }
         // Only getting done counts, and only once.
-        workspace.set_value(&bins, &done, Value::Checked(false)).unwrap();
-        workspace.set_value(&bins, &done, Value::Checked(true)).unwrap();
+        workspace
+            .set_value(&bins, &done, Value::Checked(false))
+            .unwrap();
+        workspace
+            .set_value(&bins, &done, Value::Checked(true))
+            .unwrap();
         assert_eq!(workspace.rows(&tasks).count(), 3);
     }
 
@@ -3624,12 +4284,20 @@ mod tests {
         let then = Remind::parse("2999-01-08T18:30");
         workspace.set_remind(&bins, then).unwrap();
         let file = read(&folder, "Tasks/Bins.md");
-        assert!(file.contains("\nremind_at: \"2999-01-08T18:30\"\n") && !file.contains("remind_before"));
+        assert!(
+            file.contains("\nremind_at: \"2999-01-08T18:30\"\n") && !file.contains("remind_before")
+        );
 
         let mut workspace = folder.open();
         assert_eq!(workspace.node(&bins).unwrap().row.remind, then);
-        workspace.set_value(&bins, &done, Value::Checked(true)).unwrap();
-        let next = workspace.rows(&tasks).find(|row| row.id != bins).unwrap().clone();
+        workspace
+            .set_value(&bins, &done, Value::Checked(true))
+            .unwrap();
+        let next = workspace
+            .rows(&tasks)
+            .find(|row| row.id != bins)
+            .unwrap()
+            .clone();
         assert_eq!(next.remind, Remind::parse("2999-01-15T18:30"));
         workspace.set_remind(&next.id, None).unwrap();
         assert_eq!(folder.open().node(&next.id).unwrap().row.remind, None);
@@ -3641,20 +4309,29 @@ mod tests {
         let mut workspace = folder.open();
         let plan = workspace.add_page(None, "Plan").unwrap();
         workspace.add_page(Some(&plan), "Inside").unwrap();
-        workspace.update(&plan, |node| node.body = "Words\n".into()).unwrap();
+        workspace
+            .update(&plan, |node| node.body = "Words\n".into())
+            .unwrap();
         let tasks = workspace.add_database(None, "Tasks").unwrap();
         let mut note = String::new();
         workspace
-            .update_database(&tasks, |data| note = data.add_property("Note", PropertyKind::Text))
+            .update_database(&tasks, |data| {
+                note = data.add_property("Note", PropertyKind::Text)
+            })
             .unwrap();
         let usual = workspace.add_page(Some(&tasks), "Usual").unwrap();
-        workspace.set_value(&usual, &note, Value::Text("hello".into())).unwrap();
+        workspace
+            .set_value(&usual, &note, Value::Text("hello".into()))
+            .unwrap();
         workspace.set_template(&plan, true).unwrap();
         workspace.set_template(&usual, true).unwrap();
 
         let mut workspace = folder.open();
         assert_eq!(titles(workspace.templates(None).into_iter()), ["Plan"]);
-        assert_eq!(titles(workspace.templates(Some(&tasks)).into_iter()), ["Usual"]);
+        assert_eq!(
+            titles(workspace.templates(Some(&tasks)).into_iter()),
+            ["Usual"]
+        );
         assert_eq!(workspace.rows(&tasks).count(), 0);
         let made = workspace.make_from(&plan).unwrap();
         assert_eq!(workspace.node(&made).unwrap().body, "Words\n");
@@ -3662,11 +4339,16 @@ mod tests {
         let row = workspace.make_from(&usual).unwrap();
         let rows: Vec<&Row> = workspace.rows(&tasks).collect();
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].id.as_str(), rows[0].title.as_str()), (row.as_str(), "Usual"));
+        assert_eq!(
+            (rows[0].id.as_str(), rows[0].title.as_str()),
+            (row.as_str(), "Usual")
+        );
         assert_eq!(rows[0].values[&note], Value::Text("hello".into()));
         // A property that is gone is gone from templates too.
         workspace
-            .update_database(&tasks, |data| data.properties.retain(|property| property.id != note))
+            .update_database(&tasks, |data| {
+                data.properties.retain(|property| property.id != note)
+            })
             .unwrap();
         assert!(!read(&folder, "Tasks/Usual.md").contains("Note"));
         // One in the bin makes nothing, and is one again when it is back.
@@ -3694,12 +4376,164 @@ mod tests {
     }
 
     #[test]
-    fn attachments_never_replace_each_other() {
+    fn attachments_are_called_by_when_and_where_they_were_added() {
         let folder = Folder::new();
         let workspace = folder.open();
-        assert_eq!(workspace.attach_bytes("a.png", b"1").unwrap(), "Attachments/a.png");
-        assert_eq!(workspace.attach_bytes("a.png", b"2").unwrap(), "Attachments/a 2.png");
-        assert_eq!(fs::read(folder.0.join("Attachments/a.png")).unwrap(), b"1");
+        let paths: Vec<_> = [b"1", b"2", b"3"]
+            .map(|bytes| workspace.attach_bytes("png", bytes, "ab12").unwrap())
+            .into();
+        for (path, bytes) in paths.iter().zip([b"1", b"2", b"3"]) {
+            assert_eq!(fs::read(folder.0.join(path)).unwrap(), bytes);
+            // Such as `2026-12-28-140533_ab12.png`.
+            let name = path.strip_prefix("Attachments/").unwrap();
+            let (when, rest) = name.split_once('_').unwrap();
+            assert!(
+                when.len() == 17 && when.bytes().all(|b| b == b'-' || b.is_ascii_digit()),
+                "{name}"
+            );
+            assert!(rest.starts_with("ab12") && rest.ends_with(".png"), "{name}");
+        }
+        let plain = folder.0.join("LICENSE");
+        fs::write(&plain, "x").unwrap();
+        assert!(workspace.attach(&plain, "ab12").unwrap().ends_with("_ab12"));
+    }
+
+    /// What nothing uses in this workspace.
+    fn unused(workspace: &Workspace) -> Vec<String> {
+        let found = workspace.look_for_unused(Vec::new()).run().unwrap();
+        found.files.iter().map(|path| slashed(path)).collect()
+    }
+
+    #[test]
+    fn what_anything_names_is_in_use() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let page = workspace.add_page(None, "Trip").unwrap();
+        let gone = workspace.add_page(None, "Gone").unwrap();
+        let ways = ["a.png", "b.png", "c.png", "d.pdf", "e.png", "f.png", "g h.png", "i.png"];
+        for name in ways.iter().chain(&["old.png", "in/old.png", "LICENSE", "note.md", ".hidden"]) {
+            write(&folder, &format!("Attachments/{name}"), "12345");
+        }
+        workspace
+            .update(&page, |node| {
+                node.look.icon = Some("Attachments/a.png".into());
+                node.look.cover = Some("Attachments/b.png".into());
+                node.body = "![](Attachments/c.png)\n\n[d](Attachments/d.pdf)".into();
+            })
+            .unwrap();
+        // In the trash, in something that makes no sense, in a drawing, and in a page that was made elsewhere.
+        workspace.update(&gone, |node| node.body = "![](Attachments/e.png)".into()).unwrap();
+        workspace.move_to_trash(&gone).unwrap();
+        write(&folder, "Broken.base", "[: Attachments/f.png");
+        write(&folder, "Plan.canvas", r#"{"nodes":[{"file":"Attachments/g h.png"}]}"#);
+        write(&folder, "Trip/Else.md", "![[i.png]]");
+        workspace.refresh().unwrap();
+        assert_eq!(unused(&workspace), ["LICENSE", "in/old.png", "old.png"]);
+        // What was thrown out does not keep anything, nor is it found again.
+        let found = workspace.look_for_unused(vec!["Attachments/LICENSE".into()]).run().unwrap();
+        assert_eq!(found.summary(), "2 files, 10 bytes");
+        workspace.throw_out(&found.files).unwrap();
+        assert_eq!(unused(&workspace), ["LICENSE"]);
+        // Obsidian remembers what was open last. The rest of the vault can use what is in here.
+        let (outer, inner) = (Folder::new(), "Quire/Attachments");
+        for name in ["x.png", "y.png", "z.png"] {
+            write(&outer, &format!("{inner}/{name}"), "1");
+        }
+        write(&outer, ".obsidian/workspace.json", "[\"Quire/Attachments/x.png\"]");
+        write(&outer, ".obsidian/plugins/home/data.json", "\"Quire/Attachments/y.png\"");
+        write(&outer, "Diary.md", "![[z.png]]");
+        let workspace = Workspace::open(outer.0.join("Quire")).unwrap();
+        assert_eq!(unused(&workspace), ["x.png"]);
+    }
+
+    #[test]
+    fn nothing_is_called_unused_while_a_page_is_away() {
+        let folder = Folder::new();
+        write(&folder, "Attachments/a.png", "1");
+        write(&folder, ".Trip.md.icloud", "");
+        let workspace = folder.open();
+        let error = workspace.look_for_unused(Vec::new()).run().unwrap_err();
+        assert!(error.to_string().contains("Trip.md"), "{error}");
+        fs::remove_file(folder.0.join(".Trip.md.icloud")).unwrap();
+        write(&folder, ".b.png.icloud", "");
+        assert_eq!(unused(&workspace), ["a.png"]);
+    }
+
+    #[test]
+    fn unused_attachments_come_back_from_the_trash() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let files = ["Attachments/a.png", "Attachments/in/b.png"];
+        for file in files {
+            write(&folder, file, file);
+        }
+        let found = workspace.look_for_unused(Vec::new()).run().unwrap();
+        workspace.throw_out(&found.files).unwrap();
+        assert_eq!(folder.files(), [""; 0]);
+        // It is still known after a restart.
+        let mut workspace = folder.open();
+        let entry = workspace.trash()[0].clone();
+        assert_eq!((entry.title.as_str(), entry.attachments), ("2 Unused Attachments", true));
+        write(&folder, files[0], "new");
+        workspace.restore(&entry.id).unwrap();
+        assert!(workspace.trash().is_empty());
+        assert_eq!(folder.files(), ["Attachments/a-2.png", files[0], files[1]]);
+        assert_eq!(read(&folder, files[0]), "new");
+        assert_eq!(read(&folder, "Attachments/a-2.png"), files[0]);
+        // Deleting it for good leaves nothing.
+        let found = workspace.look_for_unused(Vec::new()).run().unwrap();
+        workspace.throw_out(&found.files).unwrap();
+        let id = workspace.trash()[0].id.clone();
+        workspace.erase(&id).unwrap();
+        assert!(!workspace.trash_folder().join(&id).exists() && folder.files().is_empty());
+    }
+
+    #[test]
+    fn a_file_in_a_cell_keeps_its_name() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let list = workspace.add_database(None, "List").unwrap();
+        workspace
+            .update_database(&list, |database| {
+                database
+                    .properties
+                    .push(Property::new("f", "Papers", PropertyKind::Files));
+            })
+            .unwrap();
+        let row = workspace.add_row(&list, None, "A").unwrap();
+        let source = workspace.attach_bytes("pdf", b"1", &row).unwrap();
+        let value = Value::Files(vec![
+            format!("{source}|My trip.pdf"),
+            "https://a.b/c|d".into(),
+        ]);
+        workspace
+            .set_value_in(&list, &row, "f", value.clone())
+            .unwrap();
+        let text = read(&folder, "List/A.md");
+        assert!(
+            text.contains(&format!("[[{source}|My trip.pdf]]")),
+            "{text}"
+        );
+        assert_eq!(folder.open().node(&row).unwrap().row.values["f"], value);
+        assert_eq!(value.plain(), "My trip.pdf, c|d");
+    }
+
+    #[test]
+    fn a_column_keeps_the_icon_chosen_for_it() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let list = workspace.add_database(None, "List").unwrap();
+        workspace
+            .update_database(&list, |database| {
+                assert_eq!(database.properties[0].symbol(), "textformat");
+                database.properties[0].icon = Some("symbol:book".into());
+            })
+            .unwrap();
+        let workspace = folder.open();
+        assert_eq!(
+            workspace.database(&list).unwrap().properties[0].symbol(),
+            "book"
+        );
     }
 
     fn write(folder: &Folder, path: &str, text: &str) {
@@ -3727,32 +4561,66 @@ mod tests {
         let link = |id: &str, text: &str| {
             let link = Some(format!("page:{id}"));
             let mut out = crate::text::RichText::from("to ");
-            out.push_str(text, crate::text::Style { link, ..Default::default() });
+            out.push_str(
+                text,
+                crate::text::Style {
+                    link,
+                    ..Default::default()
+                },
+            );
             Block::paragraph(out)
         };
         let page = Block::new(BlockKind::Page { id: trip.clone() }, "Trip");
-        workspace.save_blocks(&home, &[page.clone(), link(&trip, "Trip"), link(&trip, "there")]).unwrap();
-        let body = |folder: &Folder| read(folder, "Home.md").split("---\n\n").nth(1).unwrap().to_owned();
-        assert_eq!(body(&folder), "[[Trip]]\n\nto [[Trip]]\n\nto [[Trip|there]]\n");
+        workspace
+            .save_blocks(
+                &home,
+                &[page.clone(), link(&trip, "Trip"), link(&trip, "there")],
+            )
+            .unwrap();
+        let body = |folder: &Folder| {
+            read(folder, "Home.md")
+                .split("---\n\n")
+                .nth(1)
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            body(&folder),
+            "[[Trip]]\n\nto [[Trip]]\n\nto [[Trip|there]]\n"
+        );
         let same = folder.open();
         assert!(same.blocks(&home)[0].same_as(&page));
         assert_eq!(same.backlinks(&trip).len(), 1);
 
         workspace.rename(&trip, "Rome: 2027").unwrap();
-        assert_eq!(body(&folder), "[[Rome- 2027|Rome: 2027]]\n\nto [[Rome- 2027|Rome: 2027]]\n\nto [[Rome- 2027|there]]\n");
+        assert_eq!(
+            body(&folder),
+            "[[Rome- 2027|Rome: 2027]]\n\nto [[Rome- 2027|Rome: 2027]]\n\nto [[Rome- 2027|there]]\n"
+        );
         assert_eq!(workspace.blocks(&home)[1].text.as_str(), "to Rome: 2027");
         workspace.rename(&trip, "Rome").unwrap();
-        assert_eq!(body(&folder), "[[Rome]]\n\nto [[Rome]]\n\nto [[Rome|there]]\n");
+        assert_eq!(
+            body(&folder),
+            "[[Rome]]\n\nto [[Rome]]\n\nto [[Rome|there]]\n"
+        );
         // Another page takes the short name, so the long one is needed.
         let other = workspace.add_page(None, "Other").unwrap();
         let double = workspace.add_page(Some(&other), "Rome").unwrap();
-        workspace.save_blocks(&other, &[link(&trip, "a"), link(&double, "b")]).unwrap();
+        workspace
+            .save_blocks(&other, &[link(&trip, "a"), link(&double, "b")])
+            .unwrap();
         for workspace in [&workspace, &folder.open()] {
             let links = |id: &str| -> Vec<_> {
                 let blocks = workspace.blocks(id);
-                blocks.iter().filter_map(|block| block.text.runs().get(1)?.style.link.clone()).collect()
+                blocks
+                    .iter()
+                    .filter_map(|block| block.text.runs().get(1)?.style.link.clone())
+                    .collect()
             };
-            assert_eq!(links(&other), [format!("page:{trip}"), format!("page:{double}")]);
+            assert_eq!(
+                links(&other),
+                [format!("page:{trip}"), format!("page:{double}")]
+            );
             assert_eq!(links(&home), vec![format!("page:{trip}"); 2]);
         }
         // Into the trash and back.
@@ -3782,15 +4650,27 @@ mod tests {
         let mut blocks = workspace.blocks(&note);
         blocks[1].text.push_str("!", crate::text::Style::default());
         workspace.save_blocks(&note, &blocks).unwrap();
-        assert_eq!(read(&folder, "Note.md"), source.replace("* one [[Two|2]]", "- one [[Two|2]]!"));
+        assert_eq!(
+            read(&folder, "Note.md"),
+            source.replace("* one [[Two|2]]", "- one [[Two|2]]!")
+        );
         // A page made for a link that led nowhere.
         workspace.add_page(None, "Not yet").unwrap();
         let blocks = workspace.blocks(&note);
         let link = blocks[2].text.runs()[0].style.link.clone().unwrap();
-        assert_eq!(links::page_of(&link), Some(id(&workspace, "Not yet").as_str()));
+        assert_eq!(
+            links::page_of(&link),
+            Some(id(&workspace, "Not yet").as_str())
+        );
         workspace.rename(&note, "Better").unwrap();
-        assert_eq!(read(&folder, "Sub/Two.md"), "[[Better#Top]] and ![[Better]]\n");
-        assert!(read(&folder, "Better.md").starts_with("---\naliases:\n  - S\nicon: LiHome\n---\n# Top\n"));
+        assert_eq!(
+            read(&folder, "Sub/Two.md"),
+            "[[Better#Top]] and ![[Better]]\n"
+        );
+        assert!(
+            read(&folder, "Better.md")
+                .starts_with("---\naliases:\n  - S\nicon: LiHome\n---\n# Top\n")
+        );
     }
 
     #[test]
@@ -3800,7 +4680,11 @@ mod tests {
         let folder = Folder::new();
         write(&folder, "One.md", "words\n");
         write(&folder, "Two.md", "---\nstatus: open\n---\nsee [[One]]\n");
-        write(&folder, "All.base", "filters:\n  and:\n  - status\nviews:\n- type: table\n  name: All\n  order: [file.name, status]\n");
+        write(
+            &folder,
+            "All.base",
+            "filters:\n  and:\n  - status\nviews:\n- type: table\n  name: All\n  order: [file.name, status]\n",
+        );
         let mut workspace = folder.open();
         let (one, two) = (id(&workspace, "One"), id(&workspace, "Two"));
         let mut before = Sight::of(&folder.0);
@@ -3813,7 +4697,9 @@ mod tests {
         assert_eq!(change(), None);
 
         // Written from here.
-        workspace.save_blocks(&two, &[Block::paragraph("other words, and more")]).unwrap();
+        workspace
+            .save_blocks(&two, &[Block::paragraph("other words, and more")])
+            .unwrap();
         let own = change().unwrap();
         assert!(matches!(&own, Change::Pages(pages) if pages.len() == 1));
         assert!(workspace.knows(&own));
@@ -3823,16 +4709,35 @@ mod tests {
         write(&folder, "Two.md", "---\nstatus: open\n---\nfrom Obsidian\n");
         assert!(!workspace.knows(&change().unwrap()));
         assert!(workspace.refresh().unwrap());
-        workspace.save_blocks(&one, &[Block::paragraph("mine")]).unwrap();
-        write(&folder, "Two.md", "---\nstatus: open\n---\nfrom Obsidian again\n");
+        workspace
+            .save_blocks(&one, &[Block::paragraph("mine")])
+            .unwrap();
+        write(
+            &folder,
+            "Two.md",
+            "---\nstatus: open\n---\nfrom Obsidian again\n",
+        );
         assert!(!workspace.knows(&change().unwrap()));
         assert!(workspace.refresh().unwrap());
         assert_eq!(workspace.blocks(&one)[0].text.as_str(), "mine");
 
         // It was the only one with a status, so the column is of another kind now.
-        let status = workspace.node(&id(&workspace, "All")).unwrap().database.as_ref().unwrap();
-        let status = status.properties.iter().find(|property| property.name == "status").unwrap().id.clone();
-        workspace.set_value_in(&id(&workspace, "All"), &two, &status, Value::Empty).unwrap();
+        let status = workspace
+            .node(&id(&workspace, "All"))
+            .unwrap()
+            .database
+            .as_ref()
+            .unwrap();
+        let status = status
+            .properties
+            .iter()
+            .find(|property| property.name == "status")
+            .unwrap()
+            .id
+            .clone();
+        workspace
+            .set_value_in(&id(&workspace, "All"), &two, &status, Value::Empty)
+            .unwrap();
         let known = workspace.knows(&change().unwrap());
         assert_eq!(known, !workspace.refresh().unwrap());
 
@@ -3849,9 +4754,21 @@ mod tests {
     #[test]
     fn a_base_made_in_obsidian_opens_as_a_database() {
         let folder = Folder::new();
-        write(&folder, ".obsidian/types.json", "{\"types\":{\"Due\":\"date\"}}");
-        write(&folder, "Work/Projects/Boat.md", "---\nstatus: Open\nCost: 12.5\nTags: [a, b]\nOwner: \"[[Ann]]\"\nPaid: true\n---\nText\n");
-        write(&folder, "Work/Projects/Shed.md", "---\nstatus: Closed\nCost: 3\nTags:\n  - b\n---\n");
+        write(
+            &folder,
+            ".obsidian/types.json",
+            "{\"types\":{\"Due\":\"date\"}}",
+        );
+        write(
+            &folder,
+            "Work/Projects/Boat.md",
+            "---\nstatus: Open\nCost: 12.5\nTags: [a, b]\nOwner: \"[[Ann]]\"\nPaid: true\n---\nText\n",
+        );
+        write(
+            &folder,
+            "Work/Projects/Shed.md",
+            "---\nstatus: Closed\nCost: 3\nTags:\n  - b\n---\n",
+        );
         write(&folder, "Ann.md", "");
         let base = "\
 filters:
@@ -3901,53 +4818,94 @@ views:
 note: mine
 ";
         write(&folder, "Bases/Projects.base", base);
-        write(&folder, "Bases/All.base", "views:\n  - type: table\n    name: All\n");
+        write(
+            &folder,
+            "Bases/All.base",
+            "views:\n  - type: table\n    name: All\n",
+        );
         let mut workspace = folder.open();
         assert!(workspace.unread().is_empty(), "{:?}", workspace.unread());
         // One without filters shows every file there is, and has no folder of its own.
-        let all: Vec<&str> =
-            workspace.rows(&id(&workspace, "All")).map(|row| row.title.as_str()).collect();
+        let all: Vec<&str> = workspace
+            .rows(&id(&workspace, "All"))
+            .map(|row| row.title.as_str())
+            .collect();
         assert_eq!(all, ["All", "Ann", "Boat", "Projects", "Shed"]);
         let projects = id(&workspace, "Projects");
-        let mut rows: Vec<_> = workspace.rows(&projects).map(|row| row.title.clone()).collect();
+        let mut rows: Vec<_> = workspace
+            .rows(&projects)
+            .map(|row| row.title.clone())
+            .collect();
         rows.sort();
         assert_eq!(rows, ["Boat", "Shed"]);
         assert_eq!(titles(workspace.children(None)), ["Ann", "Bases", "Work"]);
-        assert_eq!(titles(workspace.children(Some(&id(&workspace, "Bases")))), ["All", "Projects"]);
+        assert_eq!(
+            titles(workspace.children(Some(&id(&workspace, "Bases")))),
+            ["All", "Projects"]
+        );
         let database = workspace.database(&projects).unwrap().clone();
-        let kinds: Vec<(&str, &str)> =
-            database.properties.iter().map(|p| (p.name.as_str(), p.kind.label())).collect();
-        assert_eq!(kinds, [
-            ("Project", "Title"),
-            ("Twice", "Formula"),
-            ("Shout", "Formula"),
-            ("File Size", "File Information"),
-            ("File Modified", "File Information"),
-            ("Cost", "Number"),
-            ("status", "Select"),
-            ("Tags", "Multi-Select"),
-            ("Due", "Date"),
-            ("Paid", "Checkbox"),
-            ("Owner", "Text"),
-        ]);
+        let kinds: Vec<(&str, &str)> = database
+            .properties
+            .iter()
+            .map(|p| (p.name.as_str(), p.kind.label()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("Project", "Title"),
+                ("Twice", "Formula"),
+                ("Shout", "Formula"),
+                ("File Size", "File Information"),
+                ("File Modified", "File Information"),
+                ("Cost", "Number"),
+                ("status", "Select"),
+                ("Tags", "Multi-Select"),
+                ("Due", "Date"),
+                ("Paid", "Checkbox"),
+                ("Owner", "Text"),
+            ]
+        );
         use crate::database::{Filter, Layout, Test};
-        let find = |name: &str| database.properties.iter().find(|p| p.name == name).unwrap().id.clone();
-        let rule = |name: &str, test, operand: &str| Filter::Rule { property: find(name), test, operand: operand.into() };
-        assert_eq!(database.filter, Filter::All(vec![rule("Cost", Test::Greater, "1")]));
+        let find = |name: &str| {
+            database
+                .properties
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let rule = |name: &str, test, operand: &str| Filter::Rule {
+            property: find(name),
+            test,
+            operand: operand.into(),
+        };
+        assert_eq!(
+            database.filter,
+            Filter::All(vec![rule("Cost", Test::Greater, "1")])
+        );
         let layouts: Vec<Layout> = database.views.iter().map(|view| view.layout).collect();
         assert_eq!(layouts, [Layout::Board, Layout::Table, Layout::Table]);
         let big = &database.views[1];
-        assert_eq!(big.filter, Filter::Any(vec![
-            rule("Tags", Test::Contains, "a\nz"),
-            rule("Due", Test::Is, "today"),
-            rule("status", Test::IsNot, "Open"),
-        ]));
+        assert_eq!(
+            big.filter,
+            Filter::Any(vec![
+                rule("Tags", Test::Contains, "a\nz"),
+                rule("Due", Test::Is, "today"),
+                rule("status", Test::IsNot, "Open"),
+            ])
+        );
         let shown: Vec<&str> = database.shown(big).map(|p| p.name.as_str()).collect();
         assert_eq!(shown, ["Project", "Tags", "Due", "Shout", "Paid", "Owner"]);
         let today = Stamp::today().date;
         let order = |workspace: &Workspace| -> Vec<String> {
             let database = workspace.database(&projects).unwrap();
-            let rows = database.arrange(workspace, &database.views[1], workspace.rows(&projects), today);
+            let rows = database.arrange(
+                workspace,
+                &database.views[1],
+                workspace.rows(&projects),
+                today,
+            );
             rows.iter().map(|row| row.title.clone()).collect()
         };
         assert_eq!(order(&workspace), ["Boat", "Shed"]);
@@ -3955,28 +4913,44 @@ note: mine
 
         // A change here leaves all the rest as it was.
         let cost = find("Cost");
-        workspace.update_database(&projects, |database| {
-            let sorts = &mut database.views[1].sorts;
-            sorts.remove(0);
-            sorts[0].descending = false;
-        }).unwrap();
+        workspace
+            .update_database(&projects, |database| {
+                let sorts = &mut database.views[1].sorts;
+                sorts.remove(0);
+                sorts[0].descending = false;
+            })
+            .unwrap();
         assert_eq!(order(&workspace), ["Shed", "Boat"]);
         let parse = |text: &str| -> Json { serde_yaml_ng::from_str(text).unwrap() };
         let (mut now, was) = (parse(&read(&folder, "Bases/Projects.base")), parse(base));
         assert!(now.as_object_mut().unwrap().remove("quire").is_some());
-        assert_eq!(now["views"][1]["sort"], json!([{ "property": "Cost", "direction": "ASC" }]));
+        assert_eq!(
+            now["views"][1]["sort"],
+            json!([{ "property": "Cost", "direction": "ASC" }])
+        );
         now["views"][1]["sort"] = was["views"][1]["sort"].clone();
         now.as_object_mut().unwrap().remove("newItemFolder");
-        now["views"][0].as_object_mut().unwrap().remove("groupOrder");
+        now["views"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("groupOrder");
         now["views"][2].as_object_mut().unwrap().remove("order");
         assert_eq!(now, was);
         // Rows made elsewhere get only what was set.
         let shed = id(&workspace, "Shed");
-        workspace.set_value(&shed, &cost, Value::Number(4.)).unwrap();
-        assert_eq!(read(&folder, "Work/Projects/Shed.md"), "---\nstatus: Closed\nCost: 4\nTags:\n  - b\n---\n");
+        workspace
+            .set_value(&shed, &cost, Value::Number(4.))
+            .unwrap();
+        assert_eq!(
+            read(&folder, "Work/Projects/Shed.md"),
+            "---\nstatus: Closed\nCost: 4\nTags:\n  - b\n---\n"
+        );
         let again = folder.open();
         assert_eq!(again.rows(&projects).count(), 2);
-        assert_eq!(again.database(&projects).unwrap().properties, database.properties);
+        assert_eq!(
+            again.database(&projects).unwrap().properties,
+            database.properties
+        );
     }
 
     #[test]
@@ -3984,8 +4958,16 @@ note: mine
         use crate::database::Filter;
         let folder = Folder::new();
         write(&folder, ".obsidian/app.json", "{}");
-        write(&folder, "Books/Dune.md", "---\ntags: [book]\nrating: 4\nstatus: reading\n---\n[[Emma]]\n");
-        write(&folder, "Books/Old/Emma.md", "---\nrating: 5\n---\nSome #book text\n");
+        write(
+            &folder,
+            "Books/Dune.md",
+            "---\ntags: [book]\nrating: 4\nstatus: reading\n---\n[[Emma]]\n",
+        );
+        write(
+            &folder,
+            "Books/Old/Emma.md",
+            "---\nrating: 5\n---\nSome #book text\n",
+        );
         write(&folder, "Loose.md", "See [[Dune]] and [[Emma]].\n");
         write(&folder, "pic.png", "");
         let base = "\
@@ -4006,7 +4988,13 @@ views:
         write(&folder, "Books.base", base);
         write(&folder, "Books.md", "About them\n");
         let mut workspace = folder.open();
-        let books = workspace.nodes().find(|node| node.is_database()).unwrap().row.id.clone();
+        let books = workspace
+            .nodes()
+            .find(|node| node.is_database())
+            .unwrap()
+            .row
+            .id
+            .clone();
         let shown = |workspace: &Workspace, view: usize, host: &str| -> Vec<String> {
             let database = workspace.database(&books).unwrap();
             let here = workspace.seen_from(host);
@@ -4018,29 +5006,51 @@ views:
         assert!(shown(&workspace, 1, &books).is_empty());
         assert_eq!(shown(&workspace, 1, &id(&workspace, "Emma")), ["Dune"]);
         // The folder with its name is that of the page beside it, and what is in there is shown.
-        assert_eq!(titles(workspace.children(None)), ["Books", "Books", "Loose"]);
+        assert_eq!(
+            titles(workspace.children(None)),
+            ["Books", "Books", "Loose"]
+        );
         let database = workspace.database(&books).unwrap();
-        let stars = database.properties.iter().find(|one| one.name == "rating").unwrap();
+        let stars = database
+            .properties
+            .iter()
+            .find(|one| one.name == "rating")
+            .unwrap();
         assert_eq!(database.label(stars), "Stars");
         let (stars, dune) = (stars.id.clone(), id(&workspace, "Dune"));
-        assert_eq!(workspace.row_in(&books, &dune).unwrap().values[&stars], Value::Number(4.));
+        assert_eq!(
+            workspace.row_in(&books, &dune).unwrap().values[&stars],
+            Value::Number(4.)
+        );
 
         // A value is set in the note, which stays as it was otherwise and gets no id.
-        workspace.set_value_in(&books, &dune, &stars, Value::Number(3.)).unwrap();
+        workspace
+            .set_value_in(&books, &dune, &stars, Value::Number(3.))
+            .unwrap();
         let text = read(&folder, "Books/Dune.md");
-        assert_eq!(text, "---\ntags: [book]\nrating: 3\nstatus: reading\n---\n[[Emma]]\n");
-        assert_eq!(workspace.row_in(&books, &dune).unwrap().values[&stars], Value::Number(3.));
+        assert_eq!(
+            text,
+            "---\ntags: [book]\nrating: 3\nstatus: reading\n---\n[[Emma]]\n"
+        );
+        assert_eq!(
+            workspace.row_in(&books, &dune).unwrap().values[&stars],
+            Value::Number(3.)
+        );
         // Another name for a property, or none of it, is a matter of the base alone.
-        workspace.update_database(&books, |database| {
-            database.property_mut(&stars).unwrap().name = "Marks".into();
-        }).unwrap();
+        workspace
+            .update_database(&books, |database| {
+                database.property_mut(&stars).unwrap().name = "Marks".into();
+            })
+            .unwrap();
         let parse = |text: &str| -> Json { serde_yaml_ng::from_str(text).unwrap() };
         let now = parse(&read(&folder, "Books.base"));
         assert_eq!(now["properties"]["rating"]["displayName"], "Marks");
         assert_eq!(now["filters"], parse(base)["filters"]);
         assert_eq!(now["views"][1], parse(base)["views"][1]);
         assert_eq!(now["views"][0], parse(base)["views"][0]);
-        workspace.update_database(&books, |database| database.remove_property(&stars)).unwrap();
+        workspace
+            .update_database(&books, |database| database.remove_property(&stars))
+            .unwrap();
         assert_eq!(read(&folder, "Books/Dune.md"), text);
         let mut workspace = folder.open();
         assert!(workspace.node(&books).unwrap().gathers());
@@ -4051,10 +5061,12 @@ views:
         let new = workspace.add_row(&books, None, "Ulysses").unwrap();
         assert_eq!(workspace.node(&new).unwrap().parent, None);
         assert_eq!(shown(&workspace, 0, &books), ["Dune", "Emma", "Ulysses"]);
-        workspace.update_database(&books, |database| {
-            let inside = Filter::Expression("file.inFolder(\"Books/New\")".into());
-            database.filter = Filter::All(vec![inside]);
-        }).unwrap();
+        workspace
+            .update_database(&books, |database| {
+                let inside = Filter::Expression("file.inFolder(\"Books/New\")".into());
+                database.filter = Filter::All(vec![inside]);
+            })
+            .unwrap();
         assert!(shown(&workspace, 0, &books).is_empty());
         workspace.add_row(&books, None, "Iliad").unwrap();
         assert!(folder.files().contains(&"Books/New/Iliad.md".to_owned()));
@@ -4070,9 +5082,21 @@ views:
     #[test]
     fn queries_in_pages_find_notes() {
         let folder = Folder::new();
-        write(&folder, "Books/Dune.md", "---\nrating: 4\nRead On: 2026-01-05\n---\n#book\n");
-        write(&folder, "Books/Emma.md", "---\nrating: 5\n---\n[[Page]] #book\n");
-        write(&folder, "Page.md", "```sqlseal\nSELECT * FROM files WHERE rating > 4\n```\n");
+        write(
+            &folder,
+            "Books/Dune.md",
+            "---\nrating: 4\nRead On: 2026-01-05\n---\n#book\n",
+        );
+        write(
+            &folder,
+            "Books/Emma.md",
+            "---\nrating: 5\n---\n[[Page]] #book\n",
+        );
+        write(
+            &folder,
+            "Page.md",
+            "```sqlseal\nSELECT * FROM files WHERE rating > 4\n```\n",
+        );
         let mut workspace = folder.open();
         let page = id(&workspace, "Page");
         let names = |workspace: &Workspace, id: &str| {
@@ -4082,37 +5106,67 @@ views:
             format!("{}: {}", columns.join(" "), rows.join(" "))
         };
         let mut ask = |language: &str, source: &str| {
-            workspace.set_inline("q", &page, language, source).map(|()| names(&workspace, "q"))
+            workspace
+                .set_inline("q", &page, language, source)
+                .map(|()| names(&workspace, "q"))
         };
-        assert_eq!(ask("dataview", "TABLE rating FROM #book SORT rating DESC").unwrap(), "Name rating: Emma Dune");
-        assert_eq!(ask("sqlseal", "select * from files where read_on < '2026-02-01'").unwrap(), "Name rating Read On: Dune");
-        assert_eq!(ask("base", "filters: file.hasTag(\"book\")").unwrap(), "Name: Dune Emma");
+        assert_eq!(
+            ask("dataview", "TABLE rating FROM #book SORT rating DESC").unwrap(),
+            "Name rating: Emma Dune"
+        );
+        assert_eq!(
+            ask(
+                "sqlseal",
+                "select * from files where read_on < '2026-02-01'"
+            )
+            .unwrap(),
+            "Name rating Read On: Dune"
+        );
+        assert_eq!(
+            ask("base", "filters: file.hasTag(\"book\")").unwrap(),
+            "Name: Dune Emma"
+        );
         assert!(ask("dataview", "TASK").is_err());
         assert!(workspace.node("q").is_none());
         let html = crate::html::body(&workspace, &page);
-        assert!(html.contains("Emma") && !html.contains("Dune") && !html.contains("SELECT"), "{html}");
+        assert!(
+            html.contains("Emma") && !html.contains("Dune") && !html.contains("SELECT"),
+            "{html}"
+        );
 
         // What is changed about a base in a page goes into its text, and into no file.
         let source = "filters: file.hasTag(\"book\")\nviews:\n  - type: table\n    name: All\n    order: [file.name, rating]";
         workspace.set_inline("q", &page, "base", source).unwrap();
         let before = folder.files();
-        workspace.update_database("q", |database| {
-            let property = database.properties[1].id.clone();
-            database.views[0].sorts = vec![crate::database::Sort { property, descending: true }];
-        }).unwrap();
+        workspace
+            .update_database("q", |database| {
+                let property = database.properties[1].id.clone();
+                database.views[0].sorts = vec![crate::database::Sort {
+                    property,
+                    descending: true,
+                }];
+            })
+            .unwrap();
         assert_eq!(names(&workspace, "q"), "Name rating: Emma Dune");
         let text = workspace.inline_source("q").unwrap();
         assert!(text.contains("DESC") && !text.contains("quire"), "{text}");
         let dune = id(&workspace, "Dune");
         let rating = workspace.database("q").unwrap().properties[1].id.clone();
-        workspace.set_value_in("q", &dune, &rating, Value::Number(9.)).unwrap();
+        workspace
+            .set_value_in("q", &dune, &rating, Value::Number(9.))
+            .unwrap();
         assert_eq!(names(&workspace, "q"), "Name rating: Dune Emma");
-        assert_eq!(read(&folder, "Books/Dune.md"), "---\nrating: 9\nRead On: 2026-01-05\n---\n#book\n");
+        assert_eq!(
+            read(&folder, "Books/Dune.md"),
+            "---\nrating: 9\nRead On: 2026-01-05\n---\n#book\n"
+        );
         write(&folder, "Books/New.md", "---\nrating: 7\n---\n#book\n");
         workspace.refresh().unwrap();
         assert_eq!(names(&workspace, "q"), "Name rating: Dune New Emma");
         assert_eq!(folder.files().len(), before.len() + 1);
-        workspace.set_inline("q", &page, "dataview", "LIST").unwrap();
+        workspace
+            .set_inline("q", &page, "dataview", "LIST")
+            .unwrap();
         assert!(workspace.update_database("q", |_| {}).is_err());
     }
 
@@ -4128,15 +5182,34 @@ views:
         let mut ids: HashMap<&str, String> = HashMap::new();
         workspace
             .update_database(&tasks, |database| {
-                let mut add = |name: &'static str, kind| ids.insert(name, database.add_property(name, kind));
+                let mut add =
+                    |name: &'static str, kind| ids.insert(name, database.add_property(name, kind));
                 add("Status", PropertyKind::new_status());
                 add("Due", PropertyKind::Date);
-                add("Who", PropertyKind::Relation { database: people.clone() });
-                add("Root", PropertyKind::Formula { expression: "sqrt(4)".into() });
-                add("Left", PropertyKind::Formula { expression: "dateBetween(Due, now(), \"days\")".into() });
+                add(
+                    "Who",
+                    PropertyKind::Relation {
+                        database: people.clone(),
+                    },
+                );
+                add(
+                    "Root",
+                    PropertyKind::Formula {
+                        expression: "sqrt(4)".into(),
+                    },
+                );
+                add(
+                    "Left",
+                    PropertyKind::Formula {
+                        expression: "dateBetween(Due, now(), \"days\")".into(),
+                    },
+                );
                 add("Done", PropertyKind::Checkbox);
                 let mut board = View::new("Board", Layout::Board);
-                board.sorts = vec![Sort { property: ids["Due"].clone(), descending: true }];
+                board.sorts = vec![Sort {
+                    property: ids["Due"].clone(),
+                    descending: true,
+                }];
                 let rule = |name: &str, test, operand: &str| Filter::Rule {
                     property: ids[name].clone(),
                     test,
@@ -4151,32 +5224,74 @@ views:
                 database.views.push(board);
                 database.views.push(View::new("Plan", Layout::Timeline));
                 database.default_view = Some(database.views[1].id.clone());
-                database.views[0].calculations.insert(ids["Due"].clone(), Calculation::Count);
+                database.views[0]
+                    .calculations
+                    .insert(ids["Due"].clone(), Calculation::Count);
             })
             .unwrap();
         let day = |text: &str| Stamp::parse(text).unwrap();
-        let dates = DateRange { start: day("2026-12-22"), end: Some(day("2026-12-24")) };
-        workspace.set_value(&milk, &ids["Due"], Value::Date(dates)).unwrap();
-        workspace.set_value(&milk, &ids["Who"], Value::Links(vec![ann.clone()])).unwrap();
+        let dates = DateRange {
+            start: day("2026-12-22"),
+            end: Some(day("2026-12-24")),
+        };
+        workspace
+            .set_value(&milk, &ids["Due"], Value::Date(dates))
+            .unwrap();
+        workspace
+            .set_value(&milk, &ids["Who"], Value::Links(vec![ann.clone()]))
+            .unwrap();
         let row = read(&folder, "Tasks/Milk.md");
-        assert!(row.contains("\nDue: \"2026-12-22\"\nDue (end): \"2026-12-24\"\nWho: [\"[[Ann]]\"]\n"), "{row}");
+        assert!(
+            row.contains("\nDue: \"2026-12-22\"\nDue (end): \"2026-12-24\"\nWho: [\"[[Ann]]\"]\n"),
+            "{row}"
+        );
         let base = || -> Json { serde_yaml_ng::from_str(&read(&folder, "Tasks.base")).unwrap() };
         let now = base();
-        assert_eq!(now["filters"], json!({ "and": ["file.folder == \"Tasks\"", "file.ext == \"md\""] }));
-        assert_eq!(now["formulas"].as_object().unwrap().keys().collect::<Vec<_>>(), ["Left"]);
+        assert_eq!(
+            now["filters"],
+            json!({ "and": ["file.folder == \"Tasks\"", "file.ext == \"md\""] })
+        );
+        assert_eq!(
+            now["formulas"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["Left"]
+        );
         let board = &now["views"][1];
-        assert_eq!(board["groupOrder"], json!([null, "Not started", "In progress", "Done"]));
-        assert_eq!(board["filters"]["and"][0], "Who.contains(link(\"Ann\")) != true");
+        assert_eq!(
+            board["groupOrder"],
+            json!([null, "Not started", "In progress", "Done"])
+        );
+        assert_eq!(
+            board["filters"]["and"][0],
+            "Who.contains(link(\"Ann\")) != true"
+        );
         assert_eq!(
             board["filters"]["and"][1],
             "Due == today() + \"1 day\" || (Due <= today() + \"1 day\" && note[\"Due (end)\"] >= today() + \"1 day\")"
         );
-        assert_eq!(board["order"], json!(["file.name", "Tags", "Status", "Due", "Who", "formula.Left", "Done"]));
+        assert_eq!(
+            board["order"],
+            json!([
+                "file.name",
+                "Tags",
+                "Status",
+                "Due",
+                "Who",
+                "formula.Left",
+                "Done"
+            ])
+        );
         assert_eq!(now["views"][2]["type"], "table");
         assert!(!workspace.refresh().unwrap());
         // Its name changes everywhere.
         workspace.rename(&ann, "Anne").unwrap();
-        assert_eq!(base()["views"][1]["filters"]["and"][0], "Who.contains(link(\"Anne\")) != true");
+        assert_eq!(
+            base()["views"][1]["filters"]["and"][0],
+            "Who.contains(link(\"Anne\")) != true"
+        );
         assert!(read(&folder, "Tasks/Milk.md").contains("Who: [\"[[Anne]]\"]"));
         let before = workspace.database(&tasks).unwrap().clone();
         assert_eq!(*folder.open().database(&tasks).unwrap(), before);
@@ -4192,31 +5307,78 @@ views:
         views.remove(0);
         views.push(json!({ "type": "cards", "name": "New one", "image": "note.cover" }));
         now["formulas"] = json!({ "Left": "Due - today()", "Soon": "Due < today() + \"7d\"" });
-        fs::write(folder.0.join("Tasks.base"), serde_yaml_ng::to_string(&now).unwrap()).unwrap();
-        fs::write(folder.0.join("Tasks/Milk.md"), read(&folder, "Tasks/Milk.md").replacen("---\n", "---\nPlace: 7\nStatus: Later\n", 1)).unwrap();
+        fs::write(
+            folder.0.join("Tasks.base"),
+            serde_yaml_ng::to_string(&now).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            folder.0.join("Tasks/Milk.md"),
+            read(&folder, "Tasks/Milk.md").replacen("---\n", "---\nPlace: 7\nStatus: Later\n", 1),
+        )
+        .unwrap();
         assert!(workspace.refresh().unwrap());
         for workspace in [&workspace, &folder.open()] {
             let database = workspace.database(&tasks).unwrap();
-            let views: Vec<_> = database.views.iter().map(|view| (view.name.as_str(), view.layout)).collect();
-            assert_eq!(views, [("Lanes", Layout::Board), ("Plan", Layout::Timeline), ("New one", Layout::Gallery)]);
+            let views: Vec<_> = database
+                .views
+                .iter()
+                .map(|view| (view.name.as_str(), view.layout))
+                .collect();
+            assert_eq!(
+                views,
+                [
+                    ("Lanes", Layout::Board),
+                    ("Plan", Layout::Timeline),
+                    ("New one", Layout::Gallery)
+                ]
+            );
             let board = &database.views[0];
             assert_eq!(board.id, before.views[1].id);
             // Still the default under its new name.
             assert_eq!(database.default_view.as_ref(), Some(&board.id));
-            assert_eq!(board.sorts, [Sort { property: database.title().unwrap().id.clone(), descending: false }]);
-            let Filter::All(rules) = &board.filter else { panic!() };
-            let Filter::All(old) = &before.views[1].filter else { panic!() };
+            assert_eq!(
+                board.sorts,
+                [Sort {
+                    property: database.title().unwrap().id.clone(),
+                    descending: false
+                }]
+            );
+            let Filter::All(rules) = &board.filter else {
+                panic!()
+            };
+            let Filter::All(old) = &before.views[1].filter else {
+                panic!()
+            };
             assert_eq!(rules[..], [old[0].clone(), old[1].clone(), old[3].clone()]);
             assert_eq!(board.hidden_groups, ["In progress"]);
             let property = |name: &str| database.properties.iter().find(|p| p.name == name);
-            let options: Vec<_> = property("Status").unwrap().kind.options().unwrap().iter().map(|c| c.name.as_str()).collect();
+            let options: Vec<_> = property("Status")
+                .unwrap()
+                .kind
+                .options()
+                .unwrap()
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
             assert_eq!(options, ["Done", "Not started", "In progress", "Later"]);
-            assert_eq!(property("Status").unwrap().kind.options().unwrap()[0].color, Some(crate::text::Color::Green));
+            assert_eq!(
+                property("Status").unwrap().kind.options().unwrap()[0].color,
+                Some(crate::text::Color::Green)
+            );
             assert_eq!(property("Root").unwrap().id, ids["Root"]);
-            assert_eq!(property("Left").unwrap().kind, PropertyKind::Formula { expression: "Due - today()".into() });
+            assert_eq!(
+                property("Left").unwrap().kind,
+                PropertyKind::Formula {
+                    expression: "Due - today()".into()
+                }
+            );
             assert!(property("Soon").is_some());
             assert_eq!(property("Place").unwrap().kind.label(), "Number");
-            let shown: Vec<_> = database.shown(&database.views[1]).map(|p| p.name.as_str()).collect();
+            let shown: Vec<_> = database
+                .shown(&database.views[1])
+                .map(|p| p.name.as_str())
+                .collect();
             assert_eq!(shown, ["Name", "Place", "Due", "Root"]);
         }
     }
@@ -4226,8 +5388,15 @@ views:
         let folder = Folder::new();
         let mut workspace = folder.open();
         let goals = workspace.add_database(None, "Goals").unwrap();
-        for (icon, kept) in [("🎯", true), ("Attachments/a.png", true), ("symbol:target:red", true), ("goal", false)] {
-            workspace.update(&goals, |node| node.look.icon = Some(icon.into())).unwrap();
+        for (icon, kept) in [
+            ("🎯", true),
+            ("Attachments/a.png", true),
+            ("symbol:target:red", true),
+            ("goal", false),
+        ] {
+            workspace
+                .update(&goals, |node| node.look.icon = Some(icon.into()))
+                .unwrap();
             let read = folder.open().node(&goals).unwrap().look.icon.clone();
             assert_eq!(read.as_deref(), kept.then_some(icon));
         }
@@ -4256,7 +5425,9 @@ views:
         let mut make = |title: &str, kinds: &[PropertyKind]| {
             let id = workspace.add_database(None, title).unwrap();
             let change = |database: &mut Database| {
-                database.properties.retain(|property| property.kind == PropertyKind::Title);
+                database
+                    .properties
+                    .retain(|property| property.kind == PropertyKind::Title);
                 for kind in kinds {
                     database.add_property(kind.label(), kind.clone());
                 }
@@ -4265,7 +5436,10 @@ views:
             id
         };
         let chores = make("chores", &[PropertyKind::Checkbox, PropertyKind::Date]);
-        let work = make("Work", &[PropertyKind::Checkbox, PropertyKind::new_status()]);
+        let work = make(
+            "Work",
+            &[PropertyKind::Checkbox, PropertyKind::new_status()],
+        );
         make("Books", &[PropertyKind::Text]);
         let titles = |workspace: &Workspace, overview| -> Vec<String> {
             let chosen = workspace.chosen(overview).into_iter();
@@ -4292,6 +5466,61 @@ views:
     }
 
     #[test]
+    fn the_calendar_goes_by_the_date_that_was_chosen_for_it() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let notes = workspace.add_database(None, "Release Notes").unwrap();
+        let change = |database: &mut Database| {
+            database
+                .properties
+                .retain(|property| property.kind == PropertyKind::Title);
+            for (name, kind) in [
+                ("Created", PropertyKind::Created),
+                ("Planned", PropertyKind::Date),
+                ("Actual", PropertyKind::Date),
+                ("Text", PropertyKind::Text),
+            ] {
+                database.add_property(name, kind);
+            }
+        };
+        workspace.update_database(&notes, change).unwrap();
+        let named = |workspace: &Workspace, name: &str| -> String {
+            let all = &workspace.database(&notes).unwrap().properties;
+            let property = all.iter().find(|property| property.name == name);
+            property.unwrap().id.clone()
+        };
+        let day = |workspace: &Workspace| workspace.calendar_day(&notes).unwrap().name.clone();
+        assert_eq!(day(&workspace), "Planned");
+        let actual = named(&workspace, "Actual");
+        workspace.set_calendar_day(&notes, &actual).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(day(&workspace), "Actual");
+        // Everything else goes by the same date as before.
+        let data = workspace.database(&notes).unwrap();
+        assert_eq!(data.day_property().unwrap().name, "Planned");
+        let rename = |database: &mut Database| {
+            let property = database.properties.iter_mut();
+            let mut actual = property.filter(|property| property.id == actual);
+            actual.next().unwrap().name = "Released".into();
+        };
+        workspace.update_database(&notes, rename).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(day(&workspace), "Released");
+        let created = named(&workspace, "Created");
+        workspace.set_calendar_day(&notes, &created).unwrap();
+        assert_eq!(day(&workspace), "Created");
+        // One that is no date, or gone, says nothing.
+        let text = named(&workspace, "Text");
+        workspace.set_calendar_day(&notes, &text).unwrap();
+        assert_eq!(day(&workspace), "Planned");
+        workspace.set_calendar_day(&notes, &actual).unwrap();
+        workspace
+            .update_database(&notes, |database| database.remove_property(&actual))
+            .unwrap();
+        assert_eq!(day(&workspace), "Planned");
+    }
+
+    #[test]
     fn to_do_lists_are_seen_once_they_are_chosen() {
         let folder = Folder::new();
         let mut workspace = folder.open();
@@ -4301,11 +5530,32 @@ views:
             workspace.save_blocks(&id, blocks).unwrap();
             id
         };
-        let house = make("House", &[todo("Sweep", false), todo("", false), Block::paragraph("Then"), todo("Mop", true)]);
-        make("code", &[Block::new(BlockKind::Code { language: String::new() }, "- [ ] no")]);
+        let house = make(
+            "House",
+            &[
+                todo("Sweep", false),
+                todo("", false),
+                Block::paragraph("Then"),
+                todo("Mop", true),
+            ],
+        );
+        make(
+            "code",
+            &[Block::new(
+                BlockKind::Code {
+                    language: String::new(),
+                },
+                "- [ ] no",
+            )],
+        );
         make("Empty", &[todo("", false)]);
         let away = make("away", &[todo("Pack", false)]);
-        let titles = |nodes: Vec<&Node>| nodes.iter().map(|node| node.title().to_owned()).collect::<Vec<_>>();
+        let titles = |nodes: Vec<&Node>| {
+            nodes
+                .iter()
+                .map(|node| node.title().to_owned())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(titles(workspace.lists()), ["away", "House"]);
         assert!(workspace.chosen_lists().is_empty());
         workspace.choose_list(&house, true).unwrap();
@@ -4315,14 +5565,33 @@ views:
         assert!(workspace.state.tasks.is_none());
 
         let todos = workspace.todos(&house);
-        let told: Vec<_> = todos.iter().map(|todo| (todo.index, todo.text.as_str(), todo.done)).collect();
+        let told: Vec<_> = todos
+            .iter()
+            .map(|todo| (todo.index, todo.text.as_str(), todo.done))
+            .collect();
         assert_eq!(told, [(0, "Sweep", false), (2, "Mop", true)]);
         workspace.tick(&house, &todos[0], true).unwrap();
         workspace.tick(&house, &todos[1], false).unwrap();
         // Another is there by now.
-        workspace.tick(&house, &Todo { index: 0, ..todos[1].clone() }, false).unwrap();
+        workspace
+            .tick(
+                &house,
+                &Todo {
+                    index: 0,
+                    ..todos[1].clone()
+                },
+                false,
+            )
+            .unwrap();
         let workspace = folder.open();
-        assert_eq!(workspace.todos(&house).iter().map(|todo| todo.done).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(
+            workspace
+                .todos(&house)
+                .iter()
+                .map(|todo| todo.done)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
         assert_eq!(workspace.blocks(&house).len(), 4);
         assert!(workspace.todos(&away).iter().all(|todo| !todo.done));
     }
@@ -4345,7 +5614,9 @@ views:
         workspace.set_color(&work, Some(Color::Red)).unwrap();
         workspace.move_to_trash(&work).unwrap();
         workspace.set_tile_color(&work, Some(Color::Pink)).unwrap();
-        workspace.set_tile_color("place:tasks", Some(Color::Green)).unwrap();
+        workspace
+            .set_tile_color("place:tasks", Some(Color::Green))
+            .unwrap();
         assert_eq!(folder.open().tile_color(&work), Some(Color::Pink));
         workspace.erase(&work).unwrap();
         let mut workspace = folder.open();
@@ -4377,22 +5648,35 @@ views:
         fs::rename(folder.0.join(".quire"), folder.0.join(".sheaf")).unwrap();
         let text = read(&folder, "Tasks.base");
         assert!(text.contains("\nquire:\n"), "{text}");
-        write(&folder, "Tasks.base", &text.replace("\nquire:\n", "\nsheaf:\n"));
+        write(
+            &folder,
+            "Tasks.base",
+            &text.replace("\nquire:\n", "\nsheaf:\n"),
+        );
 
         let mut workspace = folder.open();
         assert_eq!(*workspace.database(&tasks).unwrap(), before);
         assert_eq!(workspace.trash().len(), 1);
         assert!(!folder.0.join(".sheaf").exists());
-        workspace.update_database(&tasks, |database| database.views[0].name = "All".into()).unwrap();
+        workspace
+            .update_database(&tasks, |database| database.views[0].name = "All".into())
+            .unwrap();
         let text = read(&folder, "Tasks.base");
-        assert!(text.contains("\nquire:\n") && !text.contains("\nsheaf:\n"), "{text}");
+        assert!(
+            text.contains("\nquire:\n") && !text.contains("\nsheaf:\n"),
+            "{text}"
+        );
         workspace.restore(&gone).unwrap();
     }
 
     #[test]
     fn what_was_made_before_becomes_a_vault_once() {
         let folder = Folder::new();
-        write(&folder, ".sheaf/state.json", "{\"order\":{\"\":[\"d1\",\"p1\"]},\"favorites\":[\"p1\"],\"trash\":[{\"id\":\"t1\",\"title\":\"Old list\",\"parent\":null,\"when\":\"2026-12-01T10:00\",\"name\":\"Old list\",\"database\":true}],\"ids\":{}}");
+        write(
+            &folder,
+            ".sheaf/state.json",
+            "{\"order\":{\"\":[\"d1\",\"p1\"]},\"favorites\":[\"p1\"],\"trash\":[{\"id\":\"t1\",\"title\":\"Old list\",\"parent\":null,\"when\":\"2026-12-01T10:00\",\"name\":\"Old list\",\"database\":true}],\"ids\":{}}",
+        );
         let database = |id: &str, title: &str| {
             json!({ "id": id, "title": title, "icon": "🛒", "cover": null, "description": "", "created": "2026-12-01T10:00", "edited": "2026-12-01T10:00",
                 "properties": [
@@ -4406,38 +5690,101 @@ views:
             .to_string()
         };
         write(&folder, "List.database.json", &database("d1", "List"));
-        write(&folder, ".sheaf/trash/t1/Old list.database.json", &database("t1", "Old list"));
-        let row = |id: &str, more: &str| format!("---\nid: \"{id}\"\ncreated: \"2026-12-01T10:00\"\nedited: \"2026-12-01T10:00\"\n{more}---\n\n");
-        write(&folder, "List/A.md", &row("a", "When: \"2026-12-01/2026-12-03\"\nNext: [\"b\"]\nIcon: \"x\"\nFiles: [\"Attachments/a.pdf\"]\n"));
+        write(
+            &folder,
+            ".sheaf/trash/t1/Old list.database.json",
+            &database("t1", "Old list"),
+        );
+        let row = |id: &str, more: &str| {
+            format!(
+                "---\nid: \"{id}\"\ncreated: \"2026-12-01T10:00\"\nedited: \"2026-12-01T10:00\"\n{more}---\n\n"
+            )
+        };
+        write(
+            &folder,
+            "List/A.md",
+            &row(
+                "a",
+                "When: \"2026-12-01/2026-12-03\"\nNext: [\"b\"]\nIcon: \"x\"\nFiles: [\"Attachments/a.pdf\"]\n",
+            ),
+        );
         write(&folder, "List/B.md", &row("b", ""));
         write(&folder, "Attachments/a.pdf", "");
-        write(&folder, "Page.md", &(row("p1", "cover: \"Attachments/c.png\"\n") + "[A](page:a) and [List](page:d1)\n\n[List](page:d1) <!--{\"database\":\"v\"}-->\n"));
+        write(
+            &folder,
+            "Page.md",
+            &(row("p1", "cover: \"Attachments/c.png\"\n")
+                + "[A](page:a) and [List](page:d1)\n\n[List](page:d1) <!--{\"database\":\"v\"}-->\n"),
+        );
         write(&folder, "Theirs.md", "[x](page:a)\n* y\n");
         let mut workspace = folder.open();
         assert!(workspace.unread().is_empty(), "{:?}", workspace.unread());
-        assert_eq!(folder.files(), ["Attachments/a.pdf", "List.base", "List/A.md", "List/B.md", "Page.md", "Theirs.md"]);
+        assert_eq!(
+            folder.files(),
+            [
+                "Attachments/a.pdf",
+                "List.base",
+                "List/A.md",
+                "List/B.md",
+                "Page.md",
+                "Theirs.md"
+            ]
+        );
         assert_eq!(titles(workspace.children(None)), ["List", "Page", "Theirs"]);
         assert_eq!(read(&folder, "Theirs.md"), "[x](page:a)\n* y\n");
         let page = read(&folder, "Page.md");
         assert!(page.contains("cover: \"[[Attachments/c.png]]\""), "{page}");
-        assert!(page.ends_with("[[A]] and [[List.base|List]]\n\n![[List.base#Table]]\n"), "{page}");
+        assert!(
+            page.ends_with("[[A]] and [[List.base|List]]\n\n![[List.base#Table]]\n"),
+            "{page}"
+        );
         let a = read(&folder, "List/A.md");
-        for line in ["When: \"2026-12-01\"", "When (end): \"2026-12-03\"", "Next: [\"[[B]]\"]", "Icon (property): \"x\"", "Files: [\"[[Attachments/a.pdf]]\"]", "edited: \"2026-12-01T10:00\""] {
+        for line in [
+            "When: \"2026-12-01\"",
+            "When (end): \"2026-12-03\"",
+            "Next: [\"[[B]]\"]",
+            "Icon (property): \"x\"",
+            "Files: [\"[[Attachments/a.pdf]]\"]",
+            "edited: \"2026-12-01T10:00\"",
+        ] {
             assert!(a.contains(line), "{line} in {a}");
         }
         assert!(!a.contains("\nIcon:"));
         let row = &workspace.node("a").unwrap().row;
         assert_eq!(row.values["r"], Value::Links(vec!["b".into()]));
-        assert_eq!(row.values["w"], Value::Date(DateRange::parse("2026-12-01/2026-12-03").unwrap()));
-        assert_eq!(workspace.database("d1").unwrap().views[0].layout, crate::database::Layout::Calendar);
+        assert_eq!(
+            row.values["w"],
+            Value::Date(DateRange::parse("2026-12-01/2026-12-03").unwrap())
+        );
+        assert_eq!(
+            workspace.database("d1").unwrap().views[0].layout,
+            crate::database::Layout::Calendar
+        );
         workspace.restore("t1").unwrap();
         assert!(workspace.node("t1").unwrap().is_database());
         // All as it was is still there, and it does not happen again.
-        let backups = || fs::read_dir(folder.0.join(".quire")).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("before")).collect::<Vec<_>>();
+        let backups = || {
+            fs::read_dir(folder.0.join(".quire"))
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("before"))
+                .collect::<Vec<_>>()
+        };
         let [backup] = &backups()[..] else { panic!() };
-        assert_eq!(fs::read_to_string(backup.path().join("List.database.json")).unwrap(), database("d1", "List"));
-        assert!(backup.path().join("List/A.md").exists() && backup.path().join("quire/state.json").exists());
-        assert!(backup.path().join("quire/trash/t1/Old list.database.json").exists());
+        assert_eq!(
+            fs::read_to_string(backup.path().join("List.database.json")).unwrap(),
+            database("d1", "List")
+        );
+        assert!(
+            backup.path().join("List/A.md").exists()
+                && backup.path().join("quire/state.json").exists()
+        );
+        assert!(
+            backup
+                .path()
+                .join("quire/trash/t1/Old list.database.json")
+                .exists()
+        );
         folder.open();
         assert_eq!(backups().len(), 1);
     }
@@ -4459,15 +5806,30 @@ views:
         let mut workspace = folder.open();
         assert!(workspace.unread().is_empty(), "{:?}", workspace.unread());
         // One of the first two lets go of its folder, and still shows what is in it.
-        let gathering = workspace.nodes().filter(|node| node.gathers()).map(|node| node.title());
+        let gathering = workspace
+            .nodes()
+            .filter(|node| node.gathers())
+            .map(|node| node.title());
         let gathering: HashSet<&str> = gathering.collect();
-        assert!(gathering.contains("D") && gathering.len() == 2, "{gathering:?}");
+        assert!(
+            gathering.contains("D") && gathering.len() == 2,
+            "{gathering:?}"
+        );
         for title in ["a", "b", "c", "d"] {
             id(&workspace, title);
         }
-        let base = workspace.nodes().find(|node| node.is_database() && node.title() == "C").unwrap();
+        let base = workspace
+            .nodes()
+            .find(|node| node.is_database() && node.title() == "C")
+            .unwrap();
         let (base, page) = (base.row.id.clone(), base.parent.clone().unwrap());
-        assert_eq!(workspace.rows(&base).map(|row| row.title.as_str()).collect::<Vec<_>>(), ["c"]);
+        assert_eq!(
+            workspace
+                .rows(&base)
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            ["c"]
+        );
         assert!(workspace.add_page(Some(&page), "x").is_err());
         workspace.add_page(Some(&base), "y").unwrap();
         assert!(folder.files().contains(&"C/y.md".to_owned()));

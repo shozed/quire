@@ -32,7 +32,14 @@
           ],
           "glass" : true,
           "image-name" : "stitches.svg",
-          "name" : "stitches"
+          "name" : "stitches",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -14
+            ]
+          }
         }
       ],
       "name" : "Stitches",
@@ -64,7 +71,7 @@
       ],
       "name" : "Front sheet",
       "shadow" : {
-        "kind" : "layer-color",
+        "kind" : "neutral",
         "opacity" : 0.5
       },
       "specular" : true,
@@ -91,7 +98,7 @@
       ],
       "name" : "Middle sheet",
       "shadow" : {
-        "kind" : "layer-color",
+        "kind" : "neutral",
         "opacity" : 0.5
       },
       "specular" : true,

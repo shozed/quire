@@ -5,9 +5,9 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, DragMoveEvent, Empty, Entity, EventEmitter, ElementId, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render, Role, ScrollHandle, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, Bounds, Context, DragMoveEvent, ElementId, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Render, Role,
+    ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use gpui_winui::common::animated_visual::{icon as moving_icon, state_name};
 use gpui_winui::common::animated_visuals::{CHEVRON_UP_DOWN_SMALL, SETTINGS};
@@ -24,9 +24,9 @@ use crate::library::Library;
 use crate::menu::{self, Menu, menu_on};
 use crate::nesting::{Answer, Row, Sidebar};
 use crate::shell::{Act, page_menu};
-use crate::tabs::Place;
 use crate::tiles::{self, Tile};
 use crate::{prefs, theme};
+use quire_core::tabs::Place;
 
 pub const WIDTH: f32 = 320.;
 /// What is left of it when it is closed: the icons.
@@ -51,7 +51,10 @@ const TOP: f32 = 2.;
 /// The length of the marker at the row that is open.
 const MARK: f32 = 16.;
 /// How long the marker takes to another row, in milliseconds.
-const GLIDE: u64 = 350;
+const GLIDE: u64 = 250;
+/// How long it takes to go from one and come to another that is not moved in as far.
+const SWAP: u64 = 600;
+const SWAP_CURVE: &str = "0.1,0.9,0.2,1";
 const LINEAR: &str = "0,0,1,1";
 
 pub enum PaneEvent {
@@ -59,7 +62,11 @@ pub enum PaneEvent {
     Open(String),
     Act(String, Act),
     /// Puts a page into another, or at the top level, before the one now at the index there or after all.
-    Move { id: String, parent: Option<String>, index: Option<usize> },
+    Move {
+        id: String,
+        parent: Option<String>,
+        index: Option<usize>,
+    },
     /// Other pages are unfolded now.
     Unfolded,
     Width(f32),
@@ -112,6 +119,16 @@ impl Line {
     }
 }
 
+/// The marker on its way between rows that are not moved in as far.
+struct Swap {
+    /// The row that it goes from.
+    from: String,
+    /// Whether the other is below that. Then it goes to the lower end of the one, and comes from the upper end
+    /// of the other.
+    down: bool,
+    motion: Motion,
+}
+
 /// Something on its way from one value to another.
 #[derive(Clone, Copy)]
 struct Motion {
@@ -124,7 +141,13 @@ struct Motion {
 
 impl Motion {
     fn new(from: f32, to: f32, lasts: u64, curve: &'static str) -> Self {
-        Self { from, to, start: Instant::now(), lasts: Duration::from_millis(lasts), curve }
+        Self {
+            from,
+            to,
+            start: Instant::now(),
+            lasts: Duration::from_millis(lasts),
+            curve,
+        }
     }
 
     fn at(&self, now: Instant) -> f32 {
@@ -160,11 +183,26 @@ struct Mark {
 fn glide(from: Mark, to: Mark, on: f32) -> Mark {
     let ahead = ease("0.2,0.6,0.2,1", (on / 0.7).min(1.));
     let behind = ease("0.5,0,0.2,1", on);
-    let (upper, lower) = if to.top > from.top { (behind, ahead) } else { (ahead, behind) };
+    let (upper, lower) = if to.top > from.top {
+        (behind, ahead)
+    } else {
+        (ahead, behind)
+    };
     let between = |from: f32, to: f32, share: f32| from + (to - from) * share;
     let top = between(from.top, to.top, upper);
     let end = between(from.top + from.length, to.top + to.length, lower);
-    Mark { left: between(from.left, to.left, behind), top, length: end - top }
+    Mark {
+        left: between(from.left, to.left, behind),
+        top,
+        length: end - top,
+    }
+}
+
+/// Where in its row the marker begins and how long it is, once so much of the way is over. `goes` is for the row
+/// that it leaves.
+fn extent(goes: bool, down: bool, on: f32) -> (f32, f32) {
+    let length = MARK * if goes { 1. - on } else { on };
+    (if goes == down { MARK - length } else { 0. }, length)
 }
 
 /// The marker of a short list that neither scrolls nor folds, such as that of the pages in the settings.
@@ -179,17 +217,32 @@ impl Marker {
     /// Lies over the rows, from the top of the first.
     pub fn draw(&mut self, row: usize, window: &mut Window, cx: &gpui::App) -> AnyElement {
         let now = Instant::now();
-        let to = Mark { left: 4., top: ROW * row as f32 + (ROW - MARK) / 2., length: MARK };
+        let to = Mark {
+            left: 4.,
+            top: ROW * row as f32 + (ROW - MARK) / 2.,
+            length: MARK,
+        };
         if self.row.replace(row).is_some_and(|before| before != row) {
-            self.gliding = self.seen.map(|seen| (seen, Motion::new(0., 1., GLIDE, LINEAR)));
+            self.gliding = self
+                .seen
+                .map(|seen| (seen, Motion::new(0., 1., GLIDE, LINEAR)));
         }
-        self.gliding = self.gliding.filter(|(_, motion)| !cx.reduce_motion() && !motion.is_over(now));
-        let mark = self.gliding.map_or(to, |(from, motion)| glide(from, to, motion.at(now)));
+        self.gliding = self
+            .gliding
+            .filter(|(_, motion)| !cx.reduce_motion() && !motion.is_over(now));
+        let mark = self
+            .gliding
+            .map_or(to, |(from, motion)| glide(from, to, motion.at(now)));
         self.seen = Some(mark);
         if self.gliding.is_some() {
             window.request_animation_frame();
         }
-        div().absolute().left(px(mark.left)).top(px(mark.top)).child(pill(mark.length)).into_any_element()
+        div()
+            .absolute()
+            .left(px(mark.left))
+            .top(px(mark.top))
+            .child(pill(mark.length))
+            .into_any_element()
     }
 }
 
@@ -258,6 +311,7 @@ pub struct Pane {
     marked: Option<String>,
     seen: Option<Mark>,
     gliding: Option<(Mark, Motion)>,
+    swapping: Option<Swap>,
     scroll: ScrollHandle,
     focus: FocusHandle,
 }
@@ -274,18 +328,31 @@ impl Focusable for Pane {
 /// it. Another database is not seen there. It should not be in one, but its file can have been put there.
 fn inner<'a>(workspace: &'a Workspace, node: &'a Node) -> impl Iterator<Item = &'a Node> {
     let all = !node.is_database();
-    workspace.children(Some(&node.row.id)).filter(move |child| all || child.is_database())
+    workspace
+        .children(Some(&node.row.id))
+        .filter(move |child| all || child.is_database())
 }
 
 fn row(workspace: &Workspace, node: &Node) -> Row {
     let inner = inner(workspace, node).map(|child| row(workspace, child));
-    Row { database: node.is_database(), ..Row::new(&node.row.id, inner) }
+    Row {
+        database: node.is_database(),
+        ..Row::new(&node.row.id, inner)
+    }
 }
 
 impl Pane {
-    pub fn new(unfolded: Vec<String>, width: Option<f32>, open: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        unfolded: Vec<String>,
+        width: Option<f32>,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
-            sidebar: Sidebar { rows: Vec::new(), pages: PAGES.into() },
+            sidebar: Sidebar {
+                rows: Vec::new(),
+                pages: PAGES.into(),
+            },
             lines: Vec::new(),
             unfolded,
             selected: None,
@@ -298,6 +365,7 @@ impl Pane {
             marked: None,
             seen: None,
             gliding: None,
+            swapping: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         }
@@ -310,19 +378,34 @@ impl Pane {
     /// Shows the titles, or only the icons.
     pub fn turn(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.open != open {
-            let from = self.turning.map_or(f32::from(self.open), |motion| motion.at(Instant::now()));
+            let from = self
+                .turning
+                .map_or(f32::from(self.open), |motion| motion.at(Instant::now()));
             self.open = open;
-            self.turning = Some(Motion::new(from, f32::from(open), if open { 200 } else { 100 }, "0,0.35,0.15,1"));
+            self.gliding = None;
+            self.swapping = None;
+            self.turning = Some(Motion::new(
+                from,
+                f32::from(open),
+                if open { 200 } else { 100 },
+                "0,0.35,0.15,1",
+            ));
             cx.notify();
         }
     }
 
     /// Shows what there is now.
-    pub fn fill(&mut self, library: &Entity<Library>, selected: Option<&str>, cx: &mut Context<Self>) {
+    pub fn fill(
+        &mut self,
+        library: &Entity<Library>,
+        selected: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         (self.sidebar.rows, self.lines) = self.lay_out(&library.read(cx).workspace);
         self.selected = selected.map(str::to_owned);
         let workspace = &library.read(cx).workspace;
-        self.picked.take_if(|picked| Some(picked.as_str()) != selected || !workspace.is_favorite(picked));
+        self.picked
+            .take_if(|picked| Some(picked.as_str()) != selected || !workspace.is_favorite(picked));
         cx.notify();
     }
 
@@ -367,12 +450,19 @@ impl Pane {
             small: false,
         };
         let large = prefs::get().tiles;
-        if large.overviews {
-            lines.push(Line::of_tiles("tiles:overviews", tiles::overviews(workspace)));
+        if large.has_large() {
+            lines.push(Line::of_tiles(
+                "tiles:overviews",
+                tiles::overviews(workspace),
+            ));
         }
-        for overview in [Place::Calendar, Place::Tasks] {
+        let overviews = [Place::Home, Place::Calendar, Place::Tasks];
+        for overview in overviews.into_iter().filter(|place| large.has(place)) {
             let line = place(overview.clone(), vec![rows.len()]);
-            lines.extend(line.map(|line| Line { small: large.overviews, ..line }));
+            lines.extend(line.map(|line| Line {
+                small: large.overviews,
+                ..line
+            }));
             rows.push(Row::new(overview.id().unwrap_or_default(), []));
         }
         let favorites: Vec<&Node> = workspace.favorites().collect();
@@ -380,33 +470,55 @@ impl Pane {
             let group = rows.len();
             lines.push(header("group:favorites", "Favourites", vec![group]));
             if large.favorites {
-                lines.push(Line::of_tiles("tiles:favorites", tiles::favorites(workspace)));
+                lines.push(Line::of_tiles(
+                    "tiles:favorites",
+                    tiles::favorites(workspace),
+                ));
             }
             for (index, node) in favorites.iter().enumerate() {
                 let line = page(node, FAVORITE, vec![group, index], None);
-                lines.push(Line { small: large.favorites, ..line });
+                lines.push(Line {
+                    small: large.favorites,
+                    ..line
+                });
             }
-            rows.push(Row::new("group:favorites", favorites.iter().map(|node| Row::new(&node.row.id, []))));
+            rows.push(Row::new(
+                "group:favorites",
+                favorites.iter().map(|node| Row::new(&node.row.id, [])),
+            ));
         }
         let group = rows.len();
         lines.push(header(PAGES, "Pages", vec![group]));
         // Those still to be shown, with the next one last.
-        let mut left: Vec<(&Node, Vec<usize>)> =
-            workspace.children(None).enumerate().map(|(index, node)| (node, vec![group, index])).collect();
+        let mut left: Vec<(&Node, Vec<usize>)> = workspace
+            .children(None)
+            .enumerate()
+            .map(|(index, node)| (node, vec![group, index]))
+            .collect();
         left.reverse();
         while let Some((node, path)) = left.pop() {
             let within: Vec<&Node> = inner(workspace, node).collect();
             let open = self.unfolded.contains(&node.row.id);
-            lines.push(page(node, "", path.clone(), (!within.is_empty()).then_some(open)));
+            lines.push(page(
+                node,
+                "",
+                path.clone(),
+                (!within.is_empty()).then_some(open),
+            ));
             // What is folded is there until it is out of sight.
             if open || self.closing() == Some(&node.row.id) {
                 let within = within.into_iter().enumerate().rev();
-                left.extend(within.map(|(index, child)| {
-                    (child, path.iter().copied().chain([index]).collect())
-                }));
+                left.extend(
+                    within.map(|(index, child)| {
+                        (child, path.iter().copied().chain([index]).collect())
+                    }),
+                );
             }
         }
-        rows.push(Row::new(PAGES, workspace.children(None).map(|node| row(workspace, node))));
+        rows.push(Row::new(
+            PAGES,
+            workspace.children(None).map(|node| row(workspace, node)),
+        ));
         (rows, lines)
     }
 
@@ -428,8 +540,15 @@ impl Pane {
                 f32::from(!open)
             }
         };
-        let (lasts, curve) = if open { (333, "0,0,0,1") } else { (167, "1,1,0,1") };
-        self.folding = Some((id.to_owned(), Motion::new(from, f32::from(open), lasts, curve)));
+        let (lasts, curve) = if open {
+            (333, "0,0,0,1")
+        } else {
+            (167, "1,1,0,1")
+        };
+        self.folding = Some((
+            id.to_owned(),
+            Motion::new(from, f32::from(open), lasts, curve),
+        ));
         if open {
             self.unfolded.push(id.to_owned());
         } else {
@@ -440,15 +559,23 @@ impl Pane {
 
     /// The page that is being folded.
     fn closing(&self) -> Option<&String> {
-        self.folding.as_ref().filter(|(_, motion)| motion.to == 0.).map(|(id, _)| id)
+        self.folding
+            .as_ref()
+            .filter(|(_, motion)| motion.to == 0.)
+            .map(|(id, _)| id)
     }
 
     /// The rows in the page that is being unfolded or folded.
     fn rolling(&self) -> Range<usize> {
-        let page = self.folding.as_ref().and_then(|(id, _)| self.lines.iter().position(|line| line.id == *id));
+        let page = self
+            .folding
+            .as_ref()
+            .and_then(|(id, _)| self.lines.iter().position(|line| line.id == *id));
         page.map_or(0..0, |page| {
             let path = &self.lines[page].path;
-            let inner = self.lines[page + 1..].iter().take_while(|line| line.path.starts_with(path));
+            let inner = self.lines[page + 1..]
+                .iter()
+                .take_while(|line| line.path.starts_with(path));
             page + 1..page + 1 + inner.count()
         })
     }
@@ -463,11 +590,22 @@ impl Pane {
 
     /// The rows that can be opened, without those that are on their way out.
     fn rows(&self) -> Vec<usize> {
-        let leaving = if self.closing().is_some() { self.rolling() } else { 0..0 };
-        let seen = |line: &Line| {
-            line.icon.is_some() && if self.open { !line.small } else { line.depth() == 0 }
+        let leaving = if self.closing().is_some() {
+            self.rolling()
+        } else {
+            0..0
         };
-        (0..self.lines.len()).filter(|row| !leaving.contains(row) && seen(&self.lines[*row])).collect()
+        let seen = |line: &Line| {
+            line.icon.is_some()
+                && if self.open {
+                    !line.small
+                } else {
+                    line.depth() == 0
+                }
+        };
+        (0..self.lines.len())
+            .filter(|row| !leaving.contains(row) && seen(&self.lines[*row]))
+            .collect()
     }
 
     /// The row of what is open. A favourite stands in for a page that is folded away, or else what it is in.
@@ -475,7 +613,8 @@ impl Pane {
     fn chosen(&self) -> Option<usize> {
         let selected = self.selected.as_deref()?;
         let rows = self.rows();
-        let find = |is: &dyn Fn(&Line) -> bool| rows.iter().copied().find(|row| is(&self.lines[*row]));
+        let find =
+            |is: &dyn Fn(&Line) -> bool| rows.iter().copied().find(|row| is(&self.lines[*row]));
         let favorite = || find(&|line| line.id.strip_prefix(FAVORITE) == Some(selected));
         let own = || find(&|line| line.id == selected);
         let mut tiles = self.lines.iter().flat_map(|line| &line.tiles);
@@ -490,7 +629,10 @@ impl Pane {
         }
         row.or_else(|| {
             let path = self.sidebar.path(selected)?;
-            rows.iter().copied().rev().find(|row| path.starts_with(&self.lines[*row].path))
+            rows.iter()
+                .copied()
+                .rev()
+                .find(|row| path.starts_with(&self.lines[*row].path))
         })
     }
 
@@ -550,7 +692,9 @@ impl Pane {
         match (part, line.path.split_last()) {
             (Part::On, _) | (_, None) => self.sidebar.answer(from, &line.path, None),
             // Right below one that is unfolded is before the first in it.
-            (Part::After, _) if self.open && line.open == Some(true) => self.sidebar.answer(from, &line.path, Some(0)),
+            (Part::After, _) if self.open && line.open == Some(true) => {
+                self.sidebar.answer(from, &line.path, Some(0))
+            }
             (Part::Before, Some((at, onto))) => self.sidebar.answer(from, onto, Some(*at)),
             (Part::After, Some((at, onto))) => self.sidebar.answer(from, onto, Some(at + 1)),
         }
@@ -575,10 +719,14 @@ impl Pane {
         let Some((.., Answer::Into(onto, index))) = self.over.take() else {
             return;
         };
-        let (Some(row), Some(parent)) = (self.sidebar.row(&dragged.path), self.sidebar.row(&onto)) else {
+        let (Some(row), Some(parent)) = (self.sidebar.row(&dragged.path), self.sidebar.row(&onto))
+        else {
             return;
         };
-        let (id, parent) = (row.id.clone(), Some(parent.id.clone()).filter(|parent| parent != PAGES));
+        let (id, parent) = (
+            row.id.clone(),
+            Some(parent.id.clone()).filter(|parent| parent != PAGES),
+        );
         if let Some(parent) = &parent {
             self.unfold(parent, cx);
         }
@@ -590,7 +738,7 @@ impl Pane {
     /// How high each row is just now. In the strip there are neither headers nor what is in other pages.
     fn heights(&self, spread: f32, now: Instant) -> Vec<f32> {
         let whole = |line: &Line| match line {
-            line if !line.tiles.is_empty() => tiles::height_of(line.tiles.len()) * spread,
+            line if !line.tiles.is_empty() => tiles::height_of(&line.tiles) * spread,
             line if line.small => ROW * (1. - spread),
             line if line.is_header() || line.depth() > 0 => ROW * spread,
             _ => ROW,
@@ -605,7 +753,13 @@ impl Pane {
         heights
     }
 
-    fn draw_header(&self, index: usize, line: &Line, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_header(
+        &self,
+        index: usize,
+        line: &Line,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id(("pane-header", index))
             .flex()
@@ -618,7 +772,9 @@ impl Pane {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(theme::key(keys::NAVIGATION_VIEW_ITEM_HEADER_FOREGROUND))
             .child(line.title.clone())
-            .on_drag_move::<Dragged>(cx.listener(move |pane, event, _, cx| pane.hold(index, event, cx)))
+            .on_drag_move::<Dragged>(
+                cx.listener(move |pane, event, _, cx| pane.hold(index, event, cx)),
+            )
             .on_drop(cx.listener(|pane, dragged: &Dragged, _, cx| pane.drop(dragged, cx)))
             .into_any_element()
     }
@@ -633,13 +789,18 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chosen = self.chosen().is_some();
-        let draw = |tile: &Tile| {
+        let places = tiles::places(&line.tiles, full);
+        let draw = |(tile, place): (&Tile, &Bounds<Pixels>)| {
             let overview = Place::of(&tile.id).label().is_some();
             let (pane, id) = (cx.entity(), tile.id.clone());
             // A page is also further down, and is selected there unless this was clicked.
             let open = self.selected.as_ref() == Some(&id) && !chosen;
-            let picked = if overview { id } else { format!("{FAVORITE}{id}") };
-            let face = tile.draw(open, full, window, move |window, cx| {
+            let picked = if overview {
+                id
+            } else {
+                format!("{FAVORITE}{id}")
+            };
+            let face = tile.draw(open, place.size, window, move |window, cx| {
                 pane.update(cx, |pane, cx| pane.pick(&picked, window, cx));
             });
             let (own, database) = (tile.own, tile.database);
@@ -654,11 +815,17 @@ impl Pane {
                 page_menu(None, database, true, false, false, false, colors)
             };
             let (pane, id) = (cx.entity(), tile.id.clone());
-            menu_on(ElementId::Name(format!("tile-menu-{id}").into()), face, build, move |act, _, cx| {
-                pane.update(cx, |_, cx| cx.emit(PaneEvent::Act(id.clone(), act.clone())));
-            })
+            menu_on(
+                ElementId::Name(format!("tile-menu-{id}").into()),
+                face,
+                build,
+                move |act, _, cx| {
+                    pane.update(cx, |_, cx| cx.emit(PaneEvent::Act(id.clone(), act.clone())));
+                },
+            )
             .into_any_element()
         };
+        let faces = line.tiles.iter().zip(&places).map(draw).collect();
         div()
             .flex_none()
             .h(px(height))
@@ -666,8 +833,8 @@ impl Pane {
             .when(self.turning.is_some(), |row| row.overflow_hidden())
             .child(
                 div()
-                    .h(px(tiles::height_of(line.tiles.len())))
-                    .child(tiles::grid(line.tiles.iter().map(draw).collect(), full)),
+                    .h(px(tiles::height_of(&line.tiles)))
+                    .child(tiles::grid(faces, places)),
             )
             .into_any_element()
     }
@@ -697,16 +864,31 @@ impl Pane {
         };
         let named = |name: &str| ElementId::Name(format!("{name}-{}", line.id).into());
         // One that a page is in shows the marker for it, but is not what is open.
-        let own = self.selected.as_deref().is_some_and(|id| line.id == id || line.page() == Some(id));
+        let own = self
+            .selected
+            .as_deref()
+            .is_some_and(|id| line.id == id || line.page() == Some(id));
         let chosen = chosen && own;
-        let held = self.over.as_ref().filter(|(row, _, answer)| *row == index && *answer != Answer::Never);
+        let held = self
+            .over
+            .as_ref()
+            .filter(|(row, _, answer)| *row == index && *answer != Answer::Never);
         let held = held.map(|(_, part, _)| *part);
         let left = step * line.depth() as f32;
         let [fill, over, pressed] = fills(chosen);
         let mark = |top: bool| {
-            let line = div().absolute().left(px(12. + left)).right(px(8.)).h(px(2.)).rounded_full();
+            let line = div()
+                .absolute()
+                .left(px(12. + left))
+                .right(px(8.))
+                .h(px(2.))
+                .rounded_full();
             let line = line.bg(theme::accent());
-            if top { line.top(px(-1.)) } else { line.bottom(px(-1.)) }
+            if top {
+                line.top(px(-1.))
+            } else {
+                line.bottom(px(-1.))
+            }
         };
         let chevron = line.open.filter(|_| titles).map(|open| {
             let id = line.id.clone();
@@ -726,19 +908,36 @@ impl Pane {
                     cx.stop_propagation();
                     pane.fold(&id, !open, cx);
                 }))
-                .child(moving_icon(named("chevron"), &CHEVRON_UP_DOWN_SMALL, state, 12., window, cx))
+                .child(moving_icon(
+                    named("chevron"),
+                    &CHEVRON_UP_DOWN_SMALL,
+                    state,
+                    12.,
+                    window,
+                    cx,
+                ))
         });
         let id = line.id.clone();
-        let dragged = Dragged { path: line.path.clone(), title: line.title.clone(), icon: icon.clone() };
+        let dragged = Dragged {
+            path: line.path.clone(),
+            title: line.title.clone(),
+            icon: icon.clone(),
+        };
         let movable = line.page().is_some() && !line.id.starts_with(FAVORITE);
-        let title = div().flex_1().min_w_0().ml(px(4.)).mr(px(8.)).truncate().child(line.title.clone());
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .ml(px(4.))
+            .mr(px(8.))
+            .truncate()
+            .child(line.title.clone());
         let shape = div()
             .id(named("pane-row"))
             .relative()
             .flex()
             .items_center()
             .h(px(SHAPE))
-            .rounded(theme::CORNER)
+            .rounded(theme::corner())
             .pl(px(left))
             .role(Role::TreeItem)
             .aria_label(line.title.clone())
@@ -746,21 +945,31 @@ impl Pane {
             .bg(fill)
             .hover(move |shape| shape.bg(over))
             .active(move |shape| shape.bg(pressed))
-            .when(held == Some(Part::On), |shape| shape.bg(theme::accent().opacity(0.2)))
+            .when(held == Some(Part::On), |shape| {
+                shape.bg(theme::accent().opacity(0.2))
+            })
             .child(slot(icon.draw(px(16.), theme::label())))
             .when(titles, |shape| shape.child(title))
             .children(chevron)
             .on_click(cx.listener(move |pane, _, window, cx| pane.pick(&id, window, cx)))
-            .when(movable, |shape| shape.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
-            .on_drag_move::<Dragged>(cx.listener(move |pane, event, _, cx| pane.hold(index, event, cx)))
+            .when(movable, |shape| {
+                shape.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
+            .on_drag_move::<Dragged>(
+                cx.listener(move |pane, event, _, cx| pane.hold(index, event, cx)),
+            )
             .on_drop(cx.listener(|pane, dragged: &Dragged, _, cx| pane.drop(dragged, cx)));
         let shape = match line.page().map(str::to_owned) {
             Some(page) => {
                 let (database, favorite) = (line.database, line.favorite);
                 let pane = cx.entity();
-                let build = move |_: &gpui::App| page_menu(None, database, favorite, false, false, false, Menu::new());
+                let build = move |_: &gpui::App| {
+                    page_menu(None, database, favorite, false, false, false, Menu::new())
+                };
                 menu_on(named("pane-menu"), shape, build, move |act, _, cx| {
-                    pane.update(cx, |_, cx| cx.emit(PaneEvent::Act(page.clone(), act.clone())));
+                    pane.update(cx, |_, cx| {
+                        cx.emit(PaneEvent::Act(page.clone(), act.clone()))
+                    });
                 })
                 .into_any_element()
             }
@@ -768,7 +977,8 @@ impl Pane {
         };
         let shape = match titles {
             true => shape,
-            false => ToolTipService::new(named("hint"), beside(line.title.clone()), shape).into_any_element(),
+            false => ToolTipService::new(named("hint"), beside(line.title.clone()), shape)
+                .into_any_element(),
         };
         div()
             .relative()
@@ -795,25 +1005,53 @@ impl Pane {
         let height = f32::from(self.scroll.bounds().size.height);
         let (left, top) = match chosen {
             Some(row) => {
-                let bottom = TOP + heights[..=row].iter().sum::<f32>() + f32::from(self.scroll.offset().y);
+                let bottom =
+                    TOP + heights[..=row].iter().sum::<f32>() + f32::from(self.scroll.offset().y);
                 let top = bottom - (ROW + MARK) / 2.;
                 // From a row that is out of sight it comes from the edge.
-                let top = if height > 0. { top.clamp(-MARK, height) } else { top };
+                let top = if height > 0. {
+                    top.clamp(-MARK, height)
+                } else {
+                    top
+                };
                 (4. + step * self.lines[row].depth() as f32, top)
             }
             None if self.is_bin() => (4., height + 2. + (SHAPE - MARK) / 2.),
             None => return None,
         };
-        Some(Mark { left, top, length: MARK })
+        Some(Mark {
+            left,
+            top,
+            length: MARK,
+        })
     }
 
-    /// The marker at rest in its row, with which it is scrolled.
-    fn draw_mark(&self, chosen: usize, heights: &[f32], step: f32) -> AnyElement {
+    /// How far the row is moved in, if it is seen. The Bin is as far out as any.
+    fn depth_of(&self, id: &str) -> Option<usize> {
+        let bin = (Some(id) == Place::Trash.id()).then_some(0);
+        self.lines
+            .iter()
+            .find(|line| line.id == id)
+            .map(Line::depth)
+            .or(bin)
+    }
+
+    /// Where in its row the marker begins, and how long it is, which is less for as long as it comes or goes.
+    fn extent(&self, id: &str, now: Instant) -> (f32, f32) {
+        let Some(swap) = &self.swapping else {
+            return (0., MARK);
+        };
+        extent(id == swap.from, swap.down, swap.motion.at(now))
+    }
+
+    /// The marker in its row, with which it is scrolled.
+    fn draw_mark(&self, chosen: usize, heights: &[f32], step: f32, now: Instant) -> AnyElement {
         let bottom = TOP + heights[..=chosen].iter().sum::<f32>();
         // A row on its way out from under another is only seen in part, and so is this.
         let end = bottom - 2.;
         let start = (end - SHAPE).max(end + 2. - heights[chosen]);
-        let top = bottom - (ROW + MARK) / 2.;
+        let (into, length) = self.extent(&self.lines[chosen].id, now);
+        let top = bottom - (ROW + MARK) / 2. + into;
         div()
             .absolute()
             .left(px(4. + step * self.lines[chosen].depth() as f32))
@@ -821,24 +1059,36 @@ impl Pane {
             .w(px(3.))
             .h(px((end - start).max(0.)))
             .overflow_hidden()
-            .child(div().absolute().left_0().top(px(top - start)).child(pill(MARK)))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(top - start))
+                    .child(pill(length)),
+            )
             .into_any_element()
     }
 
     /// Below all others, where it stays however long the list of pages is.
-    fn draw_bin(&self, titles: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn draw_bin(&self, titles: bool, now: Instant, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = Place::Trash.id()?;
         let (name, symbol) = Place::Trash.label()?;
         let chosen = self.is_bin();
         let [fill, over, pressed] = fills(chosen);
-        let mark = div().absolute().left_0().top(px((SHAPE - MARK) / 2.)).child(pill(MARK));
+        let marked = chosen || self.swapping.as_ref().is_some_and(|swap| swap.from == id);
+        let (into, length) = self.extent(id, now);
+        let mark = div()
+            .absolute()
+            .left_0()
+            .top(px((SHAPE - MARK) / 2. + into))
+            .child(pill(length));
         let row = div()
             .id("pane-bin")
             .relative()
             .flex()
             .items_center()
             .h(px(SHAPE))
-            .rounded(theme::CORNER)
+            .rounded(theme::corner())
             .role(Role::Button)
             .aria_label(name)
             .aria_selected(chosen)
@@ -848,14 +1098,19 @@ impl Pane {
             .on_click(cx.listener(move |pane, _, window, cx| pane.pick(id, window, cx)))
             .child(slot(Icon::Symbol(symbol).draw(px(16.), theme::label())))
             .when(titles, |row| row.child(div().ml(px(4.)).child(name)))
-            .when(chosen && self.gliding.is_none(), |row| row.child(mark));
+            .when(marked && self.gliding.is_none(), |row| row.child(mark));
         Some(match titles {
             true => row.into_any_element(),
             false => ToolTipService::new("pane-bin-hint", beside(name), row).into_any_element(),
         })
     }
 
-    fn draw_settings(&self, titles: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn draw_settings(
+        &self,
+        titles: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let pointer = pointer_state("pane-settings-pointer", window, cx);
         let state = state_name(pointer.read(cx).common_state(false));
         let gear = moving_icon("pane-settings-gear", &SETTINGS, state, 16., window, cx);
@@ -864,7 +1119,7 @@ impl Pane {
             .flex()
             .items_center()
             .h(px(SHAPE))
-            .rounded(theme::CORNER)
+            .rounded(theme::corner())
             .role(Role::Button)
             .aria_label("Settings")
             .hover(|row| row.bg(theme::hover()))
@@ -875,7 +1130,8 @@ impl Pane {
         let row = track_pointer(row, &pointer);
         match titles {
             true => row.into_any_element(),
-            false => ToolTipService::new("pane-settings-hint", beside("Settings"), row).into_any_element(),
+            false => ToolTipService::new("pane-settings-hint", beside("Settings"), row)
+                .into_any_element(),
         }
     }
 }
@@ -884,7 +1140,9 @@ impl Pane {
 /// window for a row that came to be under the pointer without that having moved.
 fn beside(name: impl Into<SharedString>) -> ToolTip {
     let row = Bounds::new(Point::default(), gpui::size(px(SLOT), px(SHAPE)));
-    let hint = ToolTip::new(name).placement(ToolTipPlacement::Right).placement_rect(row);
+    let hint = ToolTip::new(name)
+        .placement(ToolTipPlacement::Right)
+        .placement_rect(row);
     hint.horizontal_offset(8.).vertical_offset(-16.)
 }
 
@@ -906,14 +1164,18 @@ fn fills(chosen: bool) -> [gpui::Hsla; 3] {
 }
 
 /// A row of such a list as `Marker` is for.
-pub fn plain_row(title: &'static str, icon: impl IntoElement, chosen: bool) -> gpui::Stateful<gpui::Div> {
+pub fn plain_row(
+    title: &'static str,
+    icon: impl IntoElement,
+    chosen: bool,
+) -> gpui::Stateful<gpui::Div> {
     let [fill, over, pressed] = fills(chosen);
     div()
         .id(title)
         .flex()
         .items_center()
         .h(px(SHAPE))
-        .rounded(theme::CORNER)
+        .rounded(theme::corner())
         .role(Role::ListItem)
         .aria_label(title)
         .aria_selected(chosen)
@@ -921,12 +1183,25 @@ pub fn plain_row(title: &'static str, icon: impl IntoElement, chosen: bool) -> g
         .hover(move |shape| shape.bg(over))
         .active(move |shape| shape.bg(pressed))
         .child(slot(icon))
-        .child(div().flex_1().min_w_0().ml(px(4.)).mr(px(8.)).truncate().child(title))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .ml(px(4.))
+                .mr(px(8.))
+                .truncate()
+                .child(title),
+        )
 }
 
 /// With what is around it.
 pub fn framed(row: impl IntoElement) -> gpui::Div {
-    div().flex_none().h(px(ROW)).px(px(4.)).py(px(2.)).child(row)
+    div()
+        .flex_none()
+        .h(px(ROW))
+        .px(px(4.))
+        .py(px(2.))
+        .child(row)
 }
 
 /// The marker of the row that is open.
@@ -936,7 +1211,12 @@ fn pill(length: f32) -> gpui::Div {
 }
 
 fn slot(icon: impl IntoElement) -> impl IntoElement {
-    div().flex().flex_none().justify_center().w(px(SLOT)).child(icon)
+    div()
+        .flex()
+        .flex_none()
+        .justify_center()
+        .w(px(SLOT))
+        .child(icon)
 }
 
 impl Render for Pane {
@@ -947,16 +1227,28 @@ impl Render for Pane {
         let (now, still) = (Instant::now(), cx.reduce_motion());
         let over = |motion: &Motion| still || motion.is_over(now);
         self.turning = self.turning.filter(|motion| !over(motion));
-        if self.folding.as_ref().is_some_and(|(_, motion)| over(motion)) {
+        if self
+            .folding
+            .as_ref()
+            .is_some_and(|(_, motion)| over(motion))
+        {
             self.settle();
         }
         let chosen = self.chosen();
-        let spread = self.turning.map_or(f32::from(self.open), |motion| motion.at(now));
+        let spread = self
+            .turning
+            .map_or(f32::from(self.open), |motion| motion.at(now));
         let titles = self.open || spread > 0.;
         let most = (f32::from(window.viewport_size().width) - PAGE).clamp(NARROWEST, WIDEST);
         let full = self.width.clamp(NARROWEST, most);
         let width = STRIP + (full - STRIP) * spread;
-        let deepest = self.lines.iter().map(Line::depth).max().unwrap_or_default().max(1);
+        let deepest = self
+            .lines
+            .iter()
+            .map(Line::depth)
+            .max()
+            .unwrap_or_default()
+            .max(1);
         let step = ((full - 2. * SLOT - TITLE) / deepest as f32).clamp(8., STEP);
         let heights = self.heights(spread, now);
 
@@ -964,31 +1256,75 @@ impl Render for Pane {
         let bin = self.is_bin().then_some(self.selected.as_ref()).flatten();
         let marked = chosen.map(|row| &self.lines[row].id).or(bin).cloned();
         if self.marked != marked {
-            self.marked = marked;
-            self.gliding = rest.map(|rest| {
-                let small = Mark { top: rest.top + MARK / 2., length: 0., ..rest };
-                (self.seen.unwrap_or(small), Motion::new(0., 1., GLIDE, LINEAR))
-            });
+            let before = std::mem::replace(&mut self.marked, marked);
+            let ends = self.seen.zip(rest).filter(|_| self.turning.is_none());
+            let depth = |id: &Option<String>| id.as_ref().and_then(|id| self.depth_of(id));
+            let depths = depth(&before).zip(depth(&self.marked));
+            // As in the navigation of WinUI: over the rows between them if both are moved in as far, and otherwise
+            // it goes from the one and comes to the other.
+            (self.gliding, self.swapping) = match (before, ends, depths) {
+                (Some(_), Some((from, _)), Some((old, new))) if old == new => {
+                    (Some((from, Motion::new(0., 1., GLIDE, LINEAR))), None)
+                }
+                (Some(id), Some((from, to)), Some(_)) => {
+                    let motion = Motion::new(0., 1., SWAP, SWAP_CURVE);
+                    (
+                        None,
+                        Some(Swap {
+                            from: id,
+                            down: to.top > from.top,
+                            motion,
+                        }),
+                    )
+                }
+                _ => (None, None),
+            };
             if let Some(row) = chosen {
                 self.scroll.scroll_to_item(row);
             }
         }
         self.gliding = self.gliding.filter(|(_, motion)| !over(motion));
-        self.seen = rest.map(|to| self.gliding.map_or(to, |(from, motion)| glide(from, to, motion.at(now))));
+        self.swapping.take_if(|swap| over(&swap.motion));
+        self.seen = rest.map(|to| {
+            self.gliding
+                .map_or(to, |(from, motion)| glide(from, to, motion.at(now)))
+        });
         let on_its_way = self.seen.filter(|_| self.gliding.is_some());
-        if self.turning.is_some() || self.folding.is_some() || self.gliding.is_some() {
+        if self.turning.is_some()
+            || self.folding.is_some()
+            || self.gliding.is_some()
+            || self.swapping.is_some()
+        {
             window.request_animation_frame();
         }
 
         let mut lines = Vec::new();
         for (row, height) in heights.iter().enumerate() {
-            lines.push(self.draw_line(row, *height, full, step, titles, chosen == Some(row), window, cx));
+            lines.push(self.draw_line(
+                row,
+                *height,
+                full,
+                step,
+                titles,
+                chosen == Some(row),
+                window,
+                cx,
+            ));
         }
         let at_rest = chosen.filter(|_| on_its_way.is_none());
-        let mark = at_rest.map(|chosen| self.draw_mark(chosen, &heights, step));
+        let mark = at_rest.map(|chosen| self.draw_mark(chosen, &heights, step, now));
+        let left = self
+            .swapping
+            .as_ref()
+            .and_then(|swap| self.lines.iter().position(|line| line.id == swap.from));
+        let going = left.map(|row| self.draw_mark(row, &heights, step, now));
         // Not in one of the rows, as it goes over all that are between two of them.
         let on_its_way = on_its_way.map(|mark| {
-            div().absolute().left(px(mark.left)).top(px(mark.top)).child(pill(mark.length))
+            div()
+                .absolute()
+                .left(px(mark.left))
+                .top(px(mark.top))
+                .child(pill(mark.length))
         });
         let below = self.lines.len();
         // Below all rows is after all pages.
@@ -996,9 +1332,11 @@ impl Render for Pane {
             .id("pane-rest")
             .flex_1()
             .min_h(px(24.))
-            .on_drag_move::<Dragged>(cx.listener(move |pane, event, _, cx| pane.hold(below, event, cx)))
+            .on_drag_move::<Dragged>(
+                cx.listener(move |pane, event, _, cx| pane.hold(below, event, cx)),
+            )
             .on_drop(cx.listener(|pane, dragged: &Dragged, _, cx| pane.drop(dragged, cx)));
-        let bin = self.draw_bin(titles, cx);
+        let bin = self.draw_bin(titles, now, cx);
         let settings = self.draw_settings(titles, window, cx);
         let edge = div()
             .id("pane-edge")
@@ -1034,7 +1372,8 @@ impl Render for Pane {
                             .pt(px(TOP))
                             .children(lines)
                             .child(empty)
-                            .children(mark),
+                            .children(mark)
+                            .children(going),
                     )
                     .child(scroll_bar("pane-bar", &self.scroll)),
             )
@@ -1101,11 +1440,37 @@ mod tests {
     }
 
     #[test]
+    fn the_marker_leaves_towards_the_row_that_it_comes_to() {
+        assert_eq!(
+            (extent(true, true, 0.), extent(false, true, 1.)),
+            ((0., MARK), (0., MARK))
+        );
+        // On the way down it goes to the lower end, and comes from the upper one.
+        assert_eq!(
+            (extent(true, true, 0.75), extent(false, true, 0.25)),
+            ((12., 4.), (0., 4.))
+        );
+        assert_eq!(
+            (extent(true, false, 0.75), extent(false, false, 0.25)),
+            ((0., 4.), (12., 4.))
+        );
+    }
+
+    #[test]
     fn the_marker_goes_from_one_row_to_another() {
-        let mark = |top: f32, left: f32| Mark { left, top, length: MARK };
-        for (from, to) in [(mark(12., 4.), mark(132., 35.)), (mark(132., 35.), mark(12., 4.))] {
+        let mark = |top: f32, left: f32| Mark {
+            left,
+            top,
+            length: MARK,
+        };
+        for (from, to) in [
+            (mark(12., 4.), mark(132., 35.)),
+            (mark(132., 35.), mark(12., 4.)),
+        ] {
             assert_eq!((glide(from, to, 0.), glide(from, to, 1.)), (from, to));
-            let way: Vec<Mark> = (0..=20).map(|on| glide(from, to, on as f32 / 20.)).collect();
+            let way: Vec<Mark> = (0..=20)
+                .map(|on| glide(from, to, on as f32 / 20.))
+                .collect();
             // Both ends only ever go the one way, and it is never shorter than at rest.
             let sign = (to.top - from.top).signum();
             for pair in way.windows(2) {

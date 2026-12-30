@@ -16,7 +16,9 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// Writes HTML to a PDF file. This takes a moment.
 pub async fn write(html: &str, on: Sheet, to: &Path, cx: &AsyncApp) -> Result<(), String> {
     let (html, to) = (on_paper(html, on), to.to_owned());
-    cx.background_executor().spawn(async move { print(&html, &to) }).await
+    cx.background_executor()
+        .spawn(async move { print(&html, &to) })
+        .await
 }
 
 fn print(html: &str, to: &Path) -> Result<(), String> {
@@ -30,10 +32,18 @@ fn print(html: &str, to: &Path) -> Result<(), String> {
         let made = folder.join("page.pdf");
         let mut command = Command::new(edge);
         command
-            .args(["--headless=new", "--disable-gpu", "--no-first-run", "--no-pdf-header-footer"])
+            .args([
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-pdf-header-footer",
+            ])
             .args(["--disable-extensions"])
             // One of its own, or it would hand this to a window of Edge that is open and end at once.
-            .arg(format!("--user-data-dir={}", folder.join("profile").display()))
+            .arg(format!(
+                "--user-data-dir={}",
+                folder.join("profile").display()
+            ))
             .arg(format!("--print-to-pdf={}", made.display()))
             .arg(&page)
             .stdin(Stdio::null())
@@ -63,14 +73,20 @@ fn print(html: &str, to: &Path) -> Result<(), String> {
 /// Paper is white, also at night, and has its margins from the sheet and not from the page. Nothing in the
 /// page is run. Edge has a switch for that too, but with it does not print.
 fn on_paper(html: &str, on: Sheet) -> String {
-    const POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">";
+    const POLICY: &str =
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">";
     let (width, height) = on.size();
     let style = format!(
         "<style>:root{{color-scheme:light}}@page{{size:{width}pt {height}pt;margin:19mm}}\
          @media print{{body{{margin:0;max-width:none;padding:0}}}}</style>"
     );
-    match html.split_once("<head>").and_then(|(before, rest)| Some((before, rest.split_once("</head>")?))) {
-        Some((before, (head, after))) => format!("{before}<head>{POLICY}{head}{style}</head>{after}"),
+    match html
+        .split_once("<head>")
+        .and_then(|(before, rest)| Some((before, rest.split_once("</head>")?)))
+    {
+        Some((before, (head, after))) => {
+            format!("{before}<head>{POLICY}{head}{style}</head>{after}")
+        }
         None => format!("{POLICY}{style}{html}"),
     }
 }
@@ -82,8 +98,15 @@ mod tests {
 
     #[test]
     fn a_page_for_paper_runs_nothing() {
-        let on = Sheet { paper: Some(Paper::A5), landscape: true, text: 12 };
-        let page = on_paper("<html><head><title>One</title></head><body>two</body></html>", on);
+        let on = Sheet {
+            paper: Some(Paper::A5),
+            landscape: true,
+            text: 12,
+        };
+        let page = on_paper(
+            "<html><head><title>One</title></head><body>two</body></html>",
+            on,
+        );
         assert!(page.starts_with("<html><head><meta http-equiv=\"Content-Security-Policy\""));
         assert!(page.contains("</style></head><body>two"));
         assert!(page.contains("@page{size:595pt 420pt;margin:19mm}"));

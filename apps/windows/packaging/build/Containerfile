@@ -16,3 +16,5 @@ RUN version=20261215 && cpu=$(uname -m) \
 ENV RUSTUP_HOME=/opt/rustup PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN curl -fsSL https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --profile minimal -c clippy \
   -t x86_64-pc-windows-gnullvm -t aarch64-pc-windows-gnullvm
+# Makes the installer.
+RUN apt-get update && apt-get install -y --no-install-recommends nsis && rm -rf /var/lib/apt/lists/*

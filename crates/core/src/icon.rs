@@ -55,11 +55,21 @@ mod tests {
     #[test]
     fn symbols_are_read_as_they_are_written() {
         for color in [None, Some(Color::Blue)] {
-            let symbol = Symbol { name: "book.fill", color };
+            let symbol = Symbol {
+                name: "book.fill",
+                color,
+            };
             assert_eq!(Symbol::parse(&symbol.to_string()), Some(symbol));
         }
         assert_eq!(Symbol::parse("symbol:star:mauve").unwrap().color, None);
-        for none in ["symbol:", "symbol::blue", "symbol:a b", "star", "📚", "Attachments/a.png"] {
+        for none in [
+            "symbol:",
+            "symbol::blue",
+            "symbol:a b",
+            "star",
+            "📚",
+            "Attachments/a.png",
+        ] {
             assert_eq!(Symbol::parse(none), None, "{none}");
         }
     }

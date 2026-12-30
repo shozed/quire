@@ -2,6 +2,7 @@
 # What scripts/bundle.sh has done in the container of scripts/container.sh: it compiles for the kinds of
 # processor that it is given, at once, such as
 #   scripts/programs.sh x64 arm64
+# With both of them it also makes the installer, which has one as well as the other.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,3 +36,12 @@ for kind in "$@"; do
   done
   chown -R --reference=. "dist/Quire-$kind" "dist/quire-windows-$kind.exe"
 done
+
+if [ $# = 2 ]; then
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  # Paths there are from the folder of the script.
+  makensis -V2 -DVERSION="$version" -DSHOWN="${version%.0}" -DX64="$PWD/dist/quire-windows-x64.exe" \
+    -DARM64="$PWD/dist/quire-windows-arm64.exe" -DOUT="$PWD/dist/quire-windows-setup.exe" packaging/setup/setup.nsi
+  chown --reference=. dist/quire-windows-setup.exe
+  echo "Made dist/quire-windows-setup.exe"
+fi

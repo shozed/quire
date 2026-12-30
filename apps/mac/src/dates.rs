@@ -9,21 +9,21 @@ use std::rc::Rc;
 use chrono::{Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use gpui::{App, AsyncWindowContext, Window, px, size};
 use native_gpui::{
-    CheckState, MenuEntry, NativePopover, PopoverBehavior, PopoverOptions, SurfaceAnchor, SurfaceEdge,
-    present_popover,
+    CheckState, MenuEntry, NativePopover, PopoverBehavior, PopoverOptions, SurfaceAnchor,
+    SurfaceEdge, present_popover,
 };
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSBeep, NSBox, NSBoxType, NSButton, NSControl, NSControlSize, NSControlStateValueOff,
-    NSControlStateValueOn, NSControlTextEditingDelegate, NSDatePicker, NSDatePickerElementFlags,
-    NSDatePickerMode, NSDatePickerStyle, NSEvent, NSFocusRingType, NSMenuItem, NSPopUpButton, NSPopover,
-    NSPopoverBehavior, NSPopoverDelegate, NSSwitch, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
-    NSViewController,
+    NSAccessibility, NSBeep, NSBox, NSBoxType, NSButton, NSControl, NSControlSize,
+    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSDatePicker,
+    NSDatePickerElementFlags, NSDatePickerMode, NSDatePickerStyle, NSEvent, NSFocusRingType,
+    NSMenuItem, NSPopUpButton, NSPopover, NSPopoverBehavior, NSPopoverDelegate, NSSwitch,
+    NSTextField, NSTextFieldDelegate, NSTextView, NSView, NSViewController,
 };
 use objc2_foundation::{NSNotification, NSRect, NSRectEdge, NSSize, NSString};
-use quire_core::date::{DateRange, Remind, Repeat, Stamp};
+use quire_core::date::{typing_hint, DateRange, Remind, Repeat, Stamp};
 
 use crate::calendar::{local, moment};
 use crate::ink::rect;
@@ -42,7 +42,10 @@ pub fn read(text: &str) -> Option<DateRange> {
         let with_time = || {
             let (day, time) = text.rsplit_once(' ')?;
             let time = NaiveTime::parse_from_str(time, "%H:%M").ok()?;
-            Some(Stamp { time: Some(time), ..Stamp::parse_relative(day, today)? })
+            Some(Stamp {
+                time: Some(time),
+                ..Stamp::parse_relative(day, today)?
+            })
         };
         Stamp::parse_relative(&text, today).or_else(with_time)
     };
@@ -61,22 +64,6 @@ pub fn read(text: &str) -> Option<DateRange> {
     })
 }
 
-/// The way people write a day here, and not the way files have it.
-pub fn stamp_as_typed(stamp: Stamp) -> String {
-    let day = stamp.date.format("%d/%m/%Y");
-    match stamp.time {
-        Some(time) => format!("{day} {}", time.format("%H:%M")),
-        None => day.to_string(),
-    }
-}
-
-pub fn as_typed(range: DateRange) -> String {
-    match range.end {
-        Some(end) => format!("{} → {}", stamp_as_typed(range.start), stamp_as_typed(end)),
-        None => stamp_as_typed(range.start),
-    }
-}
-
 // ---------------------------------------------------------------- changing them
 
 /// Gives both ends of a range a time, or takes it away from them if the first has one.
@@ -86,7 +73,10 @@ fn time_toggled(range: DateRange) -> DateRange {
         None => NaiveTime::from_hms_opt(9, 0, 0),
     };
     DateRange {
-        start: Stamp { time, ..range.start },
+        start: Stamp {
+            time,
+            ..range.start
+        },
         end: range.end.map(|end| Stamp { time, ..end }),
     }
 }
@@ -95,7 +85,10 @@ fn time_toggled(range: DateRange) -> DateRange {
 fn end_toggled(range: DateRange) -> DateRange {
     let end = match range.end {
         Some(_) => None,
-        None => Some(Stamp { date: range.start.date + Days::new(1), ..range.start }),
+        None => Some(Stamp {
+            date: range.start.date + Days::new(1),
+            ..range.start
+        }),
     };
     DateRange { end, ..range }
 }
@@ -104,10 +97,17 @@ fn end_toggled(range: DateRange) -> DateRange {
 /// moves that.
 fn day_picked(range: Option<DateRange>, date: NaiveDate) -> DateRange {
     match range {
-        Some(DateRange { start, end: Some(end) }) if date >= start.date => {
-            DateRange { start, end: Some(Stamp { date, ..end }.max(start)) }
-        }
-        Some(DateRange { start, end }) => DateRange { start: Stamp { date, ..start }, end },
+        Some(DateRange {
+            start,
+            end: Some(end),
+        }) if date >= start.date => DateRange {
+            start,
+            end: Some(Stamp { date, ..end }.max(start)),
+        },
+        Some(DateRange { start, end }) => DateRange {
+            start: Stamp { date, ..start },
+            end,
+        },
         None => DateRange::on(Stamp::day(date)),
     }
 }
@@ -115,13 +115,24 @@ fn day_picked(range: Option<DateRange>, date: NaiveDate) -> DateRange {
 /// What dragging from one day to another makes of it.
 fn days_picked(range: Option<DateRange>, from: NaiveDate, to: NaiveDate) -> DateRange {
     let time = range.and_then(|range| range.start.time);
-    let until = range.and_then(|range| range.end).map_or(time, |end| end.time);
-    DateRange { start: Stamp { date: from, time }, end: Some(Stamp { date: to, time: until }) }
+    let until = range
+        .and_then(|range| range.end)
+        .map_or(time, |end| end.time);
+    DateRange {
+        start: Stamp { date: from, time },
+        end: Some(Stamp {
+            date: to,
+            time: until,
+        }),
+    }
 }
 
 /// With another time at its start or its end. Within one day, neither may pass the other.
 fn timed(range: DateRange, time: NaiveTime, at_end: bool) -> DateRange {
-    let set = |stamp: Stamp| Stamp { time: Some(time), ..stamp };
+    let set = |stamp: Stamp| Stamp {
+        time: Some(time),
+        ..stamp
+    };
     let mut range = range;
     if at_end {
         range.end = range.end.map(set);
@@ -194,7 +205,12 @@ pub fn open(
 ) -> Option<DatePicker> {
     let tell: Tell = Rc::new(tell);
     let main = MainThreadMarker::new()?;
-    let view = Picker::new(main, due, Weak::default(), (window.to_async(cx), tell.clone()));
+    let view = Picker::new(
+        main,
+        due,
+        Weak::default(),
+        (window.to_async(cx), tell.clone()),
+    );
     view.write(range);
     view.show(range);
     let options = PopoverOptions {
@@ -213,17 +229,17 @@ pub fn open(
 }
 
 impl DatePicker {
-    pub fn typed(&self) -> String {
+    pub fn typed(&self, _: &App) -> String {
         self.view.typed()
     }
 
     /// What goes with it, which may not have been told of yet.
-    pub fn due(&self) -> Option<Due> {
+    pub fn due(&self, _: &App) -> Option<Due> {
         self.view.ivars().due.get()
     }
 
     /// What goes with the date has changed.
-    pub fn show_due(&self, due: Option<Due>) {
+    pub fn show_due(&self, due: Option<Due>, _: &mut App) {
         if self.view.ivars().due.replace(due) != due {
             self.view.refresh(self.view.ivars().range.get());
         }
@@ -429,7 +445,11 @@ fn fill(button: &NSPopUpButton, entries: &[MenuEntry]) {
 }
 
 fn state(switch: &NSSwitch, on: bool) {
-    let to = if on { NSControlStateValueOn } else { NSControlStateValueOff };
+    let to = if on {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    };
     if switch.state() != to {
         switch.setState(to);
     }
@@ -439,7 +459,12 @@ impl Line {
     fn new(view: &Picker, name: &str) -> Self {
         let label = NSTextField::labelWithString(&NSString::from_str(name), view.mtm());
         view.addSubview(&label);
-        Self { name: label, switch: None, field: None, menu: None }
+        Self {
+            name: label,
+            switch: None,
+            field: None,
+            menu: None,
+        }
     }
 
     /// Lets VoiceOver say what a control is for.
@@ -463,7 +488,8 @@ impl Line {
 
     fn field(mut self, view: &Retained<Picker>) -> Self {
         let field = DateField::alloc(view.mtm()).set_ivars(Weak::from_retained(view));
-        let field: Retained<DateField> = unsafe { msg_send![super(field), initWithFrame: NSRect::ZERO] };
+        let field: Retained<DateField> =
+            unsafe { msg_send![super(field), initWithFrame: NSRect::ZERO] };
         field.setDatePickerStyle(NSDatePickerStyle::TextFieldAndStepper);
         field.setDatePickerElements(NSDatePickerElementFlags::HourMinute);
         self.add(view, &field, sel!(quireField:));
@@ -483,7 +509,8 @@ impl Line {
         let middle = |height: f64| top + ((LINE - height) / 2.).round();
         let name = self.name.fittingSize();
         self.name.setHidden(!shown);
-        self.name.setFrame(rect(MARGIN, middle(name.height), name.width, name.height));
+        self.name
+            .setFrame(rect(MARGIN, middle(name.height), name.width, name.height));
         let field = self.field.as_deref().map(|field| -> &NSView { field });
         let switch = self.switch.as_deref().map(|switch| -> &NSView { switch });
         let menu = self.menu.as_deref().map(|menu| -> &NSView { menu });
@@ -506,7 +533,11 @@ impl Line {
 
     fn show(&self, now: NaiveDateTime) {
         // What is being typed into it stays as it is.
-        if let Some(field) = self.field.as_ref().filter(|field| local(&field.dateValue()) != now) {
+        if let Some(field) = self
+            .field
+            .as_ref()
+            .filter(|field| local(&field.dateValue()) != now)
+        {
             field.setDateValue(&moment(now));
         }
     }
@@ -531,7 +562,7 @@ impl Picker {
         let target: &AnyObject = this.as_ref();
 
         let field = NSTextField::textFieldWithString(&NSString::new(), main);
-        field.setPlaceholderString(Some(&NSString::from_str("31/01/2026, or “tomorrow”")));
+        field.setPlaceholderString(Some(&NSString::from_str(&typing_hint())));
         // SAFETY: Both only point back weakly.
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*this))) };
         this.addSubview(&field);
@@ -563,11 +594,28 @@ impl Picker {
 
         let clear = unsafe {
             let title = NSString::from_str("Clear");
-            NSButton::buttonWithTitle_target_action(&title, Some(target), Some(sel!(quireClear:)), main)
+            NSButton::buttonWithTitle_target_action(
+                &title,
+                Some(target),
+                Some(sel!(quireClear:)),
+                main,
+            )
         };
         this.addSubview(&clear);
 
-        let parts = Parts { field, glass, days, end, time, from, until, rule, remind, repeat, clear };
+        let parts = Parts {
+            field,
+            glass,
+            days,
+            end,
+            time,
+            from,
+            until,
+            rule,
+            remind,
+            repeat,
+            clear,
+        };
         this.ivars().parts.set(parts).ok();
         this
     }
@@ -580,7 +628,10 @@ impl Picker {
             (sel!(insertBacktab:), DateEvent::Tabbed(false)),
             (sel!(cancelOperation:), DateEvent::Cancelled),
         ];
-        events.into_iter().find(|(name, _)| *name == command).map(|(_, event)| event)
+        events
+            .into_iter()
+            .find(|(name, _)| *name == command)
+            .map(|(_, event)| event)
     }
 
     /// Now that it is in a window, where a switch is less wide than before.
@@ -611,7 +662,11 @@ impl Picker {
     }
 
     fn typed(&self) -> String {
-        let field = self.ivars().parts.get().map(|parts| parts.field.stringValue().to_string());
+        let field = self
+            .ivars()
+            .parts
+            .get()
+            .map(|parts| parts.field.stringValue().to_string());
         field.unwrap_or_default().trim().to_owned()
     }
 
@@ -622,7 +677,10 @@ impl Picker {
 
     /// The date there is to change. Without one, it is today.
     fn range(&self) -> DateRange {
-        self.ivars().range.get().unwrap_or(DateRange::on(Stamp::today()))
+        self.ivars()
+            .range
+            .get()
+            .unwrap_or(DateRange::on(Stamp::today()))
     }
 
     /// Takes a date that was not typed.
@@ -651,7 +709,7 @@ impl Picker {
 
     fn write(&self, range: Option<DateRange>) {
         if let Some(parts) = self.ivars().parts.get() {
-            let text = range.map(as_typed).unwrap_or_default();
+            let text = range.map(DateRange::as_typed).unwrap_or_default();
             parts.field.setStringValue(&NSString::from_str(&text));
         }
     }
@@ -659,7 +717,9 @@ impl Picker {
     /// Has all but the field show a date.
     fn show(&self, range: Option<DateRange>) {
         let range = match self.owner() {
-            Some(_) => Some(DateRange::on(self.with_time(range.unwrap_or(self.range()).start))),
+            Some(_) => Some(DateRange::on(
+                self.with_time(range.unwrap_or(self.range()).start),
+            )),
             None => range,
         };
         self.ivars().range.set(range);
@@ -668,7 +728,11 @@ impl Picker {
         };
         let shown = self.range();
         let (start, end) = (shown.start, shown.end);
-        let mode = if end.is_some() { NSDatePickerMode::Range } else { NSDatePickerMode::Single };
+        let mode = if end.is_some() {
+            NSDatePickerMode::Range
+        } else {
+            NSDatePickerMode::Single
+        };
         if parts.days.datePickerMode() != mode {
             parts.days.setDatePickerMode(mode);
         }
@@ -677,7 +741,8 @@ impl Picker {
         let first = noon(start.date);
         let long = end.map_or(0., |end| noon(end.date).timeIntervalSinceDate(&first));
         // Setting it again would go back to its month from another that is looked at.
-        if local(&parts.days.dateValue()).date() != start.date || parts.days.timeInterval() != long {
+        if local(&parts.days.dateValue()).date() != start.date || parts.days.timeInterval() != long
+        {
             parts.days.setDateValue(&first);
             parts.days.setTimeInterval(long);
         }
@@ -694,7 +759,11 @@ impl Picker {
             (None, None) => "At",
         });
         for (line, stamp) in [(&parts.from, Some(start)), (&parts.until, end)] {
-            if let Some(Stamp { date, time: Some(time) }) = stamp {
+            if let Some(Stamp {
+                date,
+                time: Some(time),
+            }) = stamp
+            {
                 line.show(date.and_time(time));
             }
         }
@@ -724,7 +793,10 @@ impl Picker {
 
     /// The day of a reminder keeps its time if it is typed without one.
     fn with_time(&self, stamp: Stamp) -> Stamp {
-        Stamp { time: stamp.time.or(self.range().start.time), ..stamp }
+        Stamp {
+            time: stamp.time.or(self.range().start.time),
+            ..stamp
+        }
     }
 
     /// Opens another beside `button`, for the day to be reminded on.
@@ -733,7 +805,10 @@ impl Picker {
         let main = self.mtm();
         let owner = Weak::new(self);
         let view = Self::new(main, None, owner, self.ivars().tell.clone());
-        let range = Some(DateRange::on(Stamp { date: then.date(), time: Some(then.time()) }));
+        let range = Some(DateRange::on(Stamp {
+            date: then.date(),
+            time: Some(then.time()),
+        }));
         view.write(range);
         view.show(range);
         let controller = NSViewController::new(main);
@@ -752,7 +827,12 @@ impl Picker {
     }
 
     fn close_custom(&self) {
-        let popover = self.ivars().custom.borrow().as_ref().map(|(popover, _)| popover.clone());
+        let popover = self
+            .ivars()
+            .custom
+            .borrow()
+            .as_ref()
+            .map(|(popover, _)| popover.clone());
         if let Some(popover) = popover.filter(|popover| popover.isShown()) {
             popover.close();
             if let Some(window) = self.window() {
@@ -778,7 +858,11 @@ impl Picker {
         let due = self.ivars().due.get()?;
         let start = self.range().start;
         // One of its own begins as when the reminder would have come anyway.
-        let custom = due.remind.unwrap_or(Remind::Before(0)).when(start).map(Remind::At);
+        let custom = due
+            .remind
+            .unwrap_or(Remind::Before(0))
+            .when(start)
+            .map(Remind::At);
         let remind = timing::remind_menu(due.remind, start.time.is_some(), custom, |timing| timing);
         Some((remind, timing::repeat_menu(due.repeat, |timing| timing)))
     }
@@ -804,7 +888,9 @@ impl Picker {
         let own = parts.days.fittingSize();
         parts.days.setFrame(rect(0., 0., own.width, own.height));
         let (wide, high) = ((own.width * LARGER).round(), (own.height * LARGER).round());
-        parts.glass.setFrame(rect(((WIDTH - wide) / 2.).round(), top, wide, high));
+        parts
+            .glass
+            .setFrame(rect(((WIDTH - wide) / 2.).round(), top, wide, high));
         parts.glass.setBoundsSize(own);
         top += high + GAP / 2.;
 
@@ -818,7 +904,9 @@ impl Picker {
         let due = self.ivars().due.get();
         parts.rule.setHidden(due.is_none());
         if due.is_some() {
-            parts.rule.setFrame(rect(MARGIN, top + GAP / 2., WITHIN, 1.));
+            parts
+                .rule
+                .setFrame(rect(MARGIN, top + GAP / 2., WITHIN, 1.));
             top += GAP + 1.;
         }
         top = parts.remind.place(top, due.is_some());
@@ -829,7 +917,9 @@ impl Picker {
             return top + MARGIN - GAP / 2.;
         }
         let NSSize { width, height } = parts.clear.fittingSize();
-        parts.clear.setFrame(rect(WIDTH - MARGIN - width, top + GAP, width, height));
+        parts
+            .clear
+            .setFrame(rect(WIDTH - MARGIN - width, top + GAP, width, height));
         top + GAP + height + MARGIN
     }
 
@@ -839,7 +929,10 @@ impl Picker {
                 DateEvent::Picked => return self.keep_custom(),
                 // Only what was typed since is given up.
                 DateEvent::Cancelled => self.write(owner.custom().map(|then| {
-                    DateRange::on(Stamp { date: then.date(), time: Some(then.time()) })
+                    DateRange::on(Stamp {
+                        date: then.date(),
+                        time: Some(then.time()),
+                    })
                 })),
                 _ => {}
             }
@@ -865,7 +958,7 @@ mod tests {
     #[test]
     fn days_and_ranges_are_read_as_people_type_them() {
         let range = read("2026-03-01 → 2026-03-04").unwrap();
-        assert_eq!(as_typed(range), "01/03/2026 → 04/03/2026");
+        assert_eq!(DateRange::as_typed(range), "01/03/2026 → 04/03/2026");
         assert!(read("2026-03-04 → 2026-03-01").is_none());
         for text in [
             "2026-03-01/2026-03-04",
@@ -876,7 +969,7 @@ mod tests {
         ] {
             assert_eq!(read(text), Some(range), "{text}");
         }
-        assert_eq!(as_typed(read("01/03/2026").unwrap()), "01/03/2026");
+        assert_eq!(DateRange::as_typed(read("01/03/2026").unwrap()), "01/03/2026");
     }
 
     #[test]
@@ -884,9 +977,15 @@ mod tests {
         let today = Stamp::today().date;
         let tomorrow = Stamp::day(today + Days::new(1));
         assert_eq!(read(" Tomorrow "), Some(DateRange::on(tomorrow)));
-        let evening = Stamp { time: NaiveTime::from_hms_opt(18, 0, 0), ..tomorrow };
+        let evening = Stamp {
+            time: NaiveTime::from_hms_opt(18, 0, 0),
+            ..tomorrow
+        };
         assert_eq!(read("tomorrow 18:00"), Some(DateRange::on(evening)));
-        let range = DateRange { start: Stamp::day(today), end: Some(evening) };
+        let range = DateRange {
+            start: Stamp::day(today),
+            end: Some(evening),
+        };
         assert_eq!(read("today to tomorrow 18:00"), Some(range));
         assert_eq!(read("tomorrow evening"), None);
     }
@@ -895,42 +994,58 @@ mod tests {
     fn a_time_is_added_to_both_ends_and_taken_from_both() {
         for (plain, timed) in [
             ("01/03/2026", "01/03/2026 09:00"),
-            ("01/03/2026 → 04/03/2026", "01/03/2026 09:00 → 04/03/2026 09:00"),
+            (
+                "01/03/2026 → 04/03/2026",
+                "01/03/2026 09:00 → 04/03/2026 09:00",
+            ),
         ] {
             let with = time_toggled(read(plain).unwrap());
-            assert_eq!(as_typed(with), timed);
+            assert_eq!(DateRange::as_typed(with), timed);
             // What the field shows is read back as the same.
             assert_eq!(read(timed), Some(with));
-            assert_eq!(as_typed(time_toggled(with)), plain);
+            assert_eq!(DateRange::as_typed(time_toggled(with)), plain);
         }
     }
 
     #[test]
     fn a_click_moves_the_end_or_the_start() {
-        let picked = |range: &str, date: &str| as_typed(day_picked(read(range), day(date)));
+        let picked = |range: &str, date: &str| DateRange::as_typed(day_picked(read(range), day(date)));
         assert_eq!(picked("", "05/03/2026"), "05/03/2026");
         assert_eq!(picked("01/03/2026 18:00", "05/03/2026"), "05/03/2026 18:00");
         let range = "02/03/2026 → 04/03/2026";
         assert_eq!(picked(range, "09/03/2026"), "02/03/2026 → 09/03/2026");
         assert_eq!(picked(range, "02/03/2026"), "02/03/2026 → 02/03/2026");
         assert_eq!(picked(range, "01/03/2026"), "01/03/2026 → 04/03/2026");
-        let drawn = days_picked(read("01/03/2026 18:00"), day("05/03/2026"), day("07/03/2026"));
-        assert_eq!(as_typed(drawn), "05/03/2026 18:00 → 07/03/2026 18:00");
+        let drawn = days_picked(
+            read("01/03/2026 18:00"),
+            day("05/03/2026"),
+            day("07/03/2026"),
+        );
+        assert_eq!(DateRange::as_typed(drawn), "05/03/2026 18:00 → 07/03/2026 18:00");
     }
 
     #[test]
     fn an_end_comes_a_day_later_and_goes_again() {
         let with = end_toggled(read("31/03/2026 18:00").unwrap());
-        assert_eq!(as_typed(with), "31/03/2026 18:00 → 01/04/2026 18:00");
-        assert_eq!(as_typed(end_toggled(with)), "31/03/2026 18:00");
+        assert_eq!(DateRange::as_typed(with), "31/03/2026 18:00 → 01/04/2026 18:00");
+        assert_eq!(DateRange::as_typed(end_toggled(with)), "31/03/2026 18:00");
     }
 
     #[test]
     fn within_a_day_no_end_comes_before_its_start() {
         let range = read("01/03/2026 09:00 → 01/03/2026 10:00").unwrap();
         let at = |hour| NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
-        assert_eq!(as_typed(timed(range, at(12), false)), "01/03/2026 12:00 → 01/03/2026 12:00");
-        assert_eq!(as_typed(timed(range, at(8), true)), "01/03/2026 08:00 → 01/03/2026 08:00");
-        assert_eq!(as_typed(timed(range, at(11), true)), "01/03/2026 09:00 → 01/03/2026 11:00");
+        assert_eq!(
+            DateRange::as_typed(timed(range, at(12), false)),
+            "01/03/2026 12:00 → 01/03/2026 12:00"
+        );
+        assert_eq!(
+            DateRange::as_typed(timed(range, at(8), true)),
+            "01/03/2026 08:00 → 01/03/2026 08:00"
+        );
+        assert_eq!(
+            DateRange::as_typed(timed(range, at(11), true)),
+            "01/03/2026 09:00 → 01/03/2026 11:00"
+        );
     }
 }

@@ -1,39 +1,45 @@
 //! The settings: a sidebar with their pages and a field to find one by, and beside it what is on the page. All
 //! that is chosen there holds at once. They have a window of their own, but on GNOME are a dialog.
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
-    Image, ImageFormat, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
-    Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, size,
+    Image, ImageFormat, KeyDownEvent, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, WindowBounds, WindowOptions, canvas, div, img, point, prelude::*, px, size,
 };
 use gpui_component::TitleBar;
 use gpui_component::slider::{SliderEvent, SliderState};
 use native_theme_gpui::widgets::Slider;
+use quire_core::date::DateFormat;
 use quire_core::Color;
+use quire_core::settings::{Found, Page, find};
 
 use crate::controls::{Bar, button, scroll_bar, strong, text_box};
 use crate::dictionaries;
 use crate::field::{Field, FieldEvent};
 use crate::float::{self, Floating, Layer, Side, SurfaceAnchor, anchor};
-use crate::icon_picker::{self, IconEvent, IconPicker};
+use crate::icon_picker::{self, IconEvent, IconPicker, Kinds};
 use crate::keys::{CloseTab, CloseWindow, Escape, FindInPage};
 use crate::line::Face;
 use crate::menu::MenuEntry;
 use crate::page::icon;
 use crate::permissions::{self, Permissions};
-use crate::prefs::{Appearance, Prefs};
-use crate::settings_pages::{Found, Page, find};
+use crate::theme::Appearance;
+use crate::prefs::{Fill, Opening, Prefs, TileStyle};
+use crate::shell::Shell;
+use crate::shortcuts::{self, Shortcuts};
 use crate::theme::SystemColor;
-use crate::{about, controls, prefs, theme, updates};
+use crate::{about, controls, prefs, theme, themes, updates};
 
 const WIDTH: f32 = 860.;
 /// Enough for the longest page, unless the screen is too small for it.
-const HEIGHT: f32 = 760.;
+const HEIGHT: f32 = 980.;
 /// How many rows of the first page are above those for updates.
-const UPDATES: usize = 3;
+const UPDATES: usize = 7;
 const SIDEBAR: f32 = 230.;
 const BAR: f32 = 46.;
 /// Left free above and below the window on a small screen, for the panels of the desktop.
@@ -59,8 +65,13 @@ const PARTS: [(&str, &str, &str); 3] = [
 /// How large the pictures of the testers are.
 const PORTRAIT: f32 = 36.;
 
+/// Someone's name, page, and picture.
+type Person = (&'static str, &'static str, &'static str, &'static [u8]);
+
+const MAKER: Person = ("ben", "shoze.co", "https://shoze.co", include_bytes!("../../../assets/shozed.png"));
+
 /// Who tried it out before others did, with their pages and pictures.
-const TESTERS: [(&str, &str, &str, &[u8]); 4] = [
+const TESTERS: [Person; 4] = [
     (
         "Alex",
         "thealonealex.dev",
@@ -87,12 +98,65 @@ const TESTERS: [(&str, &str, &str, &[u8]); 4] = [
     ),
 ];
 
-/// The picture of a tester, round. What is behind it is for one that has no background of its own.
-fn portrait(index: usize) -> AnyElement {
-    static PICTURES: LazyLock<[Arc<Image>; TESTERS.len()]> =
-        LazyLock::new(|| TESTERS.map(|tester| Arc::new(Image::from_bytes(ImageFormat::Png, tester.3.to_vec()))));
-    let picture = img(PICTURES[index].clone()).size_full().rounded_full();
-    div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08)).child(picture).into_any_element()
+/// The pictures of those named here, round. What is behind one is for where it has no background of its own.
+fn portraits() -> impl Iterator<Item = AnyElement> {
+    static PICTURES: LazyLock<Vec<Arc<Image>>> = LazyLock::new(|| {
+        let people = std::iter::once(MAKER).chain(TESTERS);
+        people.map(|person| Arc::new(Image::from_bytes(ImageFormat::Png, person.3.to_vec()))).collect()
+    });
+    PICTURES.iter().map(|picture| {
+        let picture = img(picture.clone()).size_full().rounded_full();
+        let round = div().flex_none().size(px(PORTRAIT)).rounded_full().bg(theme::label().opacity(0.08));
+        round.child(picture).into_any_element()
+    })
+}
+
+/// What the entries of the menu for it stand for: two, a line, and then the colours.
+fn fill_at(index: usize) -> Fill {
+    match index {
+        0 => Fill::Usual,
+        1 => Fill::Nothing,
+        _ => index.checked_sub(3).and_then(|index| Color::ALL.get(index).copied()).map_or(Fill::Usual, Fill::Of),
+    }
+}
+
+/// What is new, and gets an icon.
+#[derive(Clone, Copy)]
+enum New {
+    Page,
+    /// Of a database.
+    Entry,
+}
+
+impl New {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Page => "New Pages",
+            Self::Entry => "New Database Entries",
+        }
+    }
+
+    fn icon(self, prefs: &mut Prefs) -> &mut Option<String> {
+        match self {
+            Self::Page => &mut prefs.icon,
+            Self::Entry => &mut prefs.row_icon,
+        }
+    }
+}
+
+/// Where there are more than enough themes.
+const THEMES: &str = "https://github.com/dexpota/kitty-themes";
+
+fn symbol(page: Page) -> &'static str {
+    match page {
+        Page::General => "gearshape",
+        Page::Sidebar => "sidebar.leading",
+        Page::Fonts => "textformat",
+        Page::Colors => "paintpalette",
+        Page::Shortcuts => "keyboard",
+        Page::Permissions => "checkmark.shield.fill",
+        Page::About => "info.circle",
+    }
 }
 
 pub struct SettingsView {
@@ -105,16 +169,25 @@ pub struct SettingsView {
     families: Vec<String>,
     mono: Vec<String>,
     icons: Option<IconPicker>,
+    /// What was wrong with the theme that was to be imported.
+    trouble: Option<SharedString>,
     /// The button that opens them.
-    icon_place: SurfaceAnchor,
+    icon_places: [SurfaceAnchor; 2],
     /// The colour that is being chosen, and whether for light or for dark.
     mixing: Option<(Color, Appearance, Floating)>,
     color_places: [[SurfaceAnchor; Color::ALL.len()]; 2],
     code_place: SurfaceAnchor,
+    fill_place: SurfaceAnchor,
     look_place: SurfaceAnchor,
+    dates_place: SurfaceAnchor,
+    opening_place: SurfaceAnchor,
+    style_place: SurfaceAnchor,
     font_places: [SurfaceAnchor; 3],
     permissions: Entity<Permissions>,
+    shortcuts: Entity<Shortcuts>,
     scroll: ScrollHandle,
+    /// Whether the row that was looked for is still to be brought into sight.
+    seeks: Rc<Cell<bool>>,
     focus: FocusHandle,
     _typing: Subscription,
 }
@@ -342,19 +415,18 @@ fn small() -> gpui::Div {
     div().text_size(px(if theme::adwaita() { 12.5 } else { 12. }))
 }
 
-/// What the sidebar of the app has large buttons for.
-fn draw_tiles() -> Vec<AnyElement> {
+/// What the sidebar has above the pages.
+fn draw_places() -> Vec<AnyElement> {
     let tiles = prefs::get().tiles;
-    let any = tiles.overviews || tiles.favorites;
     vec![
-        switch("large-overviews", "Large buttons for Calendar and Tasks", None, tiles.overviews, true, |prefs, on| {
-            prefs.tiles.overviews = on;
+        switch("show-home", "Home", None, tiles.home, true, |prefs, on| {
+            prefs.tiles.home = on;
         }),
-        switch("large-favourites", "Large buttons for Favourites", None, tiles.favorites, true, |prefs, on| {
-            prefs.tiles.favorites = on;
+        switch("show-calendar", "Calendar", None, tiles.calendar, true, |prefs, on| {
+            prefs.tiles.calendar = on;
         }),
-        switch("large-counts", "Numbers on large buttons", None, tiles.counts, any, |prefs, on| {
-            prefs.tiles.counts = on;
+        switch("show-tasks", "Tasks", None, tiles.tasks, true, |prefs, on| {
+            prefs.tiles.tasks = on;
         }),
     ]
 }
@@ -368,6 +440,22 @@ fn draw_spelling() -> AnyElement {
     };
     let on = there && prefs::get().spelling;
     switch("spelling", "Check spelling while typing", Some(more), on, there, |prefs, on| prefs.spelling = on)
+}
+
+fn draw_unused() -> AnyElement {
+    let clean = button("unused", "Clean Up…").on_click(|_, _, cx| Shell::clean_up(cx));
+    let what = small()
+        .text_color(theme::secondary())
+        .child("Moves files that nothing uses to the Bin");
+    let words = div().flex_1().min_w_0().child("Unused Attachments").child(what);
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .py(px(6.))
+        .child(words)
+        .child(clean)
+        .into_any_element()
 }
 
 fn draw_updates(cx: &App) -> Vec<AnyElement> {
@@ -422,19 +510,21 @@ fn credit(
         .into_any_element()
 }
 
-/// What the app is made with, and who tried it out.
+/// Who made the app and with what, and who tried it out.
 pub fn credits(mark: impl Fn(usize, Vec<AnyElement>) -> Vec<AnyElement>) -> gpui::Div {
     let parts = PARTS.map(|(name, what, place)| credit(None, name, what, "View on GitHub", place));
-    let mut index = 0..;
-    let testers = TESTERS.map(|(name, page, place, _)| {
-        credit(index.next().map(portrait), name, page, "Visit Website", place)
+    let mut people = std::iter::once(MAKER).chain(TESTERS).zip(portraits()).map(|((name, page, place, _), face)| {
+        credit(Some(face), name, page, "Visit Website", place)
     });
+    let maker = people.next().into_iter().collect();
+    let testers = people.collect();
     div()
         .flex()
         .flex_col()
         .gap(px(24.))
-        .child(section("Made With", mark(0, parts.into())))
-        .child(section("Early Testers", mark(PARTS.len(), testers.into())))
+        .child(section("Made By", mark(0, maker)))
+        .child(section("Made With", mark(1, parts.into())))
+        .child(section("Early Testers", mark(1 + PARTS.len(), testers)))
 }
 
 /// A row that says what is chosen, and opens a menu to choose something else. On GNOME the whole row does.
@@ -497,6 +587,8 @@ impl SettingsView {
         });
         let permissions = cx.new(|cx| Permissions::new(window, cx));
         cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
+        let shortcuts = cx.new(|_| Shortcuts::default());
+        cx.observe(&shortcuts, |_, _, cx| cx.notify()).detach();
         Self {
             page,
             found: None,
@@ -504,14 +596,21 @@ impl SettingsView {
             families: prefs::families(false, cx),
             mono: prefs::families(true, cx),
             icons: None,
-            icon_place: SurfaceAnchor::new(),
+            trouble: None,
+            icon_places: std::array::from_fn(|_| SurfaceAnchor::new()),
             mixing: None,
             color_places: std::array::from_fn(|_| std::array::from_fn(|_| SurfaceAnchor::new())),
             code_place: SurfaceAnchor::new(),
+            fill_place: SurfaceAnchor::new(),
             look_place: SurfaceAnchor::new(),
+            dates_place: SurfaceAnchor::new(),
+            opening_place: SurfaceAnchor::new(),
+            style_place: SurfaceAnchor::new(),
             font_places: Default::default(),
             permissions,
+            shortcuts,
             scroll: ScrollHandle::new(),
+            seeks: Rc::default(),
             focus: cx.focus_handle(),
             _typing: typing,
         }
@@ -523,17 +622,9 @@ impl SettingsView {
             self.icons = None;
             self.mixing = None;
         }
-        // What is last on a page may not be seen at first.
-        let last = match page {
-            Page::General => UPDATES,
-            Page::About => PARTS.len(),
-            _ => usize::MAX,
-        };
-        if found.is_some_and(|row| row >= last) {
-            self.scroll.scroll_to_bottom();
-        } else {
-            self.scroll.set_offset(point(px(0.), px(0.)));
-        }
+        self.shortcuts.update(cx, |shortcuts, cx| shortcuts.stop(cx));
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.seeks.set(found.is_some());
         (self.page, self.found) = (page, found);
         self.search.update(cx, |search, cx| search.set_text("", cx));
         window.focus(&self.focus, cx);
@@ -566,9 +657,32 @@ impl SettingsView {
                 return row;
             }
             let shade = theme::accent().opacity(0.16);
-            div().mx(px(-8.)).px(px(8.)).rounded(theme::corner()).bg(shade).child(row).into_any_element()
+            div()
+                .relative()
+                .mx(px(-8.))
+                .px(px(8.))
+                .rounded(theme::corner())
+                .bg(shade)
+                .child(self.seeker())
+                .child(row)
+                .into_any_element()
         };
         rows.into_iter().enumerate().map(mark).collect()
+    }
+
+    /// Brings the row into sight that this is in. How far down it is, is only known once it is drawn.
+    fn seeker(&self) -> impl IntoElement + use<> {
+        let (seeks, scroll) = (self.seeks.clone(), self.scroll.clone());
+        let seek = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            let sight = scroll.bounds();
+            if !seeks.replace(false) || bounds.bottom() <= sight.bottom() {
+                return;
+            }
+            let down = bounds.center().y - sight.center().y;
+            scroll.set_offset(scroll.offset() - point(px(0.), down));
+            window.on_next_frame(|window, _| window.refresh());
+        };
+        canvas(seek, |_, _, _, _| ()).absolute().inset_0()
     }
 
     fn draw_font(&self, face: Face) -> AnyElement {
@@ -622,7 +736,7 @@ impl SettingsView {
         let sample = div().flex().pt(px(2.)).child(
             div()
                 .px(px(3.))
-                .bg(theme::inset())
+                .when_some(theme::code_fill(), |sample, fill| sample.bg(fill))
                 .font_family(prefs::font(Face::Mono))
                 .text_size(px(12.))
                 .text_color(own.map_or(theme::label(), theme::ink))
@@ -690,13 +804,13 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn toggle_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_icons(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
         if self.icons.take().is_some() {
             return;
         }
-        let current = prefs::get().icon.clone();
+        let current = new.icon(&mut (*prefs::get()).clone()).clone();
         let view = cx.weak_entity();
-        let place = self.icon_place.clone();
+        let place = self.icon_places[new as usize].clone();
         let tell = move |event: &IconEvent, _: &mut Window, cx: &mut App| {
             let icon = match event {
                 IconEvent::Picked { icon, .. } => Some(Some(icon.clone())),
@@ -704,7 +818,7 @@ impl SettingsView {
                 _ => None,
             };
             if let Some(icon) = icon {
-                prefs::change(cx, |prefs| prefs.icon = icon);
+                prefs::change(cx, |prefs| *new.icon(prefs) = icon);
             }
             let done = !matches!(event, IconEvent::Picked { done: false, .. });
             view.update(cx, |view, cx| {
@@ -715,26 +829,77 @@ impl SettingsView {
             })
             .ok();
         };
-        self.icons = Some(icon_picker::open(&place, current, false, window, cx, tell));
+        self.icons = icon_picker::open(&place, current, Kinds::Signs, window, cx, tell);
         cx.notify();
     }
 
-    fn draw_icon(&self, cx: &Context<Self>) -> AnyElement {
-        let own = prefs::get().icon.clone();
+    fn draw_code_fill(&self) -> AnyElement {
+        let own = prefs::get().code_fill;
+        let entries = move |_: &App| {
+            let first = [Fill::Usual, Fill::Nothing].map(|fill| MenuEntry::item(fill.label()).checked(own == fill));
+            let colors = Color::ALL.map(|color| {
+                let entry = MenuEntry::item(color.label()).dot(theme::ink(color));
+                entry.checked(own == Fill::Of(color))
+            });
+            first.into_iter().chain([MenuEntry::separator()]).chain(colors).collect()
+        };
+        let act = |index: usize, _: &mut Window, cx: &mut App| {
+            prefs::change(cx, |prefs| prefs.code_fill = fill_at(index));
+        };
+        let text = div().child("Background");
+        choice_row("code-fill", text, own.label().into(), (true, true), &self.fill_place, entries, act)
+    }
+
+    fn draw_themes(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let browse = button("themes-browse", "Browse…").on_click(|_, _, cx| cx.open_url(THEMES));
+        let import = button("themes-import", "Import…").on_click(cx.listener(|view, _, _, cx| view.import(cx)));
+        let what: SharedString = match &self.trouble {
+            Some(trouble) => trouble.clone(),
+            None => "Colours for light or dark, from a .conf file".into(),
+        };
+        let what = div().text_size(px(12.)).text_color(theme::secondary()).child(what);
+        let words = div().flex_1().min_w_0().child("Kitty Themes").child(what);
+        let row = div().flex().items_center().gap_3().py(px(6.)).child(words).child(browse).child(import);
+        vec![row.into_any_element()]
+    }
+
+    fn import(&mut self, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok(Ok(Some(paths))) = asked.await else {
+                return;
+            };
+            let trouble = themes::import(paths, cx).await;
+            view.update(cx, |view, cx| {
+                view.trouble = trouble.map(Into::into);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn draw_icon(&self, new: New, cx: &Context<Self>) -> AnyElement {
+        let own = new.icon(&mut (*prefs::get()).clone()).clone();
         let shown = match &own {
             // Only a picture would need the folder, and that cannot be chosen here.
             Some(own) => icon(own, Path::new(""), px(20.)),
             None => theme::symbol("doc.text", px(16.), SystemColor::SecondaryLabel),
         };
-        let button = button("icon", if own.is_some() { "Change…" } else { "Choose…" })
-            .on_click(cx.listener(|view, _, window, cx| view.toggle_icons(window, cx)));
+        let button = button(new.title(), if own.is_some() { "Change…" } else { "Choose…" })
+            .on_click(cx.listener(move |view, _, window, cx| view.toggle_icons(new, window, cx)));
         let control = div()
             .flex()
             .items_center()
             .gap_3()
             .child(shown)
-            .child(anchor(&self.icon_place, button));
-        row("Icon", control).into_any_element()
+            .child(anchor(&self.icon_places[new as usize], button));
+        row(new.title(), control).into_any_element()
     }
 
     fn draw_look(&self) -> AnyElement {
@@ -749,7 +914,67 @@ impl SettingsView {
             let appearance = APPEARANCES.get(index).copied().flatten();
             prefs::change(cx, |prefs| prefs.appearance = appearance);
         };
-        choice_row("appearance", "Theme", LOOKS[look].into(), (true, true), &self.look_place, entries, choose)
+        choice_row("appearance", "Theme", LOOKS[look].into(), (true, false), &self.look_place, entries, choose)
+    }
+
+    /// How days are written, each shown with one that cannot be taken for a month.
+    fn draw_dates(&self) -> AnyElement {
+        let own = prefs::get().dates;
+        let entries = move |_: &App| {
+            let entry = |format: DateFormat| MenuEntry::item(format.sample()).checked(format == own);
+            DateFormat::ALL.map(entry).into()
+        };
+        let choose = |index: usize, _: &mut Window, cx: &mut App| {
+            let format = DateFormat::ALL.get(index).copied().unwrap_or_default();
+            prefs::change(cx, |prefs| prefs.dates = format);
+        };
+        let (chosen, place) = (own.sample().into(), &self.dates_place);
+        choice_row("date-format", "Date format", chosen, (false, true), place, entries, choose)
+    }
+
+    /// What there is to see in a new window.
+    fn draw_opening(&self) -> AnyElement {
+        let own = prefs::get().opening;
+        let entries = move |_: &App| {
+            let entry = |opening: Opening| MenuEntry::item(opening.label()).checked(opening == own);
+            Opening::ALL.map(entry).into()
+        };
+        let choose = |index: usize, _: &mut Window, cx: &mut App| {
+            let opening = Opening::ALL.get(index).copied().unwrap_or_default();
+            prefs::change(cx, |prefs| prefs.opening = opening);
+        };
+        let (chosen, place) = (own.label().into(), &self.opening_place);
+        choice_row("opening", "Quire opens with", chosen, (true, true), place, entries, choose)
+    }
+
+    /// What the sidebar of the app has large buttons for.
+    fn draw_tiles(&self) -> Vec<AnyElement> {
+        let tiles = prefs::get().tiles;
+        let any = tiles.has_large() || tiles.favorites;
+        let entries = move |_: &App| {
+            let entry = |style: TileStyle| MenuEntry::item(style.label()).checked(style == tiles.style);
+            TileStyle::ALL.map(entry).into()
+        };
+        let choose = |index: usize, _: &mut Window, cx: &mut App| {
+            let style = TileStyle::ALL.get(index).copied().unwrap_or_default();
+            prefs::change(cx, |prefs| prefs.tiles.style = style);
+        };
+        let (chosen, place) = (tiles.style.label().into(), &self.style_place);
+        vec![
+            switch("large-overviews", "Large buttons for Home, Calendar and Tasks", None, tiles.has_large(), tiles.has_any(), |prefs, on| {
+                prefs.tiles.overviews = on;
+            }),
+            switch("large-favourites", "Large buttons for Favourites", None, tiles.favorites, true, |prefs, on| {
+                prefs.tiles.favorites = on;
+            }),
+            choice_row("large-style", "Style of large buttons", chosen, (false, false), place, entries, choose),
+            switch("large-counts", "Numbers on large buttons", None, tiles.counts, any, |prefs, on| {
+                prefs.tiles.counts = on;
+            }),
+            switch("large-next", "Next event on the Home button", None, tiles.next, tiles.has_large() && tiles.home, |prefs, on| {
+                prefs.tiles.next = on;
+            }),
+        ]
     }
 
     fn draw_about(&self) -> AnyElement {
@@ -769,12 +994,17 @@ impl SettingsView {
     fn draw_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let sections = match self.page {
             Page::General => vec![
-                section("Appearance", self.mark(0, vec![self.draw_look()])).into_any_element(),
-                section("New Pages", self.mark(1, vec![self.draw_icon(cx)])).into_any_element(),
-                section("Writing", self.mark(2, vec![draw_spelling()])).into_any_element(),
+                section("Appearance", self.mark(0, vec![self.draw_look(), self.draw_dates()])).into_any_element(),
+                section("Opening", self.mark(2, vec![self.draw_opening()])).into_any_element(),
+                section("Icons", self.mark(3, vec![self.draw_icon(New::Page, cx), self.draw_icon(New::Entry, cx)])).into_any_element(),
+                section("Writing", self.mark(5, vec![draw_spelling()])).into_any_element(),
+                section("Attachments", self.mark(6, vec![draw_unused()])).into_any_element(),
                 section("Updates", self.mark(UPDATES, draw_updates(cx))).into_any_element(),
             ],
-            Page::Sidebar => vec![group(self.mark(0, draw_tiles())).into_any_element()],
+            Page::Sidebar => vec![
+                section("Show in Sidebar", self.mark(0, draw_places())).into_any_element(),
+                section("Large Buttons", self.mark(3, self.draw_tiles())).into_any_element(),
+            ],
             Page::Fonts => {
                 let fonts = [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));
                 vec![section("Fonts of Pages", self.mark(0, fonts.into())).into_any_element()]
@@ -783,8 +1013,20 @@ impl SettingsView {
                 let colors = self.draw_colors(cx);
                 vec![
                     group(self.mark(0, vec![colors])).into_any_element(),
-                    section("Inline Code", self.mark(1, vec![self.draw_code()])).into_any_element(),
+                    section("Inline Code", self.mark(1, vec![self.draw_code(), self.draw_code_fill()])).into_any_element(),
+                    section("Colour Theme", self.mark(3, self.draw_themes(cx))).into_any_element(),
                 ]
+            }
+            Page::Shortcuts => {
+                let first = shortcuts::first_rows(&self.shortcuts, cx);
+                let mut before = first.len();
+                let mut sections = vec![group(self.mark(0, first)).into_any_element()];
+                for (title, rows) in shortcuts::groups(&self.shortcuts, cx) {
+                    let count = rows.len();
+                    sections.push(section(title, self.mark(before, rows)).into_any_element());
+                    before += count;
+                }
+                sections
             }
             Page::Permissions => {
                 let rows = permissions::rows(&self.permissions, cx);
@@ -799,8 +1041,8 @@ impl SettingsView {
     /// A row of the sidebar: a page, or a setting that was found, with the page that it is on.
     fn draw_side_row(&self, index: usize, found: Found, cx: &Context<Self>) -> AnyElement {
         let (chosen, symbol) = match found {
-            Found::Page(page) => (page == self.page && self.search.read(cx).text().is_empty(), page.symbol()),
-            _ => (false, found.place().map_or("magnifyingglass", Page::symbol)),
+            Found::Page(page) => (page == self.page && self.search.read(cx).text().is_empty(), symbol(page)),
+            _ => (false, found.place().map_or("magnifyingglass", symbol)),
         };
         let look = theme::look();
         let (fill, over, pressed) = look.side_row(chosen);

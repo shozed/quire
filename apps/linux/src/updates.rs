@@ -16,13 +16,17 @@ use gpui::{App, AsyncApp, Global};
 use serde_json::Value as Json;
 
 use crate::ask::{self, Trouble};
-use crate::{linux, prefs, settings};
+use crate::{linux, prefs};
 
 const RELEASES: &str = "https://api.github.com/repos/shozed/quire/releases?per_page=50";
 /// The public half of the key, in Base64. The other is only where Quire is released.
 const KEY: &str = include_str!("../../../scripts/update-key.pub");
 /// What the files for this kind of computer are called in a release. The signature of each is beside it.
-const FILE: &str = if cfg!(target_arch = "aarch64") { "quire-linux-arm64" } else { "quire-linux-x64" };
+const FILE: &str = if cfg!(target_arch = "aarch64") {
+    "quire-linux-arm64"
+} else {
+    "quire-linux-x64"
+};
 const SIGNATURE: &str = ".sig";
 const OWN: &str = env!("CARGO_PKG_VERSION");
 /// Of this Quire, as people see it.
@@ -51,9 +55,15 @@ impl Source {
     /// A build that is being worked on can be told of another, to try this out.
     fn own() -> Option<Self> {
         if cfg!(debug_assertions) {
-            return Some(Self { feed: env::var("QUIRE_FEED").ok()?, key: env::var("QUIRE_KEY").ok()? });
+            return Some(Self {
+                feed: env::var("QUIRE_FEED").ok()?,
+                key: env::var("QUIRE_KEY").ok()?,
+            });
         }
-        Some(Self { feed: RELEASES.into(), key: KEY.into() })
+        Some(Self {
+            feed: RELEASES.into(),
+            key: KEY.into(),
+        })
     }
 }
 
@@ -62,6 +72,8 @@ impl Source {
 enum Kind {
     Rpm,
     Pacman,
+    /// Of Debian, Ubuntu and those made from them.
+    Deb,
     /// Only the program, in a folder of the person.
     Alone,
 }
@@ -77,6 +89,10 @@ impl Kind {
         if linux::said("pacman", &["-Qqo", path]).as_deref() == Some("quire") {
             return Some(Self::Pacman);
         }
+        // It says `quire: /usr/bin/quire`.
+        if linux::said("dpkg-query", &["-S", path]).is_some_and(|said| said.starts_with("quire:")) {
+            return linux::program("apt-get").map(|_| Self::Deb);
+        }
         let trial = own.with_file_name(format!(".quire-{}", quire_core::fresh_id()));
         let free = fs::write(&trial, "").is_ok();
         fs::remove_file(&trial).ok();
@@ -87,6 +103,7 @@ impl Kind {
         let end = match self {
             Self::Rpm => ".rpm",
             Self::Pacman => ".pkg.tar.zst",
+            Self::Deb => ".deb",
             Self::Alone => "",
         };
         format!("{FILE}{end}")
@@ -144,15 +161,29 @@ pub fn start(cx: &mut App) {
     cx.spawn(async move |cx| {
         let place = own.clone();
         // Asking the system for it takes a moment.
-        let Some(kind) = cx.background_executor().spawn(async move { Kind::of(&place) }).await else {
+        let Some(kind) = cx
+            .background_executor()
+            .spawn(async move { Kind::of(&place) })
+            .await
+        else {
             return;
         };
         cx.update(|cx| {
             let (doing, ready, declined) = (Doing::Nothing, None, None);
-            cx.set_global(Updates { source, own, kind, doing, ready, declined, restart: false });
+            cx.set_global(Updates {
+                source,
+                own,
+                kind,
+                doing,
+                ready,
+                declined,
+                restart: false,
+            });
             cx.refresh_windows();
         });
-        cx.background_executor().timer(if at_once { AT_ONCE } else { SOON }).await;
+        cx.background_executor()
+            .timer(if at_once { AT_ONCE } else { SOON })
+            .await;
         loop {
             if prefs::get().updates.check && (at_once || is_due(last(), SystemTime::now())) {
                 look(false, cx).await;
@@ -170,14 +201,21 @@ fn is_due(last: Option<SystemTime>, now: SystemTime) -> bool {
 }
 
 fn last() -> Option<SystemTime> {
-    let seconds = fs::read_to_string(settings::home()?.join(LAST)).ok()?.trim().parse().ok()?;
+    let seconds = fs::read_to_string(quire_core::system::home()?.join(LAST))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
 fn remember_look() {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    if let Some(home) = settings::home() {
-        let written = fs::create_dir_all(&home).and_then(|()| fs::write(home.join(LAST), now.as_secs().to_string()));
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    if let Some(home) = quire_core::system::home() {
+        let written = fs::create_dir_all(&home)
+            .and_then(|()| fs::write(home.join(LAST), now.as_secs().to_string()));
         if let Err(error) = written {
             eprintln!("could not remember when updates were looked for: {error}");
         }
@@ -191,12 +229,14 @@ pub fn are_there(cx: &App) -> bool {
 
 /// Whether they can be installed without anybody being asked, which packages of the system cannot.
 pub fn are_quiet(cx: &App) -> bool {
-    cx.try_global::<Updates>().is_some_and(|updates| updates.kind == Kind::Alone)
+    cx.try_global::<Updates>()
+        .is_some_and(|updates| updates.kind == Kind::Alone)
 }
 
 /// Whether one can look for them now, and not while that is going on.
 pub fn can_check(cx: &App) -> bool {
-    cx.try_global::<Updates>().is_some_and(|updates| updates.doing == Doing::Nothing)
+    cx.try_global::<Updates>()
+        .is_some_and(|updates| updates.doing == Doing::Nothing)
 }
 
 /// What is going on, if anything is.
@@ -206,7 +246,9 @@ pub fn status(cx: &App) -> Option<String> {
         (Doing::Looking, _) => Some("Looking for updates…".into()),
         (Doing::Getting(version), _) => Some(format!("Getting {version}…")),
         (Doing::Installing(version), _) => Some(format!("Installing {version}…")),
-        (Doing::Nothing, Some((version, _))) => Some(format!("{version} is there when Quire is next opened")),
+        (Doing::Nothing, Some((version, _))) => {
+            Some(format!("{version} is there when Quire is next opened"))
+        }
         (Doing::Asking, _) | (Doing::Nothing, None) => None,
     }
 }
@@ -237,7 +279,10 @@ async fn look(asked: bool, cx: &mut AsyncApp) {
     };
     set(Doing::Looking, cx);
     let feed = source.feed.clone();
-    let found = cx.background_executor().spawn(async move { newest(&feed, &kind.file()) }).await;
+    let found = cx
+        .background_executor()
+        .spawn(async move { newest(&feed, &kind.file()) })
+        .await;
     set(Doing::Nothing, cx);
     let release = match found {
         Ok(Some(release)) => release,
@@ -252,7 +297,10 @@ async fn look(asked: bool, cx: &mut AsyncApp) {
     let version = release.version.clone();
     let (is_ready, is_declined) = cx.update(|cx| {
         let updates = cx.global::<Updates>();
-        let ready = updates.ready.as_ref().is_some_and(|(ready, _)| *ready == version);
+        let ready = updates
+            .ready
+            .as_ref()
+            .is_some_and(|(ready, _)| *ready == version);
         (ready, updates.declined.as_ref() == Some(&version))
     });
     if !asked && (is_ready || is_declined) {
@@ -277,12 +325,18 @@ async fn look(asked: bool, cx: &mut AsyncApp) {
     }
     if !is_ready {
         set(Doing::Getting(version.clone()), cx);
-        let got = cx.background_executor().spawn(async move { get(&release, &source.key) }).await;
+        let got = cx
+            .background_executor()
+            .spawn(async move { get(&release, &source.key) })
+            .await;
         set(Doing::Nothing, cx);
         match got {
             Ok(new) if kind != Kind::Alone => {
                 set(Doing::Installing(version), cx);
-                let done = cx.background_executor().spawn(async move { hand_over(&new, kind) }).await;
+                let done = cx
+                    .background_executor()
+                    .spawn(async move { hand_over(&new, kind) })
+                    .await;
                 set(Doing::Nothing, cx);
                 match done {
                     Ok(true) => cx.update(|cx| {
@@ -292,7 +346,9 @@ async fn look(asked: bool, cx: &mut AsyncApp) {
                     }),
                     // Whoever did not give the password knows.
                     Ok(false) => {}
-                    Err(error) => fail("Quire could not install the update.", error, true, cx).await,
+                    Err(error) => {
+                        fail("Quire could not install the update.", error, true, cx).await
+                    }
                 }
                 return;
             }
@@ -301,7 +357,9 @@ async fn look(asked: bool, cx: &mut AsyncApp) {
                 cx.global_mut::<Updates>().ready = Some((version, Some(new)));
                 cx.refresh_windows();
             }),
-            Err(error) => return fail("Quire could not get the update.", error, !quietly, cx).await,
+            Err(error) => {
+                return fail("Quire could not get the update.", error, !quietly, cx).await;
+            }
         }
     }
     if quietly {
@@ -313,7 +371,15 @@ async fn look(asked: bool, cx: &mut AsyncApp) {
             cx.global_mut::<Updates>().restart = true;
             cx.quit();
         }),
-        Err(error) => fail("Quire could not install the update.", error.to_string(), true, cx).await,
+        Err(error) => {
+            fail(
+                "Quire could not install the update.",
+                error.to_string(),
+                true,
+                cx,
+            )
+            .await
+        }
     }
 }
 
@@ -410,21 +476,29 @@ fn choose(releases: &Json, own: &str, file: &str) -> Option<Release> {
         };
         let found = Release {
             version: tag.trim_start_matches('v').to_owned(),
-            notes: release["body"].as_str().unwrap_or_default().trim().to_owned(),
+            notes: release["body"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
             file: asset(file)?,
             signature: asset(&format!("{file}{SIGNATURE}"))?,
         };
         Some((version, found))
     });
-    releases.min_by_key(|(version, _)| Reverse(version.clone())).map(|(_, release)| release)
+    releases
+        .min_by_key(|(version, _)| Reverse(version.clone()))
+        .map(|(_, release)| release)
 }
 
 fn newest(feed: &str, file: &str) -> Result<Option<Release>, String> {
     let folder = folder()?;
     let to = folder.join("releases.json");
-    let read = fetch(feed, &to, 8 << 20).and_then(|()| fs::read(&to).map_err(|error| error.to_string()));
+    let read =
+        fetch(feed, &to, 8 << 20).and_then(|()| fs::read(&to).map_err(|error| error.to_string()));
     fs::remove_dir_all(&folder).ok();
-    let releases: Json = serde_json::from_slice(&read?).map_err(|_| "GitHub answered something else")?;
+    let releases: Json =
+        serde_json::from_slice(&read?).map_err(|_| "GitHub answered something else")?;
     Ok(choose(&releases, OWN, file))
 }
 
@@ -463,24 +537,44 @@ fn folder() -> Result<PathBuf, String> {
 }
 
 fn fetch(from: &str, to: &Path, most: u64) -> Result<(), String> {
-    let safe = if cfg!(debug_assertions) { "=http,https" } else { "=https" };
+    let safe = if cfg!(debug_assertions) {
+        "=http,https"
+    } else {
+        "=https"
+    };
     let mut command = Command::new("curl");
     command
         .args(["--silent", "--show-error", "--fail", "--location"])
         .args(["--proto", safe, "--proto-redir", safe])
-        .args(["--connect-timeout", "20", "--max-time", "900", "--max-filesize", &most.to_string()])
+        .args([
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "900",
+            "--max-filesize",
+            &most.to_string(),
+        ])
         .arg("--output")
         .arg(to)
         .args(["--url", from])
         .stdin(Stdio::null());
-    let done = command.output().map_err(|error| format!("curl could not be started: {error}"))?;
+    let done = command
+        .output()
+        .map_err(|error| format!("curl could not be started: {error}"))?;
     if done.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&done.stderr);
-    let said = said.lines().next().unwrap_or("curl failed").trim_start_matches("curl: ").to_owned();
+    let said = said
+        .lines()
+        .next()
+        .unwrap_or("curl failed")
+        .trim_start_matches("curl: ")
+        .to_owned();
     // With the number of the error before it.
-    Err(said.split_once(") ").map_or(said.clone(), |(_, what)| what.to_owned()))
+    Err(said
+        .split_once(") ")
+        .map_or(said.clone(), |(_, what)| what.to_owned()))
 }
 
 /// Fetches a release. What is not signed as it should be is thrown away.
@@ -488,14 +582,21 @@ fn get(release: &Release, key: &str) -> Result<PathBuf, String> {
     let folder = folder()?;
     let got = (|| {
         // The system goes by the end of the name of a package.
-        let name = release.file.rsplit('/').next().filter(|name| name.starts_with(FILE)).unwrap_or(FILE);
+        let name = release
+            .file
+            .rsplit('/')
+            .next()
+            .filter(|name| name.starts_with(FILE))
+            .unwrap_or(FILE);
         let (new, signature) = (folder.join(name), folder.join("signature"));
         fetch(&release.signature, &signature, 4 << 10)?;
         fetch(&release.file, &new, 512 << 20)?;
         let signature = fs::read_to_string(&signature).map_err(|error| error.to_string())?;
         let all = fs::read(&new).map_err(|error| error.to_string())?;
         if !is_signed(&all, &signature, key) {
-            return Err("it is not signed with the key of Quire, so it may not be from there".into());
+            return Err(
+                "it is not signed with the key of Quire, so it may not be from there".into(),
+            );
         }
         Ok(new)
     })();
@@ -552,19 +653,28 @@ fn hand_over(package: &Path, kind: Kind) -> Result<bool, String> {
     let mut command = Command::new("pkexec");
     match kind {
         Kind::Pacman => command.args(["pacman", "-U", "--noconfirm"]),
+        // Another may be at it, such as what installs updates of the system by itself.
+        Kind::Deb => command.args(["apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=60"]),
         _ => command.args(["dnf", "install", "-y"]),
     };
     let done = command.arg(package).stdin(Stdio::null()).output();
     if let Some(folder) = package.parent() {
         fs::remove_dir_all(folder).ok();
     }
-    let done = done.map_err(|error| format!("pkexec, which asks for the password, could not be started: {error}"))?;
+    let done = done.map_err(|error| {
+        format!("pkexec, which asks for the password, could not be started: {error}")
+    })?;
     let said = String::from_utf8_lossy(&done.stderr);
     match done.status.code() {
         Some(0) => Ok(true),
         Some(126) => Ok(false),
         // The last of it says what went wrong.
-        _ => Err(said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("The system did not say why").into()),
+        _ => Err(said
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("The system did not say why")
+            .into()),
     }
 }
 
@@ -598,18 +708,31 @@ mod tests {
             release("nightly", &both),
         ]);
         let found = choose(&all, "2027.1.17", &file).unwrap();
-        assert_eq!((found.version.as_str(), found.notes.as_str()), ("2027.2.10", "- One"));
+        assert_eq!(
+            (found.version.as_str(), found.notes.as_str()),
+            ("2027.2.10", "- One")
+        );
         assert_eq!(found.file, format!("https://x/2027.2.10/{file}"));
         // Nothing there is for one that came in another way.
         assert_eq!(choose(&all, "2027.1.17", &other), None);
         assert_eq!(choose(&all, "2027.2.10", &file), None);
-        assert_eq!(choose(&json!({ "message": "not found" }), "2027.1.17", &file), None);
+        assert_eq!(
+            choose(&json!({ "message": "not found" }), "2027.1.17", &file),
+            None
+        );
         // Versions had the whole year once. 27.1 is there for them as 2027.1.23, in the repository they look in.
         assert!(choose(&json!([release("2027.1.23", &both)]), "2027.1.22", &file).is_some());
-        let all = json!([release("27.1.10", &both), release("27.1.9", &both), release("27.1", &both)]);
+        let all = json!([
+            release("27.1.10", &both),
+            release("27.1.9", &both),
+            release("27.1", &both)
+        ]);
         assert_eq!(choose(&all, "27.1.0", &file).unwrap().version, "27.1.10");
         assert_eq!(choose(&all, "27.1.10", &file), None);
-        assert_eq!(choose(&json!([release("27.1", &both)]), "27.1.0", &file), None);
+        assert_eq!(
+            choose(&json!([release("27.1", &both)]), "27.1.0", &file),
+            None
+        );
     }
 
     #[test]
@@ -634,9 +757,14 @@ mod tests {
         let base = |all: &[u8]| {
             let mut text = String::new();
             for part in all.chunks(3) {
-                let held = part.iter().fold(0_u32, |held, byte| held << 8 | u32::from(*byte)) << (8 * (3 - part.len()));
+                let held = part
+                    .iter()
+                    .fold(0_u32, |held, byte| held << 8 | u32::from(*byte))
+                    << (8 * (3 - part.len()));
                 for place in 0..=part.len() {
-                    text.push(char::from(letters[(held >> (18 - 6 * place)) as usize & 63]));
+                    text.push(char::from(
+                        letters[(held >> (18 - 6 * place)) as usize & 63],
+                    ));
                 }
             }
             text
@@ -658,7 +786,10 @@ mod tests {
         fs::write(&new, "new").unwrap();
         put(&new, &own).unwrap();
         assert_eq!(fs::read_to_string(&own).unwrap(), "new");
-        assert_eq!(fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(
+            fs::metadata(&own).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         fs::remove_file(&new).unwrap();
         // One that never came leaves things as they are.
@@ -681,7 +812,10 @@ mod tests {
 
     #[test]
     fn what_is_new_fits_a_dialog() {
-        assert_eq!(brief("## New\n- Tabs\n* Pages\nall"), "New\n• Tabs\n• Pages\nall");
+        assert_eq!(
+            brief("## New\n- Tabs\n* Pages\nall"),
+            "New\n• Tabs\n• Pages\nall"
+        );
         assert_eq!(brief(&"a\n".repeat(30)).lines().count(), 13);
         assert_eq!(brief(&"é".repeat(300)).chars().count(), 121);
     }

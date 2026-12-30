@@ -8,10 +8,10 @@ use gpui::{
     MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, Window, point, px,
 };
 use objc2::AllocAnyThread;
+use objc2::MainThreadMarker;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags,
     NSEventType, NSSegmentedControl, NSSplitViewController,
@@ -158,7 +158,9 @@ fn native(kind: NSEventType, at: Point<Pixels>, window: &Window) {
         1,
         1.,
     );
-    let frame = own.contentView().and_then(|content| unsafe { content.superview() });
+    let frame = own
+        .contentView()
+        .and_then(|content| unsafe { content.superview() });
     let hit = frame.and_then(|frame| frame.hitTest(place));
     let (Some(event), Some(hit)) = (event, hit) else {
         return eprintln!("nothing is there");
@@ -192,7 +194,11 @@ fn step(line: &str, window: &mut Window, cx: &mut App) {
         ("type", _) => {
             for c in rest.chars() {
                 let key = Keystroke {
-                    key: if c == ' ' { "space".into() } else { c.to_string() },
+                    key: if c == ' ' {
+                        "space".into()
+                    } else {
+                        c.to_string()
+                    },
                     key_char: Some(c.to_string()),
                     ..Keystroke::default()
                 };
@@ -267,13 +273,18 @@ fn step(line: &str, window: &mut Window, cx: &mut App) {
             let view = native_gpui::toolbar_item_view(window, id);
             let control = view.and_then(|view| view.downcast::<NSSegmentedControl>().ok());
             // Pressed as VoiceOver does it.
-            let segments = control.as_ref().and_then(|control| control.cell()).and_then(|cell| {
-                let segments: Option<Retained<NSArray<AnyObject>>> =
-                    unsafe { msg_send![&cell, accessibilityChildren] };
-                segments
-            });
+            let segments = control
+                .as_ref()
+                .and_then(|control| control.cell())
+                .and_then(|cell| {
+                    let segments: Option<Retained<NSArray<AnyObject>>> =
+                        unsafe { msg_send![&cell, accessibilityChildren] };
+                    segments
+                });
             let index = index.parse().unwrap_or_default();
-            let segment = segments.filter(|all| index < all.count()).map(|all| all.objectAtIndex(index));
+            let segment = segments
+                .filter(|all| index < all.count())
+                .map(|all| all.objectAtIndex(index));
             match segment {
                 Some(segment) => {
                     let done: bool = unsafe { msg_send![&segment, accessibilityPerformPress] };
@@ -290,7 +301,11 @@ fn step(line: &str, window: &mut Window, cx: &mut App) {
             Err(error) => eprintln!("{error}"),
         },
         ("light" | "dark", _) => {
-            let name = if word == "light" { "NSAppearanceNameAqua" } else { "NSAppearanceNameDarkAqua" };
+            let name = if word == "light" {
+                "NSAppearanceNameAqua"
+            } else {
+                "NSAppearanceNameDarkAqua"
+            };
             let look = objc2_app_kit::NSAppearance::appearanceNamed(&NSString::from_str(name));
             if let Some(main) = MainThreadMarker::new() {
                 NSApplication::sharedApplication(main).setAppearance(look.as_deref());
@@ -308,7 +323,8 @@ pub fn run(window: AnyWindowHandle, cx: &mut App) {
     };
     let script = std::fs::read_to_string(script).unwrap_or_default();
     cx.spawn(async move |cx| {
-        let wait = |cx: &gpui::AsyncApp, ms| cx.background_executor().timer(Duration::from_millis(ms));
+        let wait =
+            |cx: &gpui::AsyncApp, ms| cx.background_executor().timer(Duration::from_millis(ms));
         wait(cx, 1500).await;
         for line in script.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {

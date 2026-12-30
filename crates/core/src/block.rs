@@ -21,7 +21,12 @@ pub struct Table {
     pub rows: Vec<Vec<RichText>>,
     pub header_row: bool,
     pub header_column: bool,
+    /// How wide each column is, in percent of the table. Without any, they are all the same.
+    pub widths: Vec<f32>,
 }
+
+/// Less of a table than this is too narrow to be written in, in percent.
+const NARROWEST: f32 = 5.;
 
 impl Table {
     pub fn new(rows: usize, columns: usize) -> Self {
@@ -29,11 +34,75 @@ impl Table {
             rows: vec![vec![RichText::new(); columns.max(1)]; rows.max(1)],
             header_row: true,
             header_column: false,
+            widths: Vec::new(),
         }
     }
 
     pub fn columns(&self) -> usize {
         self.rows.first().map_or(0, Vec::len)
+    }
+
+    /// The share of the table that a column has, in percent.
+    pub fn width(&self, column: usize) -> f32 {
+        let even = 100. / self.columns().max(1) as f32;
+        self.widths.get(column).copied().unwrap_or(even)
+    }
+
+    /// Has the edge after a column `share` percent of the table further right than it was with `before`,
+    /// which the column after it gives up.
+    pub fn move_edge(&mut self, before: &Table, column: usize, share: f32) {
+        let columns = before.columns();
+        if column + 1 >= columns || self.columns() != columns {
+            return;
+        }
+        let mut widths: Vec<f32> = (0..columns).map(|column| before.width(column)).collect();
+        let both = widths[column] + widths[column + 1];
+        let least = NARROWEST.min(both / 2.);
+        let own = (widths[column] + share).clamp(least, both - least);
+        (widths[column], widths[column + 1]) = (own, both - own);
+        self.widths = widths
+            .into_iter()
+            .map(|width| (width * 10.).round() / 10.)
+            .collect();
+    }
+
+    pub fn insert_column(&mut self, at: usize) {
+        let at = at.min(self.columns());
+        if !self.widths.is_empty() {
+            // It is as wide as one is on average, for which the others make room.
+            let count = self.widths.len() as f32;
+            self.widths
+                .iter_mut()
+                .for_each(|width| *width *= count / (count + 1.));
+            self.widths.insert(at, 100. / (count + 1.));
+            self.round_widths();
+        }
+        for cells in &mut self.rows {
+            cells.insert(at, RichText::new());
+        }
+    }
+
+    pub fn remove_column(&mut self, at: usize) {
+        if self.columns() < 2 || at >= self.columns() {
+            return;
+        }
+        if !self.widths.is_empty() {
+            self.widths.remove(at);
+            let all: f32 = self.widths.iter().sum();
+            self.widths
+                .iter_mut()
+                .for_each(|width| *width *= 100. / all.max(1.));
+            self.round_widths();
+        }
+        for cells in &mut self.rows {
+            cells.remove(at);
+        }
+    }
+
+    fn round_widths(&mut self) {
+        self.widths
+            .iter_mut()
+            .for_each(|width| *width = (*width * 10.).round() / 10.);
     }
 }
 
@@ -188,13 +257,18 @@ impl Block {
 
     /// Whether its text ends in code or an equation, of which each space counts.
     fn ends_as_typed(&self) -> bool {
-        self.text.runs().last().is_some_and(|run| run.style.code || run.style.math)
+        self.text
+            .runs()
+            .last()
+            .is_some_and(|run| run.style.code || run.style.math)
     }
 
     /// Without the space after its last word.
     pub(crate) fn trimmed(&self) -> Self {
         let text = self.text.as_str();
-        let end = text.trim_end_matches(|c: char| c.is_whitespace() && c != '\n').len();
+        let end = text
+            .trim_end_matches(|c: char| c.is_whitespace() && c != '\n')
+            .len();
         let mut block = self.clone();
         if end < text.len() && self.is_prose() && !self.ends_as_typed() {
             block.text = self.text.slice(0..end);
@@ -224,7 +298,9 @@ pub fn subtree(blocks: &[Block], index: usize) -> Range<usize> {
 
 pub fn parent(blocks: &[Block], index: usize) -> Option<usize> {
     let indent = blocks[index].indent;
-    blocks[..index].iter().rposition(|block| block.indent < indent)
+    blocks[..index]
+        .iter()
+        .rposition(|block| block.indent < indent)
 }
 
 /// The number shown beside a numbered block, counted from the start of its list.
@@ -271,7 +347,11 @@ pub fn written(blocks: &[Block]) -> Vec<Block> {
             && last.color.is_none()
             && last.background.is_none();
         // A column has to hold something.
-        let alone = blocks.iter().rev().nth(1).is_some_and(|above| above.kind.is_layout());
+        let alone = blocks
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|above| above.kind.is_layout());
         if !blank || alone {
             break;
         }
@@ -347,6 +427,31 @@ fn repair_columns(blocks: &mut Vec<Block>) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn columns_share_the_width_of_their_table() {
+        let mut table = Table::new(1, 4);
+        assert_eq!(table.width(3), 25.);
+        let before = table.clone();
+        table.move_edge(&before, 0, 10.);
+        assert_eq!(table.widths, [35., 15., 25., 25.]);
+        table.move_edge(&before, 0, 90.);
+        assert_eq!(table.widths, [45., 5., 25., 25.]);
+        // The last one ends where the table does.
+        table.move_edge(&before, 3, 10.);
+        assert_eq!(table.widths, [45., 5., 25., 25.]);
+        table.insert_column(1);
+        assert_eq!(table.widths, [36., 20., 4., 20., 20.]);
+        table.remove_column(1);
+        assert_eq!(
+            (table.columns(), &table.widths[..]),
+            (4, &[45., 5., 25., 25.][..])
+        );
+        for _ in 0..5 {
+            table.remove_column(0);
+        }
+        assert_eq!((table.columns(), &table.widths[..]), (1, &[100.][..]));
+    }
+
     fn numbered(indent: usize) -> Block {
         Block::new(BlockKind::Numbered, "").indented(indent)
     }
@@ -414,7 +519,10 @@ mod tests {
                 BlockKind::Column { .. } => "column".to_owned(),
                 _ => block.text.as_str().to_owned(),
             };
-            blocks.iter().map(|block| (block.indent, show(block))).collect()
+            blocks
+                .iter()
+                .map(|block| (block.indent, show(block)))
+                .collect()
         };
         let columns = || Block::new(BlockKind::Columns, "");
         let row = |indent: usize, text: &str| (indent, text.to_owned());
@@ -422,12 +530,24 @@ mod tests {
         assert_eq!(mended(vec![columns(), column(1), column(1)]), []);
         assert_eq!(mended(vec![column(0), text("a", 1)]), [row(0, "a")]);
         assert_eq!(
-            mended(vec![columns(), column(1), text("a", 2), text("b", 3), column(1)]),
+            mended(vec![
+                columns(),
+                column(1),
+                text("a", 2),
+                text("b", 3),
+                column(1)
+            ]),
             [row(0, "a"), row(1, "b")]
         );
         assert_eq!(
             mended(vec![columns(), text("a", 1), column(1), text("b", 2)]),
-            [row(0, "columns"), row(1, "column"), row(2, "a"), row(1, "column"), row(2, "b")]
+            [
+                row(0, "columns"),
+                row(1, "column"),
+                row(2, "a"),
+                row(1, "column"),
+                row(2, "b")
+            ]
         );
     }
 }

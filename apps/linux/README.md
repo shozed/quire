@@ -25,20 +25,30 @@ scripts/bundle.sh --arch -s             # makes a package in dist; -s installs w
 sudo pacman -U dist/quire-*-$(uname -m).pkg.tar.*
 ```
 
+On Debian 13, Ubuntu 24.04, Linux Mint 22 and later ones, with the packages installed that are listed further down:
+
+```sh
+scripts/bundle.sh --debian              # makes a package in dist
+sudo apt install ./dist/quire_*_$(dpkg --print-architecture).deb
+```
+
 On a Mac, or for another system or processor than the one you are on, the same script builds in a container:
 
 ```sh
-brew install container                  # on a Mac; Podman and Docker do as well
-scripts/bundle.sh --fedora --arch                 # both packages, for the processor of this computer
-scripts/bundle.sh --fedora --arch --x64           # for Intel and AMD
-scripts/bundle.sh --fedora --arch --x64 --arm64   # all four
+brew install orbstack                   # on a Mac, and open it once; elsewhere, Podman or Docker
+scripts/bundle.sh --fedora --arch --debian                 # all three packages, for the processor of this computer
+scripts/bundle.sh --fedora --arch --debian --x64           # for Intel and AMD
+scripts/bundle.sh --fedora --arch --debian --x64 --arm64   # all six
 ```
 
 The packages are in `dist`. The first time takes some minutes, as it fetches the tools and compiles everything;
-after that, all four take one or two. What is asked for at once is only compiled once for each processor, and
+after that, all six take one or two. What is asked for at once is only compiled once for each processor, and
 always at the full speed of this one. The tools are in the image `quire-build`, and what was compiled is in the
-volume of that name; `container volume delete quire-build` gives the room back. Half of the memory of the Mac
-goes to a build.
+volume of that name; `docker volume rm quire-build` gives the room back. The container stops when the build is
+done, fails or is ended with Ctrl-C, and so does OrbStack, unless it was running before.
+
+How much is compiled at once depends on the memory that OrbStack may use, 2 GB for each. It is set in its settings,
+or with `orb config set memory_mib 24576` for 24 GB.
 
 `scripts/container.sh` runs anything else in the same container, so that a Mac is enough to work on it:
 
@@ -80,8 +90,8 @@ Some of it is done by other programs, which only have to be there for that:
 ## Release
 
 Quire looks once a day for a newer version in [the releases](https://github.com/shozed/quire/releases) of this
-repository, where the versions for the Mac and for Windows are as well. If it was installed as a package, the new one goes to dnf
-or pacman, once you have said so and given your password. Otherwise it is put in place when Quire is next quit.
+repository, where the versions for the Mac and for Windows are as well. If it was installed as a package, the new one goes to dnf,
+pacman or apt, once you have said so and given your password. Otherwise it is put in place when Quire is next quit.
 Settings has switches for that, and one to look each time Quire is opened too. Check for Updates… in the main
 menu looks at once. A Quire in a folder that you may not write to, or on an image-based Fedora, is not updated by
 itself.
@@ -89,11 +99,11 @@ itself.
 All systems are released at once by [`../../scripts/release.sh`](../../README.md#release). For Linux alone:
 
 1. Give `Cargo.toml` the next version, commit that and push `main`.
-2. Run `scripts/bundle.sh --fedora --arch --x64 --arm64`. It makes the four packages, and the programs alone.
+2. Run `scripts/bundle.sh --fedora --arch --debian --x64 --arm64`. It makes the six packages, and the programs alone.
 3. On the Mac that has the key of the updates in its Keychain, run
    `scripts/release.sh "- What is new, in Markdown"`. The text can be left out.
 
-The script signs all six and pushes them to GitHub, where a workflow makes the release, or adds the files to the
+The script signs all eight and pushes them to GitHub, where a workflow makes the release, or adds the files to the
 one that this version has already, as for the Mac. How the key is set up is said in the README of the Mac version.
 
 A file without its `.sig` beside it in the release is passed over by Quire, and one with a wrong signature is
@@ -109,11 +119,42 @@ You choose the folder on first launch, and can change it with Choose Folder… (
 | `Page/` | What is inside that page |
 | `Name.base` | A database: its properties and views |
 | `Name/*.md` | The rows of that database, each a page |
-| `Attachments/` | Pictures and files |
+| `Attachments/` | Pictures and files, called by when they were added and the id of the page: `2026-12-28-140533_<id>.png` |
 | `.quire/` | The order of pages, favourites and the colours of their buttons, which pages are templates, and the bin |
 
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
+
+## Getting started
+
+A new, empty folder starts with a guide: pages to try things on, and a small database of tasks. It is made
+of the files in `../../crates/core/src/welcome`, and can be deleted like any page. A folder with something
+in it is left as it is, but Add Welcome Guide… in the main menu (under Help outside GNOME) puts the guide in
+there too, after asking. It comes beside what is there: nothing is overwritten or deleted, and where a page
+of the guide is called like one of yours, links to yours say which one is meant.
+
+## Tables
+
+The cells of a table take the same formatting as other text, and `/` has what else fits there: lists, boxes to
+tick, links and equations. Tab goes to the next cell, Enter to the one below, and Shift+Enter breaks a line within
+one. Drag the line between two columns to share the room, and double-click it to have all as wide again. Rows and
+columns are added, moved and removed in the menu of a right click. Pictures, headings and databases do not go
+into a cell, as Markdown has no place for them there.
+
+## Finding text
+
+Ctrl+F finds text on the page, and Ctrl+H also replaces it, one by one or all at once.
+
+## Databases
+
+Click the name of a column to change the name, its icon and what else there is to it. To pick several entries,
+drag a frame over them from beside their names, in any view, or click them with Shift or Ctrl held. A right click then
+is for all of them, and Backspace moves them to the bin.
+
+Drag the line at the end of a column's name to make the column wider or narrower, and double-click it to have the
+column as wide as what is in it.
+
+`/view` in a page shows a view of a database that there is already. Changes there are made in the database itself.
 
 ## Equations
 
@@ -132,6 +173,9 @@ month, or as `tomorrow`. A time may follow, as in `31/01/2026 09:30`, and `→` 
 The switches below the calendar do the same. With an end date, click the first day and then the last one.
 Files always have it as `2026-01-31`.
 
+Settings has other ways to write dates, under General. With the month first, as in `01/31/2026`, dates are
+also read like that. Dates that were put into text before stay as they were written.
+
 The date a row is due by can also have a reminder and come round again; both are set where its date is, and
 in the row's menu. With Custom Date, the reminder comes on a day and at a time of its own.
 When a row that repeats is ticked off, the next one is made below it.
@@ -142,11 +186,37 @@ Settings (Preferences on GNOME) says under Permissions whether the desktop lets 
 
 ## Sidebar
 
-Settings has large buttons for Calendar and Tasks, and for favourites. The calendar's says how much there is
+Settings can also turn on Home, at the top of the sidebar, and turn Calendar and Tasks off. Home has the
+pages you visited last, what comes up in the databases that Calendar shows, and what is left to do in those
+that Tasks shows. Which pages were visited is only remembered on this computer.
+Ctrl+Shift+H opens Home even if it is off. Outside GNOME, View in the main menu opens all three.
+Quire opens with the tabs that were there last or, if General in Settings says so, with Home and nothing else.
+
+If a database has several dates, right-click its name in Calendar and choose with Show By which one its rows
+are there by. Home goes by the same one; tasks and reminders do not.
+
+Settings has large buttons for Home, Calendar and Tasks, and for favourites. The calendar's says how much there is
 today, that of the tasks how many are left, and that of a database how many rows it has that are not done;
-Settings can leave the numbers out. Right-click one to give it another colour.
+Settings can leave the numbers out, and the next event on Home's. They are all in their colour, or, if Settings says so, grey cards with it
+behind the icon only, and all in it while they are open. Home is above
+the others and as wide as two of them, and says what comes up next in the calendar, and when. Right-click
+one to give it another colour.
 
 Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
+
+## Colours
+
+Settings has the colours of text and tags, and the text and background of inline code. It also imports the
+colours of themes for the terminal [kitty](https://github.com/dexpota/kitty-themes), as `.conf` files: those of a dark
+one are for while Quire is dark, and those of a light one for while it is light. When you import one alone, Quire
+asks which of the two to use it for. Reset takes them out again.
+
+## Attachments that nothing uses
+
+A picture stays in `Attachments/` when it is taken out of a page. Clean Up… under General in Settings looks for files
+there that nothing names any more, and moves them to the Bin once you agree. It goes by every text in the folder, or in
+the whole vault if the folder is in one of Obsidian's, and also by the pages in the Bin. If one of them cannot be read,
+nothing is moved. In the Bin they are one entry, which puts them all back or deletes them for good.
 
 ## Templates
 
@@ -165,10 +235,18 @@ View in the sidebar's menu. Drag the line between the two to share the room. A l
 menus are about the side that was clicked last. A page is only ever on one side: opened on the other, the
 two change places.
 
+## Shortcuts
+
+Settings (Preferences on GNOME) has all shortcuts under Shortcuts. Click one and press the new keys;
+Backspace removes it, and Esc leaves it as it is. If another command has them already, Quire asks before it
+takes them from there. Export… writes those you have changed into a file, which Import… reads on any system,
+with ⌘ on a Mac where others have Ctrl. Keys that type or move through text, and those that belong to the
+system, can't be chosen.
+
 ## Spelling
 
 Words are checked with the dictionaries of Hunspell that are installed for the languages of your system, and
-for English. They are packages of their own, such as `hunspell-de` on both Fedora and Arch Linux.
+for English. They are packages of their own, such as `hunspell-de` on Fedora and Arch Linux, and `hunspell-de-de` on Debian and Ubuntu.
 Words that you add are also known to other apps that check with Enchant. Right-click one
 with a red wave under it for corrections, or to ignore or learn it. Edit > Spelling goes to the next one (F7)
 and turns the marks off, as does Settings. Code, equations, links and addresses are left out.
@@ -227,9 +305,13 @@ What was there before is kept in `.quire/before Obsidian …`.
 
 ## Source
 
-- `../../crates/core`: documents, Markdown, links, databases, bases, formulas, files. Nothing about the UI.
+- `../../crates/core`: documents, Markdown, links, databases, bases, formulas, files, settings, shortcuts, the guide.
+  Nothing about the UI.
+- `../shared`: the screens that all three apps have in common, such as the page, its editor and databases. Those in
+  `../shared/windows-linux` are the same on Windows and Linux.
 - `src`: the app. `linux.rs` has what it asks of the desktop: reminders, `quire:` links, and the programs for PDFs.
   `theme.rs` has the look of the desktop, and `glyphs.rs` finds an icon for each of the symbols that pages from a
   Mac can have. `dictionaries.rs` reads those of Hunspell, and `updates.rs` brings new versions.
-- `packaging`: what makes packages for Arch Linux and Fedora, and the desktop file, by which `quire:` links open.
+- `packaging`: what makes packages for Arch Linux and Fedora, and the desktop file, by which `quire:` links open. Those for
+  Debian and Ubuntu are made by `scripts/debian.sh`.
 - `vendor/gpui-pre-wgpu`: the part of GPUI that draws, changed so that variable fonts can be bold.

@@ -11,26 +11,33 @@ use native_gpui::{
 };
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    sel,
+};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityElement, NSAccessibilityListRole,
-    NSBezierPath, NSButton, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent, NSFont, NSImage,
-    NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSSegmentSwitchTracking,
-    NSSegmentedControl, NSShadow, NSStringDrawing, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSBezierPath, NSButton, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent, NSFont,
+    NSImage, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSShadow, NSStringDrawing, NSTextField,
+    NSTextFieldDelegate, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString};
 use quire_core::Color;
+use quire_core::emoji;
 use quire_core::icon::Symbol;
 
 use crate::ink::{Icon, Icons, attributes, checked, contains, rect, symbol};
-use crate::{icons, symbols, theme};
+use crate::{symbols, theme};
 
 #[derive(Clone, Debug)]
 pub enum IconEvent {
     /// With `done`, there is nothing more to pick. Otherwise it was only given another colour.
-    Picked { icon: String, done: bool },
+    Picked {
+        icon: String,
+        done: bool,
+    },
     /// A picture is to be chosen.
     Picture,
     Removed,
@@ -66,20 +73,30 @@ impl Drop for IconPicker {
     }
 }
 
+/// What there is to pick from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kinds {
+    All,
+    /// All but pictures.
+    Signs,
+    /// Only symbols, in the colour of whatever they are for.
+    Symbols,
+}
+
 type Tell = Rc<dyn Fn(&IconEvent, &mut Window, &mut App)>;
 
 /// Opens it beside `anchor`. Whoever asked keeps it for as long as it is to be there.
 pub fn open(
     anchor: &SurfaceAnchor,
     current: Option<String>,
-    pictures: bool,
+    of: Kinds,
     window: &mut Window,
     cx: &mut App,
     tell: impl Fn(&IconEvent, &mut Window, &mut App) + 'static,
 ) -> Option<IconPicker> {
     let tell: Tell = Rc::new(tell);
     let main = MainThreadMarker::new()?;
-    let view = Picker::new(main, current, pictures, (window.to_async(cx), tell.clone()));
+    let view = Picker::new(main, current, of, (window.to_async(cx), tell.clone()));
     let height = view.arrange();
     let options = PopoverOptions {
         size: size(px(WIDTH as f32), px(height as f32)),
@@ -93,7 +110,10 @@ pub fn open(
         tell(&IconEvent::Left, window, cx);
     });
     view.begin();
-    Some(IconPicker { popover, _view: view })
+    Some(IconPicker {
+        popover,
+        _view: view,
+    })
 }
 
 /// A way to go from cell to cell with the keys.
@@ -142,6 +162,7 @@ struct Ivars {
     parts: OnceCell<Parts>,
     /// The icon there is now.
     current: RefCell<Option<String>>,
+    of: Kinds,
     /// Whether it shows symbols, rather than emoji.
     symbols: Cell<bool>,
     /// The colour to pick symbols in.
@@ -313,7 +334,7 @@ define_class!(
 
 /// What something found is called. The names of symbols are those that Apple gives them.
 fn title(found: &str) -> String {
-    icons::title(found).unwrap_or_else(|| found.to_owned())
+    emoji::title(found).unwrap_or_else(|| found.to_owned())
 }
 
 impl Cells {
@@ -460,8 +481,17 @@ impl Tip {
         let NSRect { origin, size } = cell;
         let left = (origin.x + (size.width - width) / 2.).round();
         let below = origin.y + size.height + 3.;
-        let top = if below + height + EDGE > within.height { origin.y - height - 3. } else { below };
-        self.setFrame(rect(left.clamp(EDGE, within.width - EDGE - width), top, width, height));
+        let top = if below + height + EDGE > within.height {
+            origin.y - height - 3.
+        } else {
+            below
+        };
+        self.setFrame(rect(
+            left.clamp(EDGE, within.width - EDGE - width),
+            top,
+            width,
+            height,
+        ));
         back.setFrame(rect(0., 0., width, height));
         text.setFrame(rect(PAD.0, PAD.1, width - 2. * PAD.0, height - 2. * PAD.1));
         self.setHidden(false);
@@ -487,15 +517,19 @@ impl Picker {
     fn new(
         main: MainThreadMarker,
         current: Option<String>,
-        pictures: bool,
+        of: Kinds,
         tell: (AsyncWindowContext, Tell),
     ) -> Retained<Self> {
         let own = current.as_deref().and_then(Symbol::parse);
-        let (symbols, color) = (own.is_some(), own.and_then(|own| own.color));
+        let (symbols, color) = (
+            own.is_some() || of == Kinds::Symbols,
+            own.and_then(|own| own.color),
+        );
         let removable = current.is_some();
         let this = Self::alloc(main).set_ivars(Ivars {
             parts: OnceCell::new(),
             current: RefCell::new(current),
+            of,
             symbols: Cell::new(symbols),
             color: Cell::new(color),
             found: RefCell::default(),
@@ -552,11 +586,12 @@ impl Picker {
             dot
         });
         let colors = colors.collect();
-        let picture = pictures.then(|| button("Choose Picture…", sel!(quirePicture:)));
+        let picture = (of == Kinds::All).then(|| button("Choose Picture…", sel!(quirePicture:)));
         let remove = removable.then(|| button("Remove", sel!(quireRemove:)));
 
         let cells = Cells::alloc(main).set_ivars(Weak::from_retained(&this));
-        let cells: Retained<Cells> = unsafe { msg_send![super(cells), initWithFrame: NSRect::ZERO] };
+        let cells: Retained<Cells> =
+            unsafe { msg_send![super(cells), initWithFrame: NSRect::ZERO] };
         let area = unsafe {
             NSTrackingArea::initWithRect_options_owner_userInfo(
                 NSTrackingArea::alloc(),
@@ -584,7 +619,16 @@ impl Picker {
         let tip = Tip::new(main);
         this.addSubview(&tip);
 
-        let parts = Parts { kinds, field, colors, scroll, cells, picture, remove, tip };
+        let parts = Parts {
+            kinds,
+            field,
+            colors,
+            scroll,
+            cells,
+            picture,
+            remove,
+            tip,
+        };
         this.ivars().parts.set(parts).ok();
         this
     }
@@ -598,21 +642,35 @@ impl Picker {
         let symbols = self.ivars().symbols.get();
         let mut top = MARGIN;
         let NSSize { width, height } = parts.kinds.fittingSize();
-        parts.kinds.setFrame(rect(((WIDTH - width) / 2.).round(), top, width, height));
-        top += height + GAP;
+        let only = self.ivars().of == Kinds::Symbols;
+        parts.kinds.setHidden(only);
+        if !only {
+            parts
+                .kinds
+                .setFrame(rect(((WIDTH - width) / 2.).round(), top, width, height));
+            top += height + GAP;
+        }
 
         let height = parts.field.fittingSize().height;
-        parts.field.setFrame(rect(MARGIN, top, WIDTH - 2. * MARGIN, height));
-        let hint = if symbols { "Search symbols" } else { "Search, or paste an emoji" };
-        parts.field.setPlaceholderString(Some(&NSString::from_str(hint)));
+        parts
+            .field
+            .setFrame(rect(MARGIN, top, WIDTH - 2. * MARGIN, height));
+        let hint = if symbols {
+            "Search symbols"
+        } else {
+            "Search, or paste an emoji"
+        };
+        parts
+            .field
+            .setPlaceholderString(Some(&NSString::from_str(hint)));
         top += height + GAP;
 
         let mut seen = DOWN * CELL;
         for (index, dot) in parts.colors.iter().enumerate() {
-            dot.setHidden(!symbols);
+            dot.setHidden(!symbols || only);
             dot.setFrame(rect(INSET + index as f64 * CELL, top, CELL, COLORS));
         }
-        if symbols {
+        if symbols && !only {
             top += COLORS + GAP / 2.;
             seen -= COLORS + GAP / 2.;
         }
@@ -653,7 +711,11 @@ impl Picker {
     }
 
     fn typed(&self) -> String {
-        let field = self.ivars().parts.get().map(|parts| parts.field.stringValue().to_string());
+        let field = self
+            .ivars()
+            .parts
+            .get()
+            .map(|parts| parts.field.stringValue().to_string());
         field.unwrap_or_default().trim().to_owned()
     }
 
@@ -669,19 +731,25 @@ impl Picker {
         };
         let typed = self.typed();
         // An emoji that is pasted among the symbols is still meant.
-        if self.ivars().symbols.get() && emojis::get(&typed).is_some() {
+        let any = self.ivars().of != Kinds::Symbols;
+        if any && self.ivars().symbols.get() && emojis::get(&typed).is_some() {
             self.ivars().symbols.set(false);
             parts.kinds.setSelectedSegment(0);
             self.arrange();
         }
-        let found =
-            if self.ivars().symbols.get() { symbols::find(&typed) } else { icons::find(&typed) };
+        let found = if self.ivars().symbols.get() {
+            symbols::find(&typed)
+        } else {
+            emoji::find(&typed)
+        };
         let rows = found.len().div_ceil(ACROSS);
         self.ivars().found.replace(found);
         self.ivars().walked.set(false);
         self.ivars().chosen.set(self.first());
         let seen = parts.scroll.contentSize().height;
-        parts.cells.setFrameSize(NSSize::new(WIDTH, (rows as f64 * CELL).max(seen)));
+        parts
+            .cells
+            .setFrameSize(NSSize::new(WIDTH, (rows as f64 * CELL).max(seen)));
         self.hover(None);
         parts.cells.scrollPoint(NSPoint::ZERO);
         parts.cells.setNeedsDisplay(true);
@@ -772,7 +840,8 @@ impl Picker {
     }
 
     fn show_name(&self) {
-        let (Some(parts), Some(cell)) = (self.ivars().parts.get(), self.ivars().hovered.get()) else {
+        let (Some(parts), Some(cell)) = (self.ivars().parts.get(), self.ivars().hovered.get())
+        else {
             return;
         };
         let found = self.ivars().found.borrow().get(cell).copied();
@@ -794,7 +863,11 @@ impl Picker {
     /// The icon that something found stands for.
     fn icon(&self, found: &str) -> String {
         if self.ivars().symbols.get() {
-            Symbol { name: found, color: self.ivars().color.get() }.to_string()
+            Symbol {
+                name: found,
+                color: self.ivars().color.get(),
+            }
+            .to_string()
         } else {
             found.to_owned()
         }
@@ -807,7 +880,10 @@ impl Picker {
     fn pick(&self, cell: usize) {
         let found = self.ivars().found.borrow().get(cell).copied();
         if let Some(found) = found {
-            self.tell(IconEvent::Picked { icon: self.icon(found), done: true });
+            self.tell(IconEvent::Picked {
+                icon: self.icon(found),
+                done: true,
+            });
         }
     }
 
@@ -850,7 +926,11 @@ impl Picker {
         let ivars = self.ivars();
         let found = ivars.found.borrow();
         if found.is_empty() {
-            let none = if ivars.symbols.get() { "No symbols found" } else { "No emoji found" };
+            let none = if ivars.symbols.get() {
+                "No symbols found"
+            } else {
+                "No emoji found"
+            };
             let look = attributes(13., &NSColor::secondaryLabelColor());
             let text = NSString::from_str(none);
             let NSSize { width, height } = unsafe { text.sizeWithAttributes(Some(&look)) };
@@ -873,7 +953,12 @@ impl Picker {
                 };
                 fill.setFill();
                 let NSRect { origin, size } = slot;
-                let within = rect(origin.x + 1., origin.y + 1., size.width - 2., size.height - 2.);
+                let within = rect(
+                    origin.x + 1.,
+                    origin.y + 1.,
+                    size.width - 2.,
+                    size.height - 2.,
+                );
                 NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(within, 7., 7.).fill();
             }
             let (icon, points) = if ivars.symbols.get() {
@@ -883,7 +968,9 @@ impl Picker {
             };
             let NSPoint { x, y } = slot.origin;
             let into = rect(x + 4., y + 4., CELL - 8., CELL - 8.);
-            ivars.icons.draw(&icon, into, points, &NSColor::labelColor());
+            ivars
+                .icons
+                .draw(&icon, into, points, &NSColor::labelColor());
         }
     }
 }

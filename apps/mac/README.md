@@ -27,10 +27,11 @@ Needs macOS, Rust and the Xcode Command Line Tools. Start it as an app bundle: a
 
 `assets/Quire.icon` opens in Icon Composer. After changing it, run `scripts/icon.sh`, which turns it into
 `assets/Assets.car`, the file macOS draws the icon from. It doesn't need Xcode. It only knows what this icon
-uses, and says so if there is more to one, such as a layer that was moved.
+uses, and says so if there is more to one, such as another kind of shadow.
 
 Windows and Linux have the same book without its background. `swift scripts/icon.swift` at the top of the
-repository draws it from this one.
+repository draws it from this one, with the colours of the drawings and where they were moved to. Fills and
+shadows chosen in Icon Composer do not reach it.
 
 ## Release
 
@@ -58,6 +59,9 @@ This has to be set up once:
 - `scripts/release.sh --key` makes the key that updates are signed with. It stays in the Keychain, and its
   public half, `../../scripts/update-key.pub`, goes into Git. Keep a copy: without the key, no Quire that is out
   there can be updated. Without the public half, Quire is built without updates.
+- `scripts/release.sh --certificate` makes what the app is signed with, which stays in the Keychain as well. By it,
+  macOS knows a new version for the one that was given access to the calendars and to folders, and does not ask
+  again after every update. Keep a copy of this one too. Without it, Quire is built all the same, and macOS asks.
 
 ## Where things are
 
@@ -69,11 +73,44 @@ You choose the folder on first launch, and can change it with File > Choose Fold
 | `Page/` | What is inside that page |
 | `Name.base` | A database: its properties and views |
 | `Name/*.md` | The rows of that database, each a page |
-| `Attachments/` | Pictures and files |
+| `Attachments/` | Pictures and files, called by when they were added and the id of the page: `2026-12-28-140533_<id>.png` |
 | `.quire/` | The order of pages, favourites and the colours of their buttons, which pages are templates, and the bin |
 
 Files can be changed by other apps while Quire is open. If a page was changed in both places at
 once, the other version is kept beside it as a page of its own.
+
+## Getting started
+
+A new, empty folder starts with a guide: pages to try things on, and a small database of tasks. It is made
+of the files in `../../crates/core/src/welcome`, and can be deleted like any page. A folder with something
+in it is left as it is, but Help > Add Welcome Guide… puts the guide in there too, after asking. It comes
+beside what is there: nothing is overwritten or deleted, and where a page of the guide is called like one of
+yours, links to yours say which one is meant.
+
+Help > Quire Help (⌘?) opens the [wiki](https://github.com/shozed/quire/wiki/About-Quire), which says more.
+
+## Tables
+
+The cells of a table take the same formatting as other text, and `/` has what else fits there: lists, boxes to
+tick, links and equations. Tab goes to the next cell, Return to the one below, and Shift+Return breaks a line within
+one. Drag the line between two columns to share the room, and double-click it to have all as wide again. Rows and
+columns are added, moved and removed in the menu of a right click. Pictures, headings and databases do not go
+into a cell, as Markdown has no place for them there.
+
+## Finding text
+
+⌘F finds text on the page, and ⌥⌘F also replaces it, one by one or all at once.
+
+## Databases
+
+Click the name of a column to change the name, its icon and what else there is to it. To pick several entries,
+drag a frame over them from beside their names, in any view, or click them with Shift or ⌘ held. A right click then
+is for all of them, and Backspace moves them to the bin.
+
+Drag the line at the end of a column's name to make the column wider or narrower, and double-click it to have the
+column as wide as what is in it.
+
+`/view` in a page shows a view of a database that there is already. Changes there are made in the database itself.
 
 ## Equations
 
@@ -92,6 +129,9 @@ month, or as `tomorrow`. A time may follow, as in `31/01/2026 09:30`, and `→` 
 The switches below the calendar do the same. With an end date, drag over the days or click the last one.
 Files always have it as `2026-01-31`.
 
+Settings has other ways to write dates, under General. With the month first, as in `01/31/2026`, dates are
+also read like that. Dates that were put into text before stay as they were written.
+
 The date a row is due by can also have a reminder and come round again; both are set where its date is, and
 in the row's menu. With Custom Date, the reminder comes on a day and at a time of its own. macOS gives it,
 also while Quire is closed. When a row that repeats is ticked off, the next one is made below it.
@@ -101,11 +141,37 @@ Settings has both under Permissions.
 
 ## Sidebar
 
-Settings has large buttons for Calendar and Tasks, and for favourites, as in Reminders. The calendar's says
+Settings can also turn on Home, at the top of the sidebar, and turn Calendar and Tasks off. Home has the
+pages you visited last, what comes up in the databases that Calendar shows, and what is left to do in those
+that Tasks shows. Which pages were visited is only remembered on this computer.
+The View menu opens all three, also those that are off.
+Quire opens with the tabs that were there last or, if General in Settings says so, with Home and nothing else.
+
+If a database has several dates, right-click its name in Calendar and choose with Show By which one its rows
+are there by. Home goes by the same one; tasks and reminders do not.
+
+Settings has large buttons for Home, Calendar and Tasks, and for favourites, as in Reminders. The calendar's says
 how much there is today, that of the tasks how many are left, and that of a database how many rows it has
-that are not done; Settings can leave the numbers out. Right-click one to give it another colour.
+that are not done; Settings can leave the numbers out, and the next event on Home's. They are all in their colour, or, if Settings
+says so, grey cards with it behind the icon only, and all in it while they are open. Home is above the
+others and as wide as two of them, and says what comes up next in the calendar, and when. Right-click one to
+give it another colour.
 
 Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
+
+## Colours
+
+Settings has the colours of text and tags, and the text and background of inline code. It also imports the
+colours of themes for the terminal [kitty](https://github.com/dexpota/kitty-themes), as `.conf` files: those of a dark
+one are for while Quire is dark, and those of a light one for while it is light. When you import one alone, Quire
+asks which of the two to use it for. Reset takes them out again.
+
+## Attachments that nothing uses
+
+A picture stays in `Attachments/` when it is taken out of a page. Clean Up… under General in Settings looks for files
+there that nothing names any more, and moves them to the Bin once you agree. It goes by every text in the folder, or in
+the whole vault if the folder is in one of Obsidian's, and also by the pages in the Bin. If one of them cannot be read,
+nothing is moved. In the Bin they are one entry, which puts them all back or deletes them for good.
 
 ## Templates
 
@@ -114,14 +180,22 @@ a database, the templates are in the menu beside New, and are left out of its vi
 
 ## Tabs
 
-⌘T opens a tab and ⌘W closes it; ⇧⌘W closes the window. ⌘-click a link or a page in the sidebar to
-open it in a tab behind this one. ⌃⇥ and ⌃⇧⇥ go through the tabs, ⌘1 to ⌘8 show one by its place, and
-⌘9 the last. Drag tabs to put them in order. They are there again when Quire is next opened.
+⌘T opens a tab and ⌘W closes it; ⇧⌘W closes the window. The toolbar shows the tabs once there are two.
+⌘-click a link or a page in the sidebar to open it in a tab behind this one. ⌃⇥ and ⌃⇧⇥ go through the
+tabs, ⌘1 to ⌘8 show one by its place, and ⌘9 the last. Drag tabs to put them in order. They are there
+again when Quire is next opened.
 
 View > Open Split View… (⇧⌘D) shows another page beside what the tab shows, and so does Open in Split View
 in the sidebar's menu. Drag the line between the two to share the room. A link opens on its own side, and
 menus are about the side that was clicked last. A page is only ever on one side: opened on the other, the
 two change places.
+
+## Shortcuts
+
+Settings has all shortcuts under Shortcuts. Click one and press the new keys; Delete removes it, and Esc
+leaves it as it is. If another command has them already, Quire asks before it takes them from there. Export…
+writes those you have changed into a file, which Import… reads on any system, with ⌘ on a Mac where others
+have Ctrl. Keys that type or move through text, and those that belong to the system, can't be chosen.
 
 ## Spelling
 
@@ -135,9 +209,12 @@ File > Export > PDF… asks for the paper, its orientation and the size of the t
 
 ## Apple Calendar
 
-A calendar view can be shown in Apple Calendar: choose Show in Apple Calendar in the view's options.
-Quire makes a calendar for it and keeps it up to date while it is open. It goes one way, so what is
-changed there is put back when Quire next changes it. Which views are shown is remembered on this Mac.
+A calendar view can be shown in Apple Calendar: choose Show in Apple Calendar… in the view's options, and then
+whether it goes into a new calendar or one that there is already, whose own events stay as they are. That can be
+one of Google, but a new one there has to be made on its website first. Quire keeps it up to date while it is
+open. An event that is moved there, or made longer or shorter, changes the date of its page as well, and one that is
+renamed changes its title, also if Quire is only opened later. If the same was changed in Quire too, that counts. An
+event that is deleted there is put back. Which views are shown is remembered on this Mac.
 
 ## Spotlight
 
@@ -189,5 +266,7 @@ What was there before is kept in `.quire/before Obsidian …`.
 
 ## Source
 
-- `../../crates/core`: documents, Markdown, links, databases, bases, formulas, files. Nothing about the UI.
+- `../../crates/core`: documents, Markdown, links, databases, bases, formulas, files, settings, shortcuts, the guide.
+  Nothing about the UI.
+- `../shared`: the screens that all three apps have in common, such as the page, its editor and databases.
 - `src`: the app. `cargo` feature `snapshot` adds a script driver (`src/snapshot.rs`) for testing.

@@ -41,7 +41,11 @@ pub struct Row {
 
 impl Row {
     pub fn new(id: impl Into<String>, inner: impl IntoIterator<Item = Row>) -> Self {
-        Self { id: id.into(), inner: inner.into_iter().collect(), database: false }
+        Self {
+            id: id.into(),
+            inner: inner.into_iter().collect(),
+            database: false,
+        }
     }
 }
 
@@ -70,10 +74,18 @@ thread_local! {
 /// To be called when there is a sidebar whose rows can be dragged.
 pub fn install(pages: &str, told: impl Fn(Nested) + 'static) {
     let pages = pages.to_owned();
-    SIDEBAR.set(Sidebar { rows: Vec::new(), pages, told: Some(Box::new(told)) });
+    SIDEBAR.set(Sidebar {
+        rows: Vec::new(),
+        pages,
+        told: Some(Box::new(told)),
+    });
     THEIRS.get_or_init(|| {
         let class = AnyClass::get(c"NGSidebarReorderSource").expect("the sidebar has been made");
-        let find = |selector| class.instance_method(selector).expect("it is asked about drops");
+        let find = |selector| {
+            class
+                .instance_method(selector)
+                .expect("it is asked about drops")
+        };
         let may = find(sel!(outlineView:validateDrop:proposedItem:proposedChildIndex:));
         let drop = find(sel!(outlineView:acceptDrop:item:childIndex:));
         // SAFETY: These are of the types that AppKit declares for these methods. Both are only
@@ -104,7 +116,10 @@ pub fn fill(rows: Vec<Row>) -> bool {
 /// Whether it was last filled without any pages. AppKit closes a group with nothing in it.
 pub fn is_bare() -> bool {
     SIDEBAR.with_borrow(|sidebar| {
-        sidebar.rows.iter().any(|row| row.id == sidebar.pages && row.inner.is_empty())
+        sidebar
+            .rows
+            .iter()
+            .any(|row| row.id == sidebar.pages && row.inner.is_empty())
     })
 }
 
@@ -124,7 +139,10 @@ pub fn outline(window: &NSWindow) -> Option<Retained<NSOutlineView>> {
 
 fn find(view: &NSView) -> Option<Retained<NSOutlineView>> {
     view.subviews().iter().find_map(|inner| {
-        inner.downcast_ref::<NSOutlineView>().map(Message::retain).or_else(|| find(&inner))
+        inner
+            .downcast_ref::<NSOutlineView>()
+            .map(Message::retain)
+            .or_else(|| find(&inner))
     })
 }
 
@@ -146,7 +164,8 @@ impl Sidebar {
 
     fn row(&self, path: &[usize]) -> Option<&Row> {
         let (first, rest) = path.split_first()?;
-        rest.iter().try_fold(self.rows.get(*first)?, |row, index| row.inner.get(*index))
+        rest.iter()
+            .try_fold(self.rows.get(*first)?, |row, index| row.inner.get(*index))
     }
 
     /// Paths lead from the outermost row to the one that is meant, by their places. That of `onto`
@@ -159,16 +178,16 @@ impl Sidebar {
         if from.len() == 1 {
             return Answer::Never;
         }
-        let Some((_, parent)) = from.split_last().filter(|_| from[0] == pages && from.len() > 1)
+        let Some((_, parent)) = from
+            .split_last()
+            .filter(|_| from[0] == pages && from.len() > 1)
         else {
             return Answer::Theirs;
         };
         let is_database = |path| self.row(path).is_some_and(|row| row.database);
         match onto {
             // Above the group, by the calendar and the tasks, that is before all pages.
-            [] if index.is_some_and(|index| index <= pages) => {
-                Answer::Into(vec![pages], Some(0))
-            }
+            [] if index.is_some_and(|index| index <= pages) => Answer::Into(vec![pages], Some(0)),
             [] => Answer::Into(vec![pages], Some(self.rows[pages].inner.len())),
             [group, ..] if *group != pages => Answer::Never,
             _ if onto.starts_with(from) => Answer::Never,
@@ -207,13 +226,17 @@ fn at(outline: &NSOutlineView, path: &[usize]) -> Option<Retained<AnyObject>> {
 
 /// The row that is being dragged, if it is one.
 fn dragged(outline: &NSOutlineView, info: &Info) -> Option<Vec<usize>> {
-    let number = info.draggingPasteboard().stringForType(&NSString::from_str(ROW))?;
+    let number = info
+        .draggingPasteboard()
+        .stringForType(&NSString::from_str(ROW))?;
     let number: u64 = number.to_string().parse().ok()?;
-    let item = (0..outline.numberOfRows()).filter_map(|row| outline.itemAtRow(row)).find(|item| {
-        // SAFETY: NativeGPUI has numbers for items. They are signed there, but not on the pasteboard.
-        let own: u64 = unsafe { msg_send![&**item, unsignedLongLongValue] };
-        own == number
-    })?;
+    let item = (0..outline.numberOfRows())
+        .filter_map(|row| outline.itemAtRow(row))
+        .find(|item| {
+            // SAFETY: NativeGPUI has numbers for items. They are signed there, but not on the pasteboard.
+            let own: u64 = unsafe { msg_send![&**item, unsignedLongLongValue] };
+            own == number
+        })?;
     path(outline, &item)
 }
 
@@ -274,7 +297,11 @@ unsafe extern "C-unwind" fn dropped(
             else {
                 return Bool::NO;
             };
-            told(Nested { id: row.id.clone(), parent: parent.id.clone(), index });
+            told(Nested {
+                id: row.id.clone(),
+                parent: parent.id.clone(),
+                index,
+            });
             Bool::YES
         }),
     }
@@ -315,9 +342,19 @@ mod tests {
             assert_eq!(sidebar.answer(&a, own, None), Answer::Never);
         }
         // Databases go into pages, and only pages into databases.
-        let base = |id: &str, inner| Row { database: true, ..Row::new(id, inner) };
+        let base = |id: &str, inner| Row {
+            database: true,
+            ..Row::new(id, inner)
+        };
         let sidebar = Sidebar {
-            rows: vec![Row::new("pages", [page("a"), base("b", vec![base("c", vec![])]), base("d", vec![])])],
+            rows: vec![Row::new(
+                "pages",
+                [
+                    page("a"),
+                    base("b", vec![base("c", vec![])]),
+                    base("d", vec![]),
+                ],
+            )],
             pages: "pages".into(),
             told: None,
         };
@@ -353,7 +390,11 @@ mod tests {
     fn what_is_in_no_group_stays_there() {
         let page = |id: &str| Row::new(id, []);
         let sidebar = Sidebar {
-            rows: vec![page("calendar"), page("tasks"), Row::new("pages", [page("a"), page("b")])],
+            rows: vec![
+                page("calendar"),
+                page("tasks"),
+                Row::new("pages", [page("a"), page("b")]),
+            ],
             pages: "pages".into(),
             told: None,
         };
@@ -362,7 +403,13 @@ mod tests {
         assert_eq!(sidebar.answer(&[0], &b, None), Answer::Never);
         assert_eq!(sidebar.answer(&b, &[1], None), Answer::Never);
         // Between the two, the nearest place for a page is before all others.
-        assert_eq!(sidebar.answer(&b, &[], Some(1)), Answer::Into(vec![2], Some(0)));
-        assert_eq!(sidebar.answer(&b, &[], None), Answer::Into(vec![2], Some(2)));
+        assert_eq!(
+            sidebar.answer(&b, &[], Some(1)),
+            Answer::Into(vec![2], Some(0))
+        );
+        assert_eq!(
+            sidebar.answer(&b, &[], None),
+            Answer::Into(vec![2], Some(2))
+        );
     }
 }

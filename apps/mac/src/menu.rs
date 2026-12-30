@@ -8,10 +8,11 @@ use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, IntoElement, LayoutId, Pixels, Window,
 };
-use native_gpui::{MenuEntry, NativeContextMenu, native_context_menu};
+use native_gpui::native_context_menu;
+pub use native_gpui::{MenuEntry, NativeContextMenu as ContextMenu};
 use quire_core::Color;
 
-use crate::theme;
+use crate::{float, theme};
 
 pub struct Menu<T> {
     pub entries: Vec<MenuEntry>,
@@ -95,6 +96,24 @@ impl<T> Menu<T> {
     }
 }
 
+impl<T: 'static> Menu<T> {
+    /// Opens it where the pointer is, which is what `at` has to be.
+    pub fn open(
+        self,
+        _at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        act: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) {
+        let picks = self.picks;
+        float::open_menu_here(self.entries, window, cx, move |index, window, cx| {
+            if let Some(Some(pick)) = picks.get(index) {
+                act(pick, window, cx);
+            }
+        });
+    }
+}
+
 /// Every colour, and none.
 pub fn colors<T>(current: Option<Color>, pick: impl Fn(Option<Color>) -> T) -> Menu<T> {
     let none = MenuEntry::item("Default").checked(current.is_none());
@@ -114,7 +133,7 @@ pub fn menu_on<T: 'static>(
     child: impl IntoElement,
     build: impl Fn(&App) -> Menu<T> + 'static,
     act: impl Fn(&T, &mut Window, &mut App) + 'static,
-) -> NativeContextMenu {
+) -> ContextMenu {
     let build = Rc::new(build);
     let again = build.clone();
     plain_menu_on(id, child, move |cx| build(cx).entries).on_select(move |index, window, cx| {
@@ -131,7 +150,7 @@ pub fn plain_menu_on(
     id: impl Into<ElementId>,
     child: impl IntoElement,
     entries: impl Fn(&App) -> Vec<MenuEntry> + 'static,
-) -> NativeContextMenu {
+) -> ContextMenu {
     let place = Rc::new(RefCell::new(None::<Hitbox>));
     let child = Placed {
         child: child.into_any_element(),
@@ -139,7 +158,10 @@ pub fn plain_menu_on(
     };
     native_context_menu(id, child).entries_at(move |_, window, cx| {
         let at = window.mouse_position();
-        let reached = place.borrow().as_ref().is_some_and(|place| place.is_hovered_at(at, window));
+        let reached = place
+            .borrow()
+            .as_ref()
+            .is_some_and(|place| place.is_hovered_at(at, window));
         // Without entries it does not open.
         if reached { entries(cx) } else { Vec::new() }
     })

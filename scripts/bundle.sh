@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Quire for all systems on a Mac: the app for macOS, the programs for Windows, and the packages for
-# Fedora and Arch, the last two for Intel, AMD and ARM. Or only those that are named:
+# Fedora, Arch and Debian, the last two for Intel, AMD and ARM. Or only those that are named:
 #   scripts/bundle.sh
 #   scripts/bundle.sh mac windows
 # Nothing is installed or released. Each is left in the dist of its app, where its scripts/release.sh looks.
@@ -22,13 +22,16 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 if [ $# = 0 ]; then set -- mac windows linux; fi
 
-# One after the other, as each takes all processors, and the containers half of the memory.
+# Ctrl-C ends all of it, and not only the one that is being built.
+trap 'exit 130' INT
+
+# One after the other, as each takes all processors.
 made=() failed=()
 for app in "$@"; do
   case "$app" in
   mac) options=(--no-install) ;;
   windows) options=() ;;
-  linux) options=(--fedora --arch --x64 --arm64) ;;
+  linux) options=(--fedora --arch --debian --x64 --arm64) ;;
   esac
   echo "==> $app"
   # Cargo.lock has the version of Quire itself as well. Where nothing in there may change, a new one in

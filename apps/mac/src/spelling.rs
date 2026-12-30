@@ -28,6 +28,10 @@ use crate::line::Laid;
 use crate::menu::Menu;
 use crate::prefs;
 
+#[path = "../../shared/spelling.rs"]
+mod alike;
+pub use alike::*;
+
 type Words = Rc<[Range<usize>]>;
 
 /// Texts that are asked about at once.
@@ -58,7 +62,10 @@ thread_local! {
 
 fn tag() -> NSInteger {
     CHECKER.with(|checker| {
-        let tag = checker.tag.get().unwrap_or_else(NSSpellChecker::uniqueSpellDocumentTag);
+        let tag = checker
+            .tag
+            .get()
+            .unwrap_or_else(NSSpellChecker::uniqueSpellDocumentTag);
         checker.tag.set(Some(tag));
         tag
     })
@@ -78,7 +85,10 @@ fn look_up(text: &str, view: EntityId, cx: &mut App) -> Option<Words> {
         if !checker.busy.replace(true) {
             cx.spawn(async move |cx| {
                 while let Some(texts) = next() {
-                    let answers = texts.into_iter().map(|text| (ask(&text), text)).collect::<Vec<_>>();
+                    let answers = texts
+                        .into_iter()
+                        .map(|text| (ask(&text), text))
+                        .collect::<Vec<_>>();
                     for (answer, text) in answers {
                         let words = answer.await.unwrap_or_default();
                         keep(text, words);
@@ -91,39 +101,6 @@ fn look_up(text: &str, view: EntityId, cx: &mut App) -> Option<Words> {
         }
         None
     })
-}
-
-fn next() -> Option<Vec<String>> {
-    CHECKER.with(|checker| {
-        let mut queue = checker.queue.borrow_mut();
-        // What was typed last is what is looked at.
-        let count = queue.len().min(BATCH);
-        let texts: Vec<String> = queue.drain(..count).collect();
-        checker.busy.set(!texts.is_empty());
-        (!texts.is_empty()).then_some(texts)
-    })
-}
-
-fn keep(text: String, words: Vec<Range<usize>>) {
-    CHECKER.with(|checker| {
-        // A word may have been learnt since this was asked, and all of it be asked again.
-        if checker.asked.borrow_mut().remove(&text) {
-            let mut known = checker.known.borrow_mut();
-            if known.len() >= MOST {
-                known.clear();
-            }
-            known.insert(text, words.into());
-        }
-    });
-}
-
-/// Has everything checked anew.
-fn forget() {
-    CHECKER.with(|checker| {
-        checker.known.borrow_mut().clear();
-        checker.asked.borrow_mut().clear();
-        checker.queue.borrow_mut().clear();
-    });
 }
 
 /// Has AppKit check a text, which answers from another thread.
@@ -168,44 +145,6 @@ fn ask(text: &str) -> oneshot::Receiver<Vec<Range<usize>>> {
     answer
 }
 
-/// Whether a word is none that a dictionary could have: code, an equation, a link, or part of an address.
-fn is_exempt(text: &RichText, word: &Range<usize>) -> bool {
-    let styled = text.ranges().any(|(range, style)| {
-        let within = range.start < word.end && word.start < range.end;
-        within && (style.code || style.math || style.link.is_some())
-    });
-    let all = text.as_str();
-    let start = all[..word.start].rfind(char::is_whitespace).map_or(0, |at| at + 1);
-    let end = all[word.end..].find(char::is_whitespace).map_or(all.len(), |at| word.end + at);
-    let around = all.get(start..end).unwrap_or_default();
-    styled || around.contains("://") || around.contains('@') || around.starts_with("www.")
-}
-
-/// What is left of the words of a text after it has been changed: those before and after the change.
-fn carry(old: &str, words: &[Range<usize>], new: &str) -> Vec<Range<usize>> {
-    let same = |(a, b): &(char, char)| a == b;
-    let ahead: usize =
-        old.chars().zip(new.chars()).take_while(same).map(|(letter, _)| letter.len_utf8()).sum();
-    let most = old.len().min(new.len()) - ahead;
-    let mut behind = 0;
-    for (letter, _) in old.chars().rev().zip(new.chars().rev()).take_while(same) {
-        if behind + letter.len_utf8() > most {
-            break;
-        }
-        behind += letter.len_utf8();
-    }
-    let end = old.len() - behind;
-    let moved = |at: usize| at + new.len() - old.len();
-    words
-        .iter()
-        .filter_map(|word| match word {
-            _ if word.end < ahead || (word.end <= ahead && old == new) => Some(word.clone()),
-            _ if word.start > end => Some(moved(word.start)..moved(word.end)),
-            _ => None,
-        })
-        .collect()
-}
-
 /// What is known of the spelling of the texts in a view.
 pub struct Spelling<K>(RefCell<HashMap<K, (String, Words)>>);
 
@@ -215,53 +154,7 @@ impl<K> Default for Spelling<K> {
     }
 }
 
-impl<K: Eq + Hash> Spelling<K> {
-    /// The words that are wrong in a text, for the view that shows it. `typed` is where the caret is if
-    /// something was just typed there: the word that it is at may well not be finished.
-    pub fn wrong(
-        &self,
-        key: K,
-        text: &RichText,
-        typed: Option<usize>,
-        view: EntityId,
-        cx: &mut App,
-    ) -> Vec<Range<usize>> {
-        let all = text.as_str();
-        if !prefs::get().spelling || all.trim().is_empty() {
-            return Vec::new();
-        }
-        let mut before = self.0.borrow_mut();
-        let words = match look_up(all, view, cx) {
-            Some(words) => {
-                before.insert(key, (all.to_owned(), words.clone()));
-                words
-            }
-            None => match before.get(&key) {
-                Some((old, words)) => carry(old, words, all).into(),
-                None => return Vec::new(),
-            },
-        };
-        let is_typed = |word: &&Range<usize>| typed.is_some_and(|at| word.start <= at && at <= word.end);
-        let words = words.iter().filter(|word| !is_typed(word) && !is_exempt(text, word));
-        words.cloned().collect()
-    }
-}
-
-/// The word at an offset, if that is known to be wrong.
-fn wrong_at(text: &RichText, at: usize) -> Option<Range<usize>> {
-    if !prefs::get().spelling {
-        return None;
-    }
-    let known = CHECKER.with(|checker| checker.known.borrow().get(text.as_str()).cloned())?;
-    let mut words = known.iter().filter(|word| !is_exempt(text, word));
-    words.find(|word| word.start <= at && at <= word.end).cloned()
-}
-
-/// The same for the word under the pointer, in a text that is drawn there.
-pub fn wrong_under(text: &RichText, laid: &Laid, place: Point<Pixels>) -> Option<Range<usize>> {
-    let word = wrong_at(text, laid.offset_at(place))?;
-    laid.boxes(word.clone()).iter().any(|row| row.contains(&place)).then_some(word)
-}
+impl<K: Eq + Hash> Spelling<K> {}
 
 /// The first word that is wrong from an offset on, as AppKit answers it at once.
 pub fn next_wrong(text: &RichText, from: usize) -> Option<Range<usize>> {
@@ -281,12 +174,16 @@ pub fn next_wrong(text: &RichText, from: usize) -> Option<Range<usize>> {
                 std::ptr::null_mut(),
             )
     };
-    let words = results.iter().filter(|result| result.resultType() == NSTextCheckingType::Spelling);
+    let words = results
+        .iter()
+        .filter(|result| result.resultType() == NSTextCheckingType::Spelling);
     let words = words.map(|result| {
         let NSRange { location, length } = result.range();
         from_utf16(all, location)..from_utf16(all, location + length)
     });
-    words.filter(|word| word.start >= from).find(|word| !is_exempt(text, word))
+    words
+        .filter(|word| word.start >= from)
+        .find(|word| !is_exempt(text, word))
 }
 
 /// What the word could have been meant to be, the likeliest first.
@@ -395,7 +292,10 @@ mod tests {
         let old = "teh cat sta on teh mat";
         let words = [0..3, 8..11, 15..18];
         // Typed in the middle, and all after it moves along.
-        assert_eq!(carry(old, &words, "teh cat stay on teh mat"), [0..3, 16..19]);
+        assert_eq!(
+            carry(old, &words, "teh cat stay on teh mat"),
+            [0..3, 16..19]
+        );
         assert_eq!(carry(old, &words, "teh cat sta on teh mat now"), words);
         assert_eq!(carry(old, &words, "cat sta on teh mat"), [4..7, 11..14]);
         assert!(carry(old, &words, "").is_empty());

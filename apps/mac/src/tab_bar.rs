@@ -1,4 +1,5 @@
-//! The tabs as the toolbar shows them: one capsule with all of them in it, as in Safari.
+//! The tabs as the toolbar shows them: one capsule with all of them in it, as in Safari. A single tab
+//! is not shown, and its room is a part of the title bar like any other.
 //!
 //! An AppKit view, since what GPUI draws is under the toolbar and its drags move the window.
 
@@ -8,7 +9,10 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2::{available, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, available, define_class, msg_send,
+    sel,
+};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityElement, NSAccessibilityRadioButtonRole,
     NSAccessibilityTabGroupRole, NSAppearanceCustomization, NSAppearanceNameAqua,
@@ -71,7 +75,11 @@ pub struct Shown {
 
 #[derive(Clone, Copy)]
 enum Press {
-    Tab { index: usize, from: f64, moving: bool },
+    Tab {
+        index: usize,
+        from: f64,
+        moving: bool,
+    },
     Close(usize),
 }
 
@@ -265,6 +273,7 @@ define_class!(
                 .faces
                 .iter()
                 .enumerate()
+                .filter(|_| self.has_several())
                 .map(|(index, face)| {
                     let tab = TabElement::new(self, index);
                     unsafe { tab.setAccessibilityParent(Some(self.as_ref())) };
@@ -444,14 +453,26 @@ impl TabBar {
         this.addSubview(&track);
         this.addSubview(&canvas);
         this.addSubview(&pill);
-        this.ivars().layers.set(Layers { track, shade, canvas, pill, front }).ok();
-        this.setAccessibilityElement(true);
+        this.ivars()
+            .layers
+            .set(Layers {
+                track,
+                shade,
+                canvas,
+                pill,
+                front,
+            })
+            .ok();
         this.setAccessibilityRole(Some(unsafe { NSAccessibilityTabGroupRole }));
         this.setAccessibilityLabel(Some(&NSString::from_str("Tabs")));
         // Takes all the room the buttons leave it. The capsule finds its own place in that.
         this.setTranslatesAutoresizingMaskIntoConstraints(false);
-        this.heightAnchor().constraintEqualToConstant(HEIGHT).setActive(true);
-        this.widthAnchor().constraintGreaterThanOrEqualToConstant(100.).setActive(true);
+        this.heightAnchor()
+            .constraintEqualToConstant(HEIGHT)
+            .setActive(true);
+        this.widthAnchor()
+            .constraintGreaterThanOrEqualToConstant(100.)
+            .setActive(true);
         let wide = this.widthAnchor().constraintEqualToConstant(5000.);
         wide.setPriority(200.);
         wide.setActive(true);
@@ -499,11 +520,13 @@ impl TabBar {
             let switches = old == new && before.open != shown.open;
             (same && (old != new || switches), switches)
         };
-        if !moves {
+        // The bar comes and goes at once: its glass cannot fade, and would be left hanging there.
+        let several = before.faces.len() > 1 && self.has_several();
+        if several && !moves {
             return;
         }
         self.ivars().motion.take();
-        if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+        if !several || NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
             return;
         }
         let link: Option<Retained<AnyObject>> =
@@ -525,7 +548,9 @@ impl TabBar {
     fn scene(&self) -> Scene {
         let shown = self.ivars().shown.borrow();
         let capsule = self.capsule();
-        let slots: Vec<NSRect> = (0..shown.faces.len()).map(|index| self.slot(index)).collect();
+        let slots: Vec<NSRect> = (0..shown.faces.len())
+            .map(|index| self.slot(index))
+            .collect();
         let still = Scene {
             capsule,
             pill: self.slot(shown.open),
@@ -561,12 +586,27 @@ impl TabBar {
 
     /// Puts the glass where the tabs are drawn.
     fn arrange(&self) {
-        let Some(Layers { track, shade, canvas, pill, front }) = self.ivars().layers.get() else {
+        let Some(Layers {
+            track,
+            shade,
+            canvas,
+            pill,
+            front,
+        }) = self.ivars().layers.get()
+        else {
             return;
         };
-        track.setHidden(self.count() == 0);
-        pill.setHidden(self.count() == 0);
-        let Scene { capsule, pill: slot, .. } = self.scene();
+        let Scene {
+            capsule,
+            pill: slot,
+            ..
+        } = self.scene();
+        // Not the bar itself, which the toolbar would give no room, and which moves the window.
+        let hidden = !self.has_several();
+        track.setHidden(hidden);
+        canvas.setHidden(hidden);
+        pill.setHidden(hidden);
+        self.setAccessibilityElement(!hidden);
         if track.frame() != capsule {
             track.setFrame(capsule);
             shade.setFrame(rect(0., 0., capsule.size.width, capsule.size.height));
@@ -606,6 +646,11 @@ impl TabBar {
         self.ivars().shown.borrow().faces.len()
     }
 
+    /// Whether there is anything to choose between, and so to show.
+    fn has_several(&self) -> bool {
+        self.count() > 1
+    }
+
     fn place(&self, event: &NSEvent) -> NSPoint {
         self.convertPoint_fromView(event.locationInWindow(), None)
     }
@@ -629,7 +674,7 @@ impl TabBar {
     fn tab_at(&self, place: NSPoint) -> Option<usize> {
         let capsule = self.capsule();
         let count = self.count();
-        if count == 0 || !contains(capsule, place) {
+        if !self.has_several() || !contains(capsule, place) {
             return None;
         }
         let part = (place.x - capsule.origin.x - INSET) / (capsule.size.width - 2. * INSET);
@@ -638,7 +683,7 @@ impl TabBar {
 
     fn close_button(&self, slot: NSRect) -> Option<NSRect> {
         let middle = slot.origin.y + slot.size.height / 2.;
-        (self.count() > 1 && slot.size.width >= ROOMY)
+        (self.has_several() && slot.size.width >= ROOMY)
             .then(|| rect(slot.origin.x + 7., middle - CLOSE / 2., CLOSE, CLOSE))
     }
 
@@ -646,7 +691,15 @@ impl TabBar {
         self.close_button(self.slot(index)).is_some_and(|button| {
             // A little more than what is drawn.
             let NSRect { origin, size } = button;
-            contains(rect(origin.x - 3., origin.y - 3., size.width + 6., size.height + 6.), place)
+            contains(
+                rect(
+                    origin.x - 3.,
+                    origin.y - 3.,
+                    size.width + 6.,
+                    size.height + 6.,
+                ),
+                place,
+            )
         })
     }
 
@@ -686,7 +739,6 @@ impl TabBar {
             };
             unsafe { item.setTarget(Some(self.as_ref())) };
             item.setTag(index as isize);
-            item.setEnabled(self.count() > 1);
             menu.addItem(&item);
         }
         menu
@@ -710,7 +762,11 @@ impl TabBar {
         }
         let dark = self.is_dark();
         let label = |strength: f64| {
-            let strength = if shown.active { strength } else { strength * 0.6 };
+            let strength = if shown.active {
+                strength
+            } else {
+                strength * 0.6
+            };
             NSColor::labelColor().colorWithAlphaComponent(strength)
         };
         let hover = self.ivars().hover.get();
@@ -726,10 +782,13 @@ impl TabBar {
             let open = index == shown.open;
             let over = hover.filter(|(over, _)| *over == index);
             if !open && over.is_some() {
-                NSColor::labelColor().colorWithAlphaComponent(0.06).setFill();
+                NSColor::labelColor()
+                    .colorWithAlphaComponent(0.06)
+                    .setFill();
                 round(slot).fill();
             }
-            let beside = |other: usize| other == shown.open || hover.is_some_and(|(over, _)| over == other);
+            let beside =
+                |other: usize| other == shown.open || hover.is_some_and(|(over, _)| over == other);
             if index > 0 && !beside(index) && !beside(index - 1) {
                 NSColor::separatorColor().setFill();
                 NSBezierPath::fillRect(rect(slot.origin.x - 0.5, HEIGHT / 2. - 8., 1., 16.));
@@ -764,7 +823,11 @@ impl TabBar {
         let title = NSString::from_str(&face.title);
         let look = attributes(13., color);
         let wants = unsafe { title.sizeWithAttributes(Some(&look)) };
-        let width = if narrow { 0. } else { wants.width.ceil().min(room).max(0.) };
+        let width = if narrow {
+            0.
+        } else {
+            wants.width.ceil().min(room).max(0.)
+        };
         let whole = if narrow { ICON } else { ICON + GAP + width };
         let x = if narrow {
             origin.x + (size.width - whole) / 2.
@@ -774,7 +837,12 @@ impl TabBar {
         let square = rect(x, middle - ICON / 2., ICON, ICON);
         self.ivars().icons.draw(&face.icon, square, 13., color);
         if !narrow {
-            let line = rect(x + ICON + GAP, middle - wants.height / 2., width, wants.height);
+            let line = rect(
+                x + ICON + GAP,
+                middle - wants.height / 2.,
+                width,
+                wants.height,
+            );
             unsafe { title.drawInRect_withAttributes(line, Some(&look)) };
         }
     }

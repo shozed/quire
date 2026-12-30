@@ -12,7 +12,9 @@ use native_gpui::{
 };
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityCheckBoxRole, NSAccessibilityElement, NSAccessibilityListRole,
     NSBezierPath, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent, NSScrollView,
@@ -114,17 +116,17 @@ pub fn open(
 
 impl OptionList {
     /// What is looked for.
-    pub fn typed(&self) -> String {
+    pub fn typed(&self, _: &App) -> String {
         self.view.typed()
     }
 
-    pub fn show(&self, offers: Vec<Offer>) {
+    pub fn show(&self, offers: Vec<Offer>, _: &mut App) {
         let height = self.view.show(offers);
         resize(&self.view, WIDTH, height);
     }
 
     /// Goes back to all there is, to pick another.
-    pub fn clear(&self) {
+    pub fn clear(&self, _: &mut App) {
         self.view.clear();
     }
 }
@@ -421,7 +423,14 @@ impl List {
         scroll.setDocumentView(Some(&rows));
         this.addSubview(&scroll);
 
-        this.ivars().parts.set(Parts { field, scroll, rows }).ok();
+        this.ivars()
+            .parts
+            .set(Parts {
+                field,
+                scroll,
+                rows,
+            })
+            .ok();
         this
     }
 
@@ -431,14 +440,23 @@ impl List {
             return;
         };
         window.makeFirstResponder(Some(&parts.field));
-        let picked = self.ivars().offers.borrow().iter().position(|offer| offer.on);
+        let picked = self
+            .ivars()
+            .offers
+            .borrow()
+            .iter()
+            .position(|offer| offer.on);
         if let Some(picked) = picked {
             parts.rows.scrollRectToVisible(slot(picked));
         }
     }
 
     fn typed(&self) -> String {
-        let field = self.ivars().parts.get().map(|parts| parts.field.stringValue().to_string());
+        let field = self
+            .ivars()
+            .parts
+            .get()
+            .map(|parts| parts.field.stringValue().to_string());
         field.unwrap_or_default().trim().to_owned()
     }
 
@@ -465,7 +483,10 @@ impl List {
         let long = count as f64 * ROW;
         let typed = self.typed();
         let other = *ivars.sought.borrow() != typed;
-        let gone = ivars.chosen.get().is_some_and(|chosen| chosen >= offers.len());
+        let gone = ivars
+            .chosen
+            .get()
+            .is_some_and(|chosen| chosen >= offers.len());
         ivars.offers.replace(offers);
         ivars.sought.replace(typed);
         if other || gone {
@@ -473,7 +494,9 @@ impl List {
         }
 
         let high = parts.field.fittingSize().height;
-        parts.field.setFrame(rect(MARGIN, MARGIN, WIDTH - 2. * MARGIN, high));
+        parts
+            .field
+            .setFrame(rect(MARGIN, MARGIN, WIDTH - 2. * MARGIN, high));
         let head = MARGIN + high + INSET;
         let height = (head + long.min(DOWN * ROW) + INSET).max(ivars.height.get());
         ivars.height.set(height);
@@ -542,7 +565,11 @@ impl List {
         if offers.is_empty() {
             let left = INSET + PAD;
             let within = rect(left, 0., WIDTH - 2. * left, ROW);
-            return write("Type to make the first one", within, &NSColor::secondaryLabelColor());
+            return write(
+                "Type to make the first one",
+                within,
+                &NSColor::secondaryLabelColor(),
+            );
         }
         for (index, offer) in offers.iter().enumerate() {
             if rows.needsToDrawRect(slot(index)) {
@@ -560,7 +587,8 @@ impl List {
         } else {
             NSColor::labelColor()
         };
-        let square = |left: f64, side: f64| rect(left, origin.y + (size.height - side) / 2., side, side);
+        let square =
+            |left: f64, side: f64| rect(left, origin.y + (size.height - side) / 2., side, side);
         let icons = &self.ivars().icons;
         let mut left = origin.x + PAD;
         if offer.on {
@@ -572,13 +600,22 @@ impl List {
             Mark::New => icons.draw(&Icon::Symbol("plus"), square(left, MARK), 13., &ink),
             // A colour of its own could be lost on the accent colour.
             Mark::Icon(Icon::Chosen(name, Some(_))) if chosen => {
-                icons.draw(&Icon::Chosen(name.clone(), None), square(left, MARK), 13., &ink);
+                icons.draw(
+                    &Icon::Chosen(name.clone(), None),
+                    square(left, MARK),
+                    13.,
+                    &ink,
+                );
             }
             Mark::Icon(icon) => icons.draw(icon, square(left, MARK), 13., &ink),
         }
         left += MARK + GAP;
         let width = origin.x + size.width - PAD - left;
-        write(&title(offer), rect(left, origin.y, width, size.height), &ink);
+        write(
+            &title(offer),
+            rect(left, origin.y, width, size.height),
+            &ink,
+        );
     }
 }
 
@@ -590,7 +627,12 @@ fn dot(color: Option<Color>, within: NSRect, chosen: bool) {
         NSColor::alternateSelectedControlTextColor().set();
         disc.fill();
         let NSRect { origin, size } = within;
-        let inner = rect(origin.x + 1.5, origin.y + 1.5, size.width - 3., size.height - 3.);
+        let inner = rect(
+            origin.x + 1.5,
+            origin.y + 1.5,
+            size.width - 3.,
+            size.height - 3.,
+        );
         ink.setFill();
         NSBezierPath::bezierPathWithOvalInRect(inner).fill();
     } else {
@@ -604,7 +646,12 @@ fn write(text: &str, within: NSRect, color: &NSColor) {
     let (text, look) = (NSString::from_str(text), attributes(13., color));
     let height = unsafe { text.sizeWithAttributes(Some(&look)) }.height;
     let NSRect { origin, size } = within;
-    let into = rect(origin.x, origin.y + (size.height - height) / 2., size.width, height);
+    let into = rect(
+        origin.x,
+        origin.y + (size.height - height) / 2.,
+        size.width,
+        height,
+    );
     unsafe { text.drawInRect_withAttributes(into, Some(&look)) };
 }
 
@@ -624,7 +671,11 @@ mod tests {
 
     #[test]
     fn what_is_to_be_made_says_so() {
-        let offer = |mark| Offer { title: "Poetry".into(), mark, on: false };
+        let offer = |mark| Offer {
+            title: "Poetry".into(),
+            mark,
+            on: false,
+        };
         assert_eq!(title(&offer(Mark::New)), "Create “Poetry”");
         assert_eq!(title(&offer(Mark::Dot(None))), "Poetry");
     }

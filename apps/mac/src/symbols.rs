@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
 
-use crate::icons::words;
+use quire_core::emoji::words;
 
 const LISTS: &str = "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources";
 
@@ -86,7 +86,12 @@ static ALL: LazyLock<Vec<Entry>> = LazyLock::new(|| {
     let Some(mut names) = names() else {
         // Without the lists there are at least these.
         let first = FIRST.split_whitespace();
-        return first.map(|name| Entry { name: name.to_owned(), about: also(name) }).collect();
+        return first
+            .map(|name| Entry {
+                name: name.to_owned(),
+                about: also(name),
+            })
+            .collect();
     };
     let known: HashSet<String> = names.iter().cloned().collect();
     names.retain(|name| match name.rsplit_once('.') {
@@ -98,16 +103,23 @@ static ALL: LazyLock<Vec<Entry>> = LazyLock::new(|| {
     let mut about = about();
     let entries = names.into_iter().map(|name| {
         let words = about.remove(&name).unwrap_or_default();
-        Entry { about: format!("{words} {}", also(&name)).to_lowercase(), name }
+        Entry {
+            about: format!("{words} {}", also(&name)).to_lowercase(),
+            name,
+        }
     });
     entries.collect()
 });
 
 fn also(name: &str) -> String {
     let begins = |start: &str| {
-        name.strip_prefix(start).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        name.strip_prefix(start)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     };
-    let all = ALSO.iter().filter(|(start, _)| begins(start)).map(|(_, words)| *words);
+    let all = ALSO
+        .iter()
+        .filter(|(start, _)| begins(start))
+        .map(|(_, words)| *words);
     all.collect::<Vec<_>>().join(" ")
 }
 
@@ -119,7 +131,9 @@ fn names() -> Option<Vec<String>> {
     // SAFETY: What is in the list is looked at before it is taken for text.
     let all: Retained<NSArray<AnyObject>> =
         unsafe { NSArray::arrayWithContentsOfURL_error(&list("symbol_order")) }.ok()?;
-    let all = all.iter().filter_map(|name| Some(name.downcast_ref::<NSString>()?.to_string()));
+    let all = all
+        .iter()
+        .filter_map(|name| Some(name.downcast_ref::<NSString>()?.to_string()));
     Some(all.collect()).filter(|all: &Vec<_>| !all.is_empty())
 }
 
@@ -133,7 +147,9 @@ fn about() -> HashMap<String, String> {
     let (names, words) = all.to_vecs();
     let pairs = names.iter().zip(&words).filter_map(|(name, words)| {
         let words = words.downcast_ref::<NSArray>()?;
-        let words = words.iter().filter_map(|word| Some(word.downcast_ref::<NSString>()?.to_string()));
+        let words = words
+            .iter()
+            .filter_map(|word| Some(word.downcast_ref::<NSString>()?.to_string()));
         Some((name.to_string(), words.collect::<Vec<_>>().join(" ")))
     });
     pairs.collect()
