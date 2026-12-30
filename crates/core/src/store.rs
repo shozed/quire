@@ -31,6 +31,7 @@ use crate::front::Front;
 use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
 use crate::query::{self, Dialect};
+use crate::unused::Search;
 use crate::watch::Change;
 use crate::{Color, fresh_id, markdown};
 
@@ -214,6 +215,9 @@ pub struct Trashed {
     /// Name of its file, and of its folder, in the trash.
     name: String,
     database: bool,
+    /// Whether these are attachments that nothing used, and no page.
+    #[serde(default)]
+    pub attachments: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -3234,6 +3238,7 @@ impl Workspace {
             when: Stamp::now().to_string(),
             name: name.into_owned(),
             database: node.is_database(),
+            attachments: false,
         };
         let extension = node.extension();
         let along = node.folder.is_none() && self.owns_folder(id);
@@ -3271,6 +3276,9 @@ impl Workspace {
             .position(|entry| entry.id == id)
             .ok_or_else(|| missing(id))?;
         let entry = self.state.trash[index].clone();
+        if entry.attachments {
+            return self.put_back(id);
+        }
         let parent = entry
             .parent
             .as_deref()
@@ -3307,6 +3315,92 @@ impl Workspace {
             self.update(id, |node| node.row.title = entry.title)?;
         }
         self.save_state()
+    }
+
+    /// For finding the attachments that nothing uses. `also` are texts from elsewhere that may name some.
+    pub fn look_for_unused(&self, also: Vec<String>) -> Search {
+        let mut folders = self.root.ancestors().take(8);
+        let vault = folders.find(|folder| folder.join(".obsidian").is_dir());
+        Search {
+            vault: vault.unwrap_or(&self.root).to_owned(),
+            attachments: self.root.join(ATTACHMENTS),
+            also,
+        }
+    }
+
+    /// Moves attachments to the trash, where they are one entry. They are given by their paths among the
+    /// others.
+    pub fn throw_out(&mut self, files: &[PathBuf]) -> io::Result<()> {
+        let id = fresh_id();
+        let (from, to) = (
+            self.root.join(ATTACHMENTS),
+            self.trash_folder().join(&id).join(ATTACHMENTS),
+        );
+        let (mut moved, mut trouble) = (0, None);
+        for file in files {
+            match move_file(&from.join(file), &to.join(file)) {
+                Ok(()) => moved += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    trouble = Some(error);
+                    break;
+                }
+            }
+        }
+        // Those that are there already must be found again, whatever became of the rest.
+        if moved > 0 {
+            let title = match moved {
+                1 => "1 Unused Attachment".to_owned(),
+                _ => format!("{moved} Unused Attachments"),
+            };
+            let entry = Trashed {
+                id,
+                title,
+                parent: None,
+                when: Stamp::now().to_string(),
+                name: ATTACHMENTS.to_owned(),
+                database: false,
+                attachments: true,
+            };
+            self.state.trash.insert(0, entry);
+            self.save_state()?;
+            self.scan()?;
+        }
+        trouble.map_or(Ok(()), Err)
+    }
+
+    /// Puts attachments back where they were. One whose place was taken since gets a number.
+    fn put_back(&mut self, id: &str) -> io::Result<()> {
+        fn walk(from: &Path, to: &Path) -> io::Result<()> {
+            for entry in fs::read_dir(from)? {
+                let entry = entry?;
+                let new = to.join(entry.file_name());
+                if entry.file_type()?.is_dir() {
+                    walk(&entry.path(), &new)?;
+                    fs::remove_dir(entry.path())?;
+                    continue;
+                }
+                let stem = new.file_stem().unwrap_or_default().to_string_lossy();
+                let end = new.extension().map(|end| format!(".{}", end.to_string_lossy()));
+                let end = end.unwrap_or_default();
+                let numbered = (2..).map(|number| to.join(format!("{stem}-{number}{end}")));
+                let mut places = std::iter::once(new.clone()).chain(numbered);
+                if let Some(free) = places.find(|place| !place.exists()) {
+                    move_file(&entry.path(), &free)?;
+                }
+            }
+            Ok(())
+        }
+        let folder = self.trash_folder().join(id);
+        let kept = folder.join(ATTACHMENTS);
+        if kept.is_dir() {
+            walk(&kept, &self.root.join(ATTACHMENTS))?;
+            fs::remove_dir(&kept)?;
+        }
+        fs::remove_dir(folder).ok();
+        self.state.trash.retain(|entry| entry.id != id);
+        self.save_state()?;
+        self.scan()
     }
 
     /// Deletes for good what is in the trash under this id.
@@ -3391,6 +3485,15 @@ impl Workspace {
         self.scan()?;
         Ok((picture(self), files(self)) != before)
     }
+}
+
+/// Moves a file to a folder that need not be there yet.
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::symlink_metadata(from)?;
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::rename(from, to)
 }
 
 /// What a node's file is to hold.
@@ -4293,6 +4396,96 @@ mod tests {
         let plain = folder.0.join("LICENSE");
         fs::write(&plain, "x").unwrap();
         assert!(workspace.attach(&plain, "ab12").unwrap().ends_with("_ab12"));
+    }
+
+    /// What nothing uses in this workspace.
+    fn unused(workspace: &Workspace) -> Vec<String> {
+        let found = workspace.look_for_unused(Vec::new()).run().unwrap();
+        found.files.iter().map(|path| slashed(path)).collect()
+    }
+
+    #[test]
+    fn what_anything_names_is_in_use() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let page = workspace.add_page(None, "Trip").unwrap();
+        let gone = workspace.add_page(None, "Gone").unwrap();
+        let ways = ["a.png", "b.png", "c.png", "d.pdf", "e.png", "f.png", "g h.png", "i.png"];
+        for name in ways.iter().chain(&["old.png", "in/old.png", "LICENSE", "note.md", ".hidden"]) {
+            write(&folder, &format!("Attachments/{name}"), "12345");
+        }
+        workspace
+            .update(&page, |node| {
+                node.look.icon = Some("Attachments/a.png".into());
+                node.look.cover = Some("Attachments/b.png".into());
+                node.body = "![](Attachments/c.png)\n\n[d](Attachments/d.pdf)".into();
+            })
+            .unwrap();
+        // In the trash, in something that makes no sense, in a drawing, and in a page that was made elsewhere.
+        workspace.update(&gone, |node| node.body = "![](Attachments/e.png)".into()).unwrap();
+        workspace.move_to_trash(&gone).unwrap();
+        write(&folder, "Broken.base", "[: Attachments/f.png");
+        write(&folder, "Plan.canvas", r#"{"nodes":[{"file":"Attachments/g h.png"}]}"#);
+        write(&folder, "Trip/Else.md", "![[i.png]]");
+        workspace.refresh().unwrap();
+        assert_eq!(unused(&workspace), ["LICENSE", "in/old.png", "old.png"]);
+        // What was thrown out does not keep anything, nor is it found again.
+        let found = workspace.look_for_unused(vec!["Attachments/LICENSE".into()]).run().unwrap();
+        assert_eq!(found.summary(), "2 files, 10 bytes");
+        workspace.throw_out(&found.files).unwrap();
+        assert_eq!(unused(&workspace), ["LICENSE"]);
+        // Obsidian remembers what was open last. The rest of the vault can use what is in here.
+        let (outer, inner) = (Folder::new(), "Quire/Attachments");
+        for name in ["x.png", "y.png", "z.png"] {
+            write(&outer, &format!("{inner}/{name}"), "1");
+        }
+        write(&outer, ".obsidian/workspace.json", "[\"Quire/Attachments/x.png\"]");
+        write(&outer, ".obsidian/plugins/home/data.json", "\"Quire/Attachments/y.png\"");
+        write(&outer, "Diary.md", "![[z.png]]");
+        let workspace = Workspace::open(outer.0.join("Quire")).unwrap();
+        assert_eq!(unused(&workspace), ["x.png"]);
+    }
+
+    #[test]
+    fn nothing_is_called_unused_while_a_page_is_away() {
+        let folder = Folder::new();
+        write(&folder, "Attachments/a.png", "1");
+        write(&folder, ".Trip.md.icloud", "");
+        let workspace = folder.open();
+        let error = workspace.look_for_unused(Vec::new()).run().unwrap_err();
+        assert!(error.to_string().contains("Trip.md"), "{error}");
+        fs::remove_file(folder.0.join(".Trip.md.icloud")).unwrap();
+        write(&folder, ".b.png.icloud", "");
+        assert_eq!(unused(&workspace), ["a.png"]);
+    }
+
+    #[test]
+    fn unused_attachments_come_back_from_the_trash() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let files = ["Attachments/a.png", "Attachments/in/b.png"];
+        for file in files {
+            write(&folder, file, file);
+        }
+        let found = workspace.look_for_unused(Vec::new()).run().unwrap();
+        workspace.throw_out(&found.files).unwrap();
+        assert_eq!(folder.files(), [""; 0]);
+        // It is still known after a restart.
+        let mut workspace = folder.open();
+        let entry = workspace.trash()[0].clone();
+        assert_eq!((entry.title.as_str(), entry.attachments), ("2 Unused Attachments", true));
+        write(&folder, files[0], "new");
+        workspace.restore(&entry.id).unwrap();
+        assert!(workspace.trash().is_empty());
+        assert_eq!(folder.files(), ["Attachments/a-2.png", files[0], files[1]]);
+        assert_eq!(read(&folder, files[0]), "new");
+        assert_eq!(read(&folder, "Attachments/a-2.png"), files[0]);
+        // Deleting it for good leaves nothing.
+        let found = workspace.look_for_unused(Vec::new()).run().unwrap();
+        workspace.throw_out(&found.files).unwrap();
+        let id = workspace.trash()[0].id.clone();
+        workspace.erase(&id).unwrap();
+        assert!(!workspace.trash_folder().join(&id).exists() && folder.files().is_empty());
     }
 
     #[test]

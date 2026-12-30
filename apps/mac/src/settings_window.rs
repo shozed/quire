@@ -25,7 +25,6 @@ use objc2_app_kit::{
 use objc2_foundation::ns_string;
 use quire_core::date::DateFormat;
 use quire_core::Color;
-use quire_core::kitty::Scheme;
 use quire_core::settings::Page;
 
 use crate::bounce::Bounce;
@@ -36,13 +35,14 @@ use crate::page::icon;
 use crate::permissions::{self, Permissions};
 use crate::prefs::{Fill, Opening, Prefs, TileStyle};
 use crate::settings_sidebar::{self, SettingsSidebar, SidebarEvent};
+use crate::shell::Shell;
 use crate::shortcuts::{self, Shortcuts};
-use crate::{prefs, theme, updates};
+use crate::{prefs, theme, themes, updates};
 
 const WIDTH: f32 = 725.;
 /// Enough for the longest page. On a screen that is too small for it, the window is lower, and that page
 /// scrolls.
-const HEIGHT: f32 = 723.;
+const HEIGHT: f32 = 817.;
 /// What is left free of a small screen, above and below the window together.
 const MARGIN: f32 = 40.;
 const SIDEBAR: f32 = settings_sidebar::WIDTH as f32;
@@ -621,22 +621,9 @@ impl SettingsView {
             let Ok(Ok(Some(paths))) = asked.await else {
                 return;
             };
+            let trouble = themes::import(paths, cx).await;
             view.update(cx, |view, cx| {
-                view.trouble = None;
-                for path in paths {
-                    let name = path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let text = std::fs::read(&path).unwrap_or_default();
-                    match Scheme::read(&String::from_utf8_lossy(&text)) {
-                        Some(theme) => prefs::change(cx, |prefs| prefs.dress(&theme)),
-                        None => {
-                            view.trouble = Some(format!("“{name}” is no theme of kitty").into())
-                        }
-                    }
-                }
+                view.trouble = trouble.map(Into::into);
                 cx.notify();
             })
             .ok();
@@ -674,6 +661,23 @@ impl SettingsView {
             .control_size(ControlSize::Small)
             .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.spelling = *on));
         row("Check spelling while typing", switch).into_any_element()
+    }
+
+    fn draw_unused() -> AnyElement {
+        let clean = native_button("unused", "Clean Up…").on_click(|_, _, cx| Shell::clean_up(cx));
+        let what = div()
+            .text_size(px(12.))
+            .text_color(theme::secondary())
+            .child("Moves files that nothing uses to the Bin");
+        let words = div().flex_1().min_w_0().child("Unused Attachments").child(what);
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .py(px(6.))
+            .child(words)
+            .child(clean)
+            .into_any_element()
     }
 
     fn draw_updates() -> Vec<AnyElement> {
@@ -914,7 +918,8 @@ impl SettingsView {
                 )
                 .into_any_element(),
                 section("Writing", self.mark(5, vec![Self::draw_spelling()])).into_any_element(),
-                section("Updates", self.mark(6, Self::draw_updates())).into_any_element(),
+                section("Attachments", self.mark(6, vec![Self::draw_unused()])).into_any_element(),
+                section("Updates", self.mark(7, Self::draw_updates())).into_any_element(),
             ],
             Page::Sidebar => vec![
                 section("Show in Sidebar", self.mark(0, Self::draw_places())).into_any_element(),

@@ -69,6 +69,8 @@ mod tab_bar;
 #[path = "../../shared/tex.rs"]
 mod tex;
 mod theme;
+#[path = "../../shared/themes.rs"]
+mod themes;
 mod tiles;
 #[path = "../../shared/timing.rs"]
 mod timing;
@@ -78,7 +80,7 @@ mod updates;
 use std::path::PathBuf;
 
 use futures::StreamExt;
-use gpui::{App, Bounds, WindowBounds, WindowHandle, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, Entity, WindowBounds, WindowHandle, WindowOptions, prelude::*, px, size};
 use native_gpui::{install_menus, remember_frame, tokens, window_options};
 use quire_core::session::Session;
 use quire_core::settings::Page;
@@ -144,6 +146,11 @@ fn main_window(cx: &App) -> Option<WindowHandle<Shell>> {
     cx.windows()
         .into_iter()
         .find_map(|window| window.downcast::<Shell>())
+}
+
+/// What is in that window, if it is there.
+pub fn main_shell(cx: &App) -> Option<Entity<Shell>> {
+    main_window(cx)?.entity(cx).ok()
 }
 
 /// Opens the pages that links from other apps lead to.

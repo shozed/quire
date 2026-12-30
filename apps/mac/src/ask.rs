@@ -2,6 +2,7 @@
 //! back, and word of what went wrong.
 
 use block2::RcBlock;
+use futures::FutureExt;
 use futures::channel::oneshot;
 use gpui::AsyncApp;
 use objc2::rc::Retained;
@@ -56,6 +57,49 @@ pub async fn offers(title: String, detail: String, verb: &str, close: &str, _: &
         show(&alert, &window)
     };
     answered.await.unwrap_or(false)
+}
+
+/// Has one of two things picked, of which Return does the first. True for that, and `None` if it is to be
+/// neither. As above, for a task of its own.
+pub async fn picks(
+    title: String,
+    detail: String,
+    verbs: [&str; 2],
+    _: &AsyncApp,
+) -> Option<bool> {
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    let window = app.mainWindow().or_else(|| app.keyWindow())?;
+    let answered = {
+        let alert = alert(&title, &detail, mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        for verb in verbs.into_iter().chain(["Cancel"]) {
+            alert.addButtonWithTitle(&NSString::from_str(verb));
+        }
+        show_all(&alert, &window)
+    };
+    match answered.await.unwrap_or(2) {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+/// Something that is only to be known. As above, for a task of its own.
+pub async fn says(title: String, detail: String, _: &AsyncApp) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.mainWindow().or_else(|| app.keyWindow()) else {
+        return;
+    };
+    let answered = {
+        let alert = alert(&title, &detail, mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        show_all(&alert, &window)
+    };
+    answered.await.ok();
 }
 
 /// Has one of several things picked from a pop-up menu, which has them under headings. The answer counts
@@ -176,12 +220,20 @@ fn alert(message: &str, detail: &str, mtm: MainThreadMarker) -> Retained<NSAlert
 }
 
 /// Shows it on the window, and says whether its first button was pressed.
-fn show(alert: &NSAlert, window: &NSWindow) -> oneshot::Receiver<bool> {
+fn show(
+    alert: &NSAlert,
+    window: &NSWindow,
+) -> impl Future<Output = Result<bool, oneshot::Canceled>> + use<> {
+    show_all(alert, window).map(|button| Ok(button? == 0))
+}
+
+/// Shows it on the window, and says which of its buttons was pressed.
+fn show_all(alert: &NSAlert, window: &NSWindow) -> oneshot::Receiver<isize> {
     let (tell, answered) = oneshot::channel();
     let tell = Cell::new(Some(tell));
     let done = RcBlock::new(move |response: NSModalResponse| {
         if let Some(tell) = tell.take() {
-            tell.send(response == NSAlertFirstButtonReturn).ok();
+            tell.send(response - NSAlertFirstButtonReturn).ok();
         }
     });
     alert.beginSheetModalForWindow_completionHandler(window, Some(&done));

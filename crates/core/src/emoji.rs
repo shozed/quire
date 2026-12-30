@@ -48,8 +48,12 @@ const ALSO: &[(&str, &str)] = &[
     ("🍵", "ben"),
     ("🌱", "ben"),
     ("🇩🇪", "ben laura leo"),
+    ("🫣", "laura andreas"),
     ("🇬🇷", "alex"),
+    ("🇸🇪", "andreas"),
     ("📖", "quire"),
+    ("🔭", "radian"),
+    ("💿", "canape"),
 ];
 
 /// Names that Unicode gives in American English, and what they are in British.

@@ -138,12 +138,23 @@ struct Popover {
     left: Leave,
 }
 
+/// What was clicked in a dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Answer {
+    #[default]
+    Close,
+    Verb,
+    Other,
+}
+
 /// A question, or word of something.
 pub struct Dialog {
     pub title: SharedString,
     pub detail: SharedString,
     /// What to do about it. Without that, there is only something to be told.
     pub verb: Option<SharedString>,
+    /// Something else to do instead.
+    pub other: Option<SharedString>,
     pub close: SharedString,
     /// Whether Enter does it.
     pub eager: bool,
@@ -155,7 +166,7 @@ pub struct Layer {
     opened: usize,
     menu: Option<OpenMenu>,
     keys: Option<Subscription>,
-    dialogs: Vec<(usize, Dialog, Option<oneshot::Sender<bool>>)>,
+    dialogs: Vec<(usize, Dialog, Option<oneshot::Sender<Answer>>)>,
 }
 
 #[derive(Default)]
@@ -304,7 +315,12 @@ impl Layer {
                 layer.update(cx, |layer, cx| {
                     if !layer.dialogs.is_empty() {
                         let (.., tell) = layer.dialogs.remove(0);
-                        tell.map(|tell| tell.send(result == ContentDialogResult::Primary));
+                        let answer = match result {
+                            ContentDialogResult::Primary => Answer::Verb,
+                            ContentDialogResult::Secondary => Answer::Other,
+                            ContentDialogResult::None => Answer::Close,
+                        };
+                        tell.map(|tell| tell.send(answer));
                     }
                     cx.notify();
                 });
@@ -312,6 +328,10 @@ impl Layer {
             });
         let shown = match &dialog.verb {
             Some(verb) => shown.primary_button_text(verb.clone()),
+            None => shown,
+        };
+        let shown = match &dialog.other {
+            Some(other) => shown.secondary_button_text(other.clone()),
             None => shown,
         };
         Some(shown.into_any_element())
@@ -497,8 +517,8 @@ pub fn pick(layer: &Entity<Layer>, index: usize, window: &mut Window, cx: &mut A
     }
 }
 
-/// Asks something, or tells it. The answer is whether it is to be done.
-pub fn ask(dialog: Dialog, window: &Window, cx: &mut App) -> oneshot::Receiver<bool> {
+/// Asks something, or tells it.
+pub fn ask(dialog: Dialog, window: &Window, cx: &mut App) -> oneshot::Receiver<Answer> {
     let (tell, answered) = oneshot::channel();
     Layer::of(window, cx).update(cx, |layer, cx| {
         layer.opened += 1;

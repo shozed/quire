@@ -3,7 +3,7 @@
 
 use gpui::{AnyWindowHandle, AsyncApp};
 
-use crate::float::{self, Dialog};
+use crate::float::{self, Answer, Dialog};
 use crate::permissions::Permission;
 
 /// True if it is to be done. Enter does not do it.
@@ -12,10 +12,11 @@ pub async fn destroys(message: String, detail: &str, verb: &str, cx: &mut AsyncA
         title: message.into(),
         detail: detail.to_owned().into(),
         verb: Some(verb.to_owned().into()),
+        other: None,
         close: "Cancel".into(),
         eager: false,
     };
-    show_in_front(dialog, cx).await
+    show_in_front(dialog, cx).await == Answer::Verb
 }
 
 /// Something that there is to do, which Enter does. True if it is to be done.
@@ -24,10 +25,33 @@ pub async fn offers(title: String, detail: String, verb: &str, close: &str, cx: 
         title: title.into(),
         detail: detail.into(),
         verb: Some(verb.to_owned().into()),
+        other: None,
         close: close.to_owned().into(),
         eager: true,
     };
-    show_in_front(dialog, cx).await
+    show_in_front(dialog, cx).await == Answer::Verb
+}
+
+/// Has one of two things picked, of which Enter does the first. True for that, and `None` if it is to be neither.
+pub async fn picks(
+    title: String,
+    detail: String,
+    [first, second]: [&str; 2],
+    cx: &mut AsyncApp,
+) -> Option<bool> {
+    let dialog = Dialog {
+        title: title.into(),
+        detail: detail.into(),
+        verb: Some(first.to_owned().into()),
+        other: Some(second.to_owned().into()),
+        close: "Cancel".into(),
+        eager: true,
+    };
+    match show_in_front(dialog, cx).await {
+        Answer::Verb => Some(true),
+        Answer::Other => Some(false),
+        Answer::Close => None,
+    }
 }
 
 /// Something that is only to be known.
@@ -36,16 +60,17 @@ pub async fn says(title: String, detail: String, cx: &mut AsyncApp) {
         title: title.into(),
         detail: detail.into(),
         verb: None,
+        other: None,
         close: "OK".into(),
         eager: false,
     };
     show_in_front(dialog, cx).await;
 }
 
-async fn show_in_front(dialog: Dialog, cx: &mut AsyncApp) -> bool {
+async fn show_in_front(dialog: Dialog, cx: &mut AsyncApp) -> Answer {
     match cx.update(|cx| cx.active_window().or_else(|| cx.windows().first().copied())) {
         Some(window) => show(dialog, window, cx).await,
-        None => false,
+        None => Answer::Close,
     }
 }
 
@@ -87,18 +112,21 @@ pub async fn tell(trouble: Trouble, window: AnyWindowHandle, cx: &mut AsyncApp) 
         title: trouble.title.into(),
         detail: trouble.detail.into(),
         verb: place.is_some().then(|| "Open Settings".into()),
+        other: None,
         close: if place.is_some() { "Not now" } else { "OK" }.into(),
         eager: place.is_some(),
     };
-    if show(dialog, window, cx).await && let Some(place) = place {
+    if show(dialog, window, cx).await == Answer::Verb
+        && let Some(place) = place
+    {
         cx.update(|cx| place.open_place(cx));
     }
 }
 
-async fn show(dialog: Dialog, window: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
+async fn show(dialog: Dialog, window: AnyWindowHandle, cx: &mut AsyncApp) -> Answer {
     match window.update(cx, |_, window, cx| float::ask(dialog, window, cx)) {
-        Ok(answered) => answered.await.unwrap_or(false),
-        Err(_) => false,
+        Ok(answered) => answered.await.unwrap_or_default(),
+        Err(_) => Answer::Close,
     }
 }
 

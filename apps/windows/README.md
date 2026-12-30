@@ -165,7 +165,15 @@ Tasks also shows the to-do lists of pages, once Add there has added them. What i
 
 Settings has the colours of text and tags, and the text and background of inline code. It also imports the
 colours of themes for the terminal [kitty](https://github.com/dexpota/kitty-themes), as `.conf` files: those of a dark
-one are used while Quire is dark, and those of a light one while it is light. Reset takes them out again.
+one are for while Quire is dark, and those of a light one for while it is light. When you import one alone, Quire
+asks which of the two to use it for. Reset takes them out again.
+
+## Attachments that nothing uses
+
+A picture stays in `Attachments/` when it is taken out of a page. Clean Up… under General in Settings looks for files
+there that nothing names any more, and moves them to the Bin once you agree. It goes by every text in the folder, or in
+the whole vault if the folder is in one of Obsidian's, and also by the pages in the Bin. If one of them cannot be read,
+nothing is moved. In the Bin they are one entry, which puts them all back or deletes them for good.
 
 ## Templates
 

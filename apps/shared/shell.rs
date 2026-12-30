@@ -1,7 +1,9 @@
 //! What the window does in the same way in all three apps: going from page to page, its tabs, and what is
 //! beside them. The rest of it is in the `shell.rs` of each.
 
+use gpui::{AsyncApp, WeakEntity};
 use quire_core::tabs::Tab;
+use quire_core::unused::Unused;
 
 use super::*;
 
@@ -432,6 +434,90 @@ impl Shell {
         cx.notify();
     }
 
+    /// Puts something back from the Bin, and shows it if it is a page.
+    pub(super) fn restore(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.as_ref().map(|library| library.read(cx));
+        let mut trash = library.iter().flat_map(|library| library.workspace.trash());
+        let is_page = trash.any(|thrown| thrown.id == id && !thrown.attachments);
+        let what = if is_page { "restore the page" } else { "restore the attachments" };
+        let done = self.attempt(what, cx, |workspace| workspace.restore(id));
+        if done.is_some() && is_page {
+            self.go(Place::Page(id.to_owned()), window, cx);
+        }
+    }
+
+    /// As a button in Settings does, which can be there without the window of the notes.
+    pub fn clean_up(cx: &mut App) {
+        // That window can be at something else just now.
+        cx.defer(|cx| {
+            let shell = crate::main_shell(cx).filter(|shell| shell.read(cx).library.is_some());
+            if let Some(shell) = shell {
+                return shell.update(cx, |shell, cx| shell.throw_out_unused(cx));
+            }
+            cx.spawn(async move |cx| {
+                let detail = "Open the window with your notes first, so that Quire knows where to look.";
+                ask::says("There are no notes open".into(), detail.into(), cx).await;
+            })
+            .detach();
+        });
+    }
+
+    /// Looks for attachments that nothing uses any more, and moves them to the Bin once that was agreed to.
+    fn throw_out_unused(&mut self, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        if library.update(cx, |library, _| std::mem::replace(&mut library.cleaning, true)) {
+            return;
+        }
+        cx.spawn(async move |shell, cx| {
+            match Self::find_unused(&shell, &library, cx).await {
+                Ok(found) if found.files.is_empty() => {
+                    let detail = "Everything in the Attachments folder is used somewhere in your notes.";
+                    ask::says("There are no unused attachments".into(), detail.into(), cx).await;
+                }
+                Ok(found) => {
+                    let title = match found.files.len() {
+                        1 => "Move 1 unused attachment to the Bin?".to_owned(),
+                        count => format!("Move {count} unused attachments to the Bin?"),
+                    };
+                    if ask::offers(title, describe(&found), "Move to Bin", "Cancel", cx).await {
+                        // One of them may have been put into a page meanwhile.
+                        match Self::find_unused(&shell, &library, cx).await {
+                            Ok(mut still) => {
+                                still.files.retain(|file| found.files.contains(file));
+                                library.update(cx, |library, cx| {
+                                    library.attempt("move the attachments to the Bin", cx, |workspace| {
+                                        workspace.throw_out(&still.files)
+                                    });
+                                });
+                            }
+                            Err(error) => cannot_look(error, cx).await,
+                        }
+                    }
+                }
+                Err(error) => cannot_look(error, cx).await,
+            }
+            library.update(cx, |library, _| library.cleaning = false);
+        })
+        .detach();
+    }
+
+    async fn find_unused(
+        shell: &WeakEntity<Self>,
+        library: &Entity<Library>,
+        cx: &mut AsyncApp,
+    ) -> std::io::Result<Unused> {
+        // What was just typed counts too.
+        shell.update(cx, |shell, cx| shell.flush(cx)).ok();
+        let search = library.read_with(cx, |library, _| {
+            let prefs = prefs::get();
+            let icons = [&prefs.icon, &prefs.row_icon].into_iter().flatten();
+            library.workspace.look_for_unused(icons.cloned().collect())
+        });
+        cx.background_spawn(async move { search.run() }).await
+    }
+
     pub(super) fn erase(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         let Some(library) = &self.library else {
             return;
@@ -441,9 +527,11 @@ impl Shell {
             let thrown = trash.iter().find(|thrown| thrown.id == *id)?;
             Some(thrown.title.clone()).filter(|title| !title.is_empty())
         };
+        let only_pages = !trash.iter().any(|thrown| thrown.attachments);
         let what = match &ids[..] {
             [] => return,
             [id] => title(id).map_or("this page".to_owned(), |title| format!("“{title}”")),
+            _ if !only_pages => "everything in the Bin".to_owned(),
             ids => format!("the {} pages in the Bin", ids.len()),
         };
         let message = format!("Are you sure you want to permanently delete {what}?");
@@ -452,7 +540,7 @@ impl Shell {
                 shell
                     .update(cx, |shell, cx| {
                         for id in ids {
-                            shell.attempt("delete the page", cx, |workspace| workspace.erase(&id));
+                            shell.attempt("delete what is in the Bin", cx, |workspace| workspace.erase(&id));
                         }
                     })
                     .ok();
@@ -487,4 +575,28 @@ pub(super) fn at((x, y): (f32, f32)) -> gpui::Point<Pixels> {
 
 pub(super) fn place(at: gpui::Point<Pixels>) -> (f32, f32) {
     (at.x.into(), at.y.into())
+}
+
+/// Names some of the files, and says what becomes of them.
+fn describe(found: &Unused) -> String {
+    const NAMED: usize = 5;
+    let names = found.files.iter().take(NAMED);
+    let mut names: Vec<_> = names
+        .map(|file| file.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        .collect();
+    if found.files.len() > NAMED {
+        names.push(format!("and {} more", found.files.len() - NAMED));
+    }
+    format!(
+        "Nothing in your notes uses {0} ({1}):\n{2}\n\nYou can restore {0} from the Bin. The space is only freed \
+        when you delete {0} there.",
+        if found.files.len() == 1 { "it" } else { "them" },
+        found.summary(),
+        names.join("\n"),
+    )
+}
+
+async fn cannot_look(error: std::io::Error, cx: &mut AsyncApp) {
+    let detail = format!("Nothing was moved, as something that could not be read may still use them.\n\n{error}");
+    ask::says("Quire could not look for unused attachments".into(), detail, cx).await;
 }

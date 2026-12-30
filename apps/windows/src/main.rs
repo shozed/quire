@@ -81,6 +81,8 @@ mod tab_bar;
 #[path = "../../shared/tex.rs"]
 mod tex;
 mod theme;
+#[path = "../../shared/themes.rs"]
+mod themes;
 #[path = "../../shared/windows-linux/tiles.rs"]
 mod tiles;
 #[path = "../../shared/timing.rs"]
@@ -109,6 +111,12 @@ struct Main {
 }
 
 impl Global for Main {}
+
+/// What is in the main window, if that is there.
+pub fn main_shell(cx: &App) -> Option<Entity<Shell>> {
+    let main = cx.try_global::<Main>()?;
+    cx.windows().contains(&main.window).then(|| main.shell.clone())
+}
 
 /// A window without a title bar of its own, as it draws that itself.
 pub fn window_options(title: &'static str, bounds: WindowBounds) -> WindowOptions {

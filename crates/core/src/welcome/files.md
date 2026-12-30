@@ -8,7 +8,7 @@ Pages are Markdown files, which any text editor can open. {{`⇧⌘R` shows the 
 | `Page/` | What is inside that page |
 | `Name.base` | A database: its properties and views |
 | `Name/` | Its entries, each a page |
-| `Attachments/` | Pictures and files |
+| `Attachments/` | Pictures and files. **General** in {{settings}} cleans up those that nothing uses |
 | `.quire/` | The order of pages, favourites and the bin |
 
 {{`⌘O`|`Ctrl+O`}} opens another folder.

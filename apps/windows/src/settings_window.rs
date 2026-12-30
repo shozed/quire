@@ -21,7 +21,6 @@ use gpui_winui::{
 };
 use quire_core::date::DateFormat;
 use quire_core::Color;
-use quire_core::kitty::Scheme;
 use quire_core::settings::{Found, Page, find};
 
 use crate::controls::{button, scroll_bar, strong};
@@ -34,16 +33,17 @@ use crate::page::icon;
 use crate::pane::{self, Marker};
 use crate::permissions::{self, Permissions};
 use crate::prefs::{Fill, Opening, Prefs, TileStyle};
+use crate::shell::Shell;
 use crate::shortcuts::{self, Shortcuts};
 use crate::theme::Appearance;
 use crate::theme::SystemColor;
-use crate::{controls, prefs, theme, updates};
+use crate::{controls, prefs, theme, themes, updates};
 
 const WIDTH: f32 = 840.;
 /// Enough for the longest page, unless the screen is too small for it.
-const HEIGHT: f32 = 904.;
+const HEIGHT: f32 = 1004.;
 /// How many rows of the first page are above those for updates.
-const UPDATES: usize = 6;
+const UPDATES: usize = 7;
 /// Left free around the window on a small screen, for the taskbar.
 const ROOM: f32 = 80.;
 const SIDEBAR: f32 = 260.;
@@ -473,6 +473,23 @@ fn draw_spelling() -> AnyElement {
     )
 }
 
+fn draw_unused() -> AnyElement {
+    let clean = button("unused", "Clean Up…").on_click(|_, _, cx| Shell::clean_up(cx));
+    let what = div()
+        .text_size(px(12.))
+        .text_color(theme::secondary())
+        .child("Moves files that nothing uses to the Bin");
+    let words = div().flex_1().min_w_0().child("Unused Attachments").child(what);
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .py(px(6.))
+        .child(words)
+        .child(clean)
+        .into_any_element()
+}
+
 fn draw_updates(cx: &App) -> Vec<AnyElement> {
     let (there, own) = (updates::are_there(cx), prefs::get().updates);
     let now = button("updates-now", "Check Now")
@@ -894,22 +911,9 @@ impl SettingsView {
             let Ok(Ok(Some(paths))) = asked.await else {
                 return;
             };
+            let trouble = themes::import(paths, cx).await;
             view.update(cx, |view, cx| {
-                view.trouble = None;
-                for path in paths {
-                    let name = path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let text = std::fs::read(&path).unwrap_or_default();
-                    match Scheme::read(&String::from_utf8_lossy(&text)) {
-                        Some(theme) => prefs::change(cx, |prefs| prefs.dress(&theme)),
-                        None => {
-                            view.trouble = Some(format!("“{name}” is no theme of kitty").into())
-                        }
-                    }
-                }
+                view.trouble = trouble.map(Into::into);
                 cx.notify();
             })
             .ok();
@@ -1023,6 +1027,7 @@ impl SettingsView {
                 )
                 .into_any_element(),
                 section("Writing", self.mark(5, vec![draw_spelling()])).into_any_element(),
+                section("Attachments", self.mark(6, vec![draw_unused()])).into_any_element(),
                 section("Updates", self.mark(UPDATES, draw_updates(cx))).into_any_element(),
             ],
             Page::Sidebar => vec![

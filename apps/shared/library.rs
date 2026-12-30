@@ -30,6 +30,8 @@ pub struct Library {
     history: History,
     /// Databases as they were before what is being done to them just now.
     before: Vec<Picture>,
+    /// Whether attachments that nothing uses are being looked for, or asked about.
+    pub cleaning: bool,
 }
 
 /// The content changed on disk under the app, so views must read it again.
@@ -49,6 +51,7 @@ impl Library {
             spotlight: None,
             history: History::default(),
             before: Vec::new(),
+            cleaning: false,
         };
         library.tell_unread();
         library

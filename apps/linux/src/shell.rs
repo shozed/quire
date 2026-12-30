@@ -1096,7 +1096,7 @@ impl Shell {
                 .py_2()
                 .when(!plain, |row| row.border_b_1().border_color(theme::separator()))
                 .child(theme::symbol(
-                    "doc.text",
+                    if thrown.attachments { "paperclip" } else { "doc.text" },
                     px(15.),
                     SystemColor::SecondaryLabel,
                 ))
@@ -1115,12 +1115,7 @@ impl Shell {
                 .child(
                     button(("restore", index), "Restore").on_click(cx.listener(
                         move |shell, _, window, cx| {
-                            let done = shell.attempt("restore the page", cx, |workspace| {
-                                workspace.restore(&back)
-                            });
-                            if done.is_some() {
-                                shell.go(Place::Page(back.clone()), window, cx);
-                            }
+                            shell.restore(&back, window, cx);
                         },
                     )),
                 )

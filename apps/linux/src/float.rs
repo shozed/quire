@@ -144,15 +144,46 @@ struct Popover {
     left: Leave,
 }
 
+/// What was clicked in a dialog.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Answer {
+    #[default]
+    Close,
+    Verb,
+    Other,
+}
+
 /// A question, or word of something.
 pub struct Dialog {
     pub title: SharedString,
     pub detail: SharedString,
     /// What to do about it. Without that, there is only something to be told.
     pub verb: Option<SharedString>,
+    /// Something else to do instead.
+    pub other: Option<SharedString>,
     pub close: SharedString,
     /// Whether Enter does it.
     pub eager: bool,
+}
+
+impl Dialog {
+    /// What Enter does before another button is chosen.
+    fn first(&self) -> Answer {
+        match self.verb {
+            Some(_) if self.eager => Answer::Verb,
+            _ => Answer::Close,
+        }
+    }
+
+    /// What there is to click, from left to right.
+    fn answers(&self) -> Vec<Answer> {
+        let verb = self.verb.iter().map(|_| Answer::Verb);
+        let other = self.other.iter().map(|_| Answer::Other);
+        match theme::look().verb_first {
+            true => verb.chain(other).chain([Answer::Close]).collect(),
+            false => [Answer::Close].into_iter().chain(other).chain(verb).collect(),
+        }
+    }
 }
 
 /// A dialog in the window that is about more than one thing, such as the settings of GNOME apps.
@@ -173,9 +204,9 @@ pub struct Layer {
     opened: usize,
     menu: Option<OpenMenu>,
     keys: Option<Subscription>,
-    dialogs: Vec<(usize, Dialog, oneshot::Sender<bool>)>,
+    dialogs: Vec<(usize, Dialog, oneshot::Sender<Answer>)>,
     /// Whether Tab has come to the button that does it, and not to the one that closes the dialog.
-    on_verb: bool,
+    on: Answer,
     /// Whether it was Tab that came to a button, which then shows it.
     tabbed: bool,
 }
@@ -310,12 +341,12 @@ impl Layer {
     }
 
     /// Ends the dialog that is there.
-    fn answer(&mut self, done: bool, cx: &mut Context<Self>) {
+    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
         if !self.dialogs.is_empty() {
             let (.., tell) = self.dialogs.remove(0);
-            tell.send(done).ok();
+            tell.send(answer).ok();
         }
-        self.on_verb = self.dialogs.first().is_some_and(|(_, next, _)| next.eager);
+        self.on = self.dialogs.first().map(|(_, next, _)| next.first()).unwrap_or_default();
         self.tabbed = false;
         if self.dialogs.is_empty() {
             self.keys = None;
@@ -328,10 +359,13 @@ impl Layer {
             return;
         };
         match key {
-            "escape" => self.answer(false, cx),
-            "enter" | "space" => self.answer(self.on_verb && dialog.verb.is_some(), cx),
+            "escape" => self.answer(Answer::Close, cx),
+            "enter" | "space" => self.answer(self.on, cx),
             "tab" | "left" | "right" => {
-                self.on_verb = !self.on_verb && dialog.verb.is_some();
+                let all = dialog.answers();
+                let place = all.iter().position(|answer| *answer == self.on).unwrap_or(0);
+                let step = if key == "left" { all.len() - 1 } else { 1 };
+                self.on = all[(place + step) % all.len()];
                 self.tabbed = true;
             }
             _ => return,
@@ -341,8 +375,8 @@ impl Layer {
 
     fn draw_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (name, dialog, _) = self.dialogs.first()?;
-        let answer = |done: bool| {
-            cx.listener(move |layer: &mut Self, _: &gpui::ClickEvent, _, cx| layer.answer(done, cx))
+        let answer = |answer: Answer| {
+            cx.listener(move |layer: &mut Self, _: &gpui::ClickEvent, _, cx| layer.answer(answer, cx))
         };
         let plain = theme::adwaita();
         let ring = |on: bool, button: controls::Button| {
@@ -365,16 +399,19 @@ impl Layer {
                 .border_color(color)
                 .child(button)
         };
-        let has_verb = dialog.verb.is_some();
         let close = button("dialog-close", dialog.close.clone())
             .wide()
-            .on_click(answer(false));
-        let close = ring(!(self.on_verb && has_verb), close);
+            .on_click(answer(Answer::Close));
+        let close = ring(self.on == Answer::Close, close);
+        let other = dialog.other.clone().map(|other| {
+            let other = button("dialog-other", other).wide().on_click(answer(Answer::Other));
+            ring(self.on == Answer::Other, other)
+        });
         let verb = dialog.verb.clone().map(|verb| {
-            let verb = button("dialog-verb", verb).wide().on_click(answer(true));
+            let verb = button("dialog-verb", verb).wide().on_click(answer(Answer::Verb));
             // What Enter is not to do cannot be undone.
             ring(
-                self.on_verb,
+                self.on == Answer::Verb,
                 if dialog.eager {
                     verb.primary()
                 } else {
@@ -382,9 +419,10 @@ impl Layer {
                 },
             )
         });
+        // In the order that `answers` has them.
         let buttons: Vec<_> = match theme::look().verb_first {
-            true => verb.into_iter().chain([close]).collect(),
-            false => [close].into_iter().chain(verb).collect(),
+            true => verb.into_iter().chain(other).chain([close]).collect(),
+            false => [close].into_iter().chain(other).chain(verb).collect(),
         };
         // Both buttons are as wide as the longer needs.
         let long = dialog.verb.as_ref().is_some_and(|verb| verb.len() > 16);
@@ -810,8 +848,8 @@ pub fn close_sheet(window: &mut Window, cx: &mut App) {
     Layer::of(window, cx).update(cx, |layer, cx| layer.close_sheet(window, cx));
 }
 
-/// Asks something, or tells it. The answer is whether it is to be done.
-pub fn ask(dialog: Dialog, window: &Window, cx: &mut App) -> oneshot::Receiver<bool> {
+/// Asks something, or tells it.
+pub fn ask(dialog: Dialog, window: &Window, cx: &mut App) -> oneshot::Receiver<Answer> {
     let (tell, answered) = oneshot::channel();
     let owner = window.window_handle();
     let layer = Layer::of(window, cx);
@@ -828,7 +866,7 @@ pub fn ask(dialog: Dialog, window: &Window, cx: &mut App) -> oneshot::Receiver<b
         layer.close_menu(cx);
         layer.opened += 1;
         if layer.dialogs.is_empty() {
-            layer.on_verb = dialog.eager;
+            layer.on = dialog.first();
             layer.tabbed = false;
             layer.keys = Some(keys);
         }

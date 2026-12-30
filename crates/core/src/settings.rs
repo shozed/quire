@@ -114,6 +114,11 @@ fn settings(system: System) -> Vec<Setting> {
             "Check Spelling",
             "spellcheck writing typing errors mistakes misspelled dictionary",
         ),
+        (
+            General,
+            "Clean Up Attachments",
+            "unused files pictures images storage space free orphaned bin",
+        ),
         (General, "Check for Updates", "new release upgrade latest"),
         (General, "Check Automatically", "updates upgrade"),
         (
@@ -422,6 +427,8 @@ mod tests {
             assert_eq!(goal("inline", system), Some((Page::Colors, Some(1))));
             assert_eq!(goal("startup", system), Some((Page::General, Some(2))));
             assert_eq!(goal("spellcheck", system), Some((Page::General, Some(5))));
+            assert_eq!(goal("unused", system), Some((Page::General, Some(6))));
+            assert_eq!(goal("upgrade", system), Some((Page::General, Some(7))));
         }
         assert_eq!(
             goal("testers", System::Windows),
