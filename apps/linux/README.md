@@ -213,7 +213,7 @@ asks which of the two to use it for. Reset takes them out again.
 
 ## Attachments that nothing uses
 
-A picture stays in `Attachments/` when it is taken out of a page. Clean Up… under General in Settings looks for files
+A picture stays in `Attachments/` when it is taken out of a page. Clean Up… under Pages in Settings looks for files
 there that nothing names any more, and moves them to the Bin once you agree. It goes by every text in the folder, or in
 the whole vault if the folder is in one of Obsidian's, and also by the pages in the Bin. If one of them cannot be read,
 nothing is moved. In the Bin they are one entry, which puts them all back or deletes them for good.

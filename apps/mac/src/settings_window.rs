@@ -40,9 +40,8 @@ use crate::shortcuts::{self, Shortcuts};
 use crate::{prefs, theme, themes, updates};
 
 const WIDTH: f32 = 725.;
-/// Enough for the longest page. On a screen that is too small for it, the window is lower, and that page
-/// scrolls.
-const HEIGHT: f32 = 817.;
+/// Enough for all pages but Shortcuts and About, which scroll. On a small screen the window is lower.
+const HEIGHT: f32 = 723.;
 /// What is left free of a small screen, above and below the window together.
 const MARGIN: f32 = 40.;
 const SIDEBAR: f32 = settings_sidebar::WIDTH as f32;
@@ -903,13 +902,15 @@ impl SettingsView {
 
     fn draw_pane(&self, cx: &Context<Self>) -> AnyElement {
         let sections = match self.pane {
-            Page::General => vec![
-                section("Appearance", self.mark(0, vec![Self::draw_look(), Self::draw_dates()])).into_any_element(),
-                section("Opening", self.mark(2, vec![Self::draw_opening()])).into_any_element(),
+            Page::General => {
+                let rows = vec![Self::draw_look(), Self::draw_dates(), Self::draw_opening()];
+                vec![group(self.mark(0, rows)).into_any_element()]
+            }
+            Page::Pages => vec![
                 section(
                     "Icons",
                     self.mark(
-                        3,
+                        0,
                         vec![
                             self.draw_icon(New::Page, cx),
                             self.draw_icon(New::Entry, cx),
@@ -917,9 +918,8 @@ impl SettingsView {
                     ),
                 )
                 .into_any_element(),
-                section("Writing", self.mark(5, vec![Self::draw_spelling()])).into_any_element(),
-                section("Attachments", self.mark(6, vec![Self::draw_unused()])).into_any_element(),
-                section("Updates", self.mark(7, Self::draw_updates())).into_any_element(),
+                section("Writing", self.mark(2, vec![Self::draw_spelling()])).into_any_element(),
+                section("Attachments", self.mark(3, vec![Self::draw_unused()])).into_any_element(),
             ],
             Page::Sidebar => vec![
                 section("Show in Sidebar", self.mark(0, Self::draw_places())).into_any_element(),
@@ -954,6 +954,7 @@ impl SettingsView {
                 let rows = permissions::rows(&self.permissions, cx);
                 vec![group(self.mark(0, rows)).into_any_element()]
             }
+            Page::Updates => vec![group(self.mark(0, Self::draw_updates())).into_any_element()],
             Page::About => vec![self.draw_about()],
         };
         div()
