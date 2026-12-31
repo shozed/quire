@@ -65,10 +65,10 @@ scripts/stage.sh "%{!?quire_program:${CARGO_TARGET_DIR:-target}/release/quire}%{
 
 %check
 %if 0%{!?quire_program:1}
-desktop-file-validate %{buildroot}%{_datadir}/applications/app.quire.Quire.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/co.shoze.quire.desktop
 %endif
 
 %files
 %{_bindir}/quire
-%{_datadir}/applications/app.quire.Quire.desktop
-%{_datadir}/icons/hicolor/256x256/apps/app.quire.Quire.png
+%{_datadir}/applications/co.shoze.quire.desktop
+%{_datadir}/icons/hicolor/256x256/apps/co.shoze.quire.png

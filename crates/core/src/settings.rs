@@ -6,23 +6,27 @@ use crate::keybinds::{self, System};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     General,
+    Pages,
     Sidebar,
     Fonts,
     Colors,
     Shortcuts,
     Permissions,
+    Updates,
     About,
 }
 
 impl Page {
     /// In the order of the sidebar.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
+        Self::Pages,
         Self::Sidebar,
         Self::Fonts,
         Self::Colors,
         Self::Shortcuts,
         Self::Permissions,
+        Self::Updates,
         Self::About,
     ];
 
@@ -34,11 +38,13 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Pages => "Pages",
             Self::Sidebar => "Sidebar",
             Self::Fonts => "Fonts",
             Self::Colors => "Colours",
             Self::Shortcuts => "Shortcuts",
             Self::Permissions => "Permissions",
+            Self::Updates => "Updates",
             Self::About => "About",
         }
     }
@@ -47,11 +53,13 @@ impl Page {
     fn words(self) -> &'static str {
         match self {
             Self::General => "",
+            Self::Pages => "notes",
             Self::Sidebar => "navigation pane",
             Self::Fonts => "typeface text",
             Self::Colors => "colors",
             Self::Shortcuts => "keybinds keybindings keyboard keys hotkeys",
             Self::Permissions => "allow privacy access",
+            Self::Updates => "upgrade",
             Self::About => "version quire",
         }
     }
@@ -103,30 +111,22 @@ fn settings(system: System) -> Vec<Setting> {
             "Open With",
             "opening launch start startup home homepage last left off tabs window",
         ),
-        (General, "Icon of New Pages", "emoji symbol default"),
+        (Pages, "Icon of New Pages", "emoji symbol default"),
         (
-            General,
+            Pages,
             "Icon of New Database Entries",
             "emoji symbol default rows pages",
         ),
         (
-            General,
+            Pages,
             "Check Spelling",
             "spellcheck writing typing errors mistakes misspelled dictionary",
         ),
         (
-            General,
+            Pages,
             "Clean Up Attachments",
             "unused files pictures images storage space free orphaned bin",
         ),
-        (General, "Check for Updates", "new release upgrade latest"),
-        (General, "Check Automatically", "updates upgrade"),
-        (
-            General,
-            "Check When Opened",
-            "updates upgrade launch start opening",
-        ),
-        (General, "Install Automatically", "updates upgrade download"),
         (Sidebar, "Home", "homepage start greeting recent show hide"),
         (Sidebar, "Calendar", "events show hide"),
         (Sidebar, "Tasks", "to-do show hide"),
@@ -198,6 +198,16 @@ fn settings(system: System) -> Vec<Setting> {
     if system == System::Mac {
         all.push((Permissions, "Calendars", "apple calendar events"));
     }
+    all.extend([
+        (Updates, "Check for Updates", "new release upgrade latest"),
+        (Updates, "Check Automatically", "updates upgrade"),
+        (
+            Updates,
+            "Check When Opened",
+            "updates upgrade launch start opening",
+        ),
+        (Updates, "Install Automatically", "updates upgrade download"),
+    ]);
     all.push((
         About,
         "ben",
@@ -386,7 +396,7 @@ mod tests {
             let others = ["Inline Code Background · Colours", "Kitty Themes · Colours"];
             assert_eq!(titles("color", system), [&colors[..], &others[..]].concat());
             assert_eq!(titles("version", system), ["About"]);
-            assert_eq!(titles("spellcheck", system), ["Check Spelling · General"]);
+            assert_eq!(titles("spellcheck", system), ["Check Spelling · Pages"]);
         }
         assert_eq!(find("xyz", true), [Found::Nothing]);
         assert_eq!(find("?", true), [Found::Nothing]);
@@ -426,9 +436,10 @@ mod tests {
             assert_eq!(goal("next event", system), Some((Page::Sidebar, Some(7))));
             assert_eq!(goal("inline", system), Some((Page::Colors, Some(1))));
             assert_eq!(goal("startup", system), Some((Page::General, Some(2))));
-            assert_eq!(goal("spellcheck", system), Some((Page::General, Some(5))));
-            assert_eq!(goal("unused", system), Some((Page::General, Some(6))));
-            assert_eq!(goal("upgrade", system), Some((Page::General, Some(7))));
+            assert_eq!(goal("spellcheck", system), Some((Page::Pages, Some(2))));
+            assert_eq!(goal("unused", system), Some((Page::Pages, Some(3))));
+            assert_eq!(goal("upgrade", system), Some((Page::Updates, None)));
+            assert_eq!(goal("latest", system), Some((Page::Updates, Some(0))));
         }
         assert_eq!(
             goal("testers", System::Windows),
@@ -443,8 +454,8 @@ mod tests {
     #[test]
     fn going_through_the_pages_stops_at_the_ends() {
         assert_eq!(Page::General.beside(false, true), Page::General);
-        assert_eq!(Page::General.beside(true, true), Page::Sidebar);
+        assert_eq!(Page::General.beside(true, true), Page::Pages);
         assert_eq!(Page::About.beside(true, true), Page::About);
-        assert_eq!(Page::Permissions.beside(true, false), Page::Permissions);
+        assert_eq!(Page::Updates.beside(true, false), Page::Updates);
     }
 }

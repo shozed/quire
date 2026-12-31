@@ -1,6 +1,7 @@
 //! Several databases at once: their rows on one calendar, or what there is to do in them and in the
 //! to-do lists of pages. Home has a little of both, and is in `home.rs`.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
@@ -12,7 +13,7 @@ use quire_core::database::{value_of, Database, Property, PropertyKind, Row, Valu
 use quire_core::date::{DateRange, Stamp};
 use quire_core::history::Scope;
 use quire_core::icon::Symbol;
-use quire_core::store::{Node, Overview, Todo, Workspace};
+use quire_core::store::{Node, Overview, PageQuery, Todo, Workspace};
 use quire_core::system::MAC;
 use quire_core::tabs::Place;
 use quire_core::Color;
@@ -60,6 +61,8 @@ enum Act {
     Choose(String, bool),
     /// The same for a page with a to-do list.
     ChooseList(String, bool),
+    /// And for a query about tasks that is on a page.
+    ChooseQuery(String, bool),
     /// Gives a database a colour, or leaves that to its icon and its place among the others.
     Color(String, Option<Color>),
     /// Puts the rows of a database on the calendar by another of its dates.
@@ -97,16 +100,39 @@ pub struct Agenda {
 
 impl EventEmitter<AgendaEvent> for Agenda {}
 
-/// A database, or a page with a to-do list, and the colour that tells what is in it from the rest.
+/// A database, a page with a to-do list or a query about tasks, and the colour that tells what is in it
+/// from the rest.
 #[derive(Clone, Copy)]
 struct Source<'a> {
+    /// For a query, the page that it is on.
     node: &'a Node,
+    query: Option<&'a PageQuery>,
     /// `None` for a page.
     data: Option<&'a Database>,
     /// What says when its rows are.
     day: Option<&'a Property>,
     color: Color,
     chosen: bool,
+}
+
+impl<'a> Source<'a> {
+    fn id(&self) -> &'a str {
+        self.query.map_or(&self.node.row.id, |query| &query.id)
+    }
+
+    fn name(&self) -> &'a str {
+        self.query.map_or_else(|| self.node.title(), |query| &query.name)
+    }
+
+    /// Takes it in or out.
+    fn choose(&self, on: bool) -> Act {
+        let id = self.id().to_owned();
+        match (self.query, self.data) {
+            (Some(_), _) => Act::ChooseQuery(id, on),
+            (None, Some(_)) => Act::Choose(id, on),
+            (None, None) => Act::ChooseList(id, on),
+        }
+    }
 }
 
 /// When something is to be done.
@@ -169,30 +195,35 @@ impl Item<'_> {
 enum Task<'a> {
     Row(Item<'a>),
     /// On a page, without a date.
-    Line(Source<'a>, Todo),
+    Line(Line<'a>),
+}
+
+/// A line of a page, and which of those of its source it is.
+struct Line<'a> {
+    source: Source<'a>,
+    page: &'a Node,
+    todo: Todo,
+    index: usize,
 }
 
 impl Task<'_> {
     fn due(&self, today: NaiveDate) -> Due {
         match self {
             Self::Row(item) => Due::of(item.date, item.is_done(), today),
-            Self::Line(_, todo) => Due::of(None, todo.done, today),
+            Self::Line(line) => Due::of(None, line.todo.done, today),
         }
     }
 
-    /// Rows by their date and title, and then the lines of each page in the order they have there.
+    /// Rows by their date and title, and then the lines of each page or query in the order they have there.
     fn order(&self) -> (bool, Option<DateRange>, String, usize) {
         match self {
             Self::Row(item) => (false, item.date, title_of(item.row).to_lowercase(), 0),
-            Self::Line(source, todo) => {
-                let page = source.node;
-                (
-                    true,
-                    None,
-                    format!("{}\n{}", page.title().to_lowercase(), page.row.id),
-                    todo.index,
-                )
-            }
+            Self::Line(Line { source, index, .. }) => (
+                true,
+                None,
+                format!("{}\n{}", source.name().to_lowercase(), source.id()),
+                *index,
+            ),
         }
     }
 }
@@ -205,7 +236,7 @@ fn day_of<'a>(workspace: &'a Workspace, overview: Overview, node: &'a Node) -> O
     }
 }
 
-/// All databases that fit, by title, and then the pages with something to do.
+/// All databases that fit, by title, and then the pages with something to do and the queries about that.
 fn sources(workspace: &Workspace, overview: Overview) -> Vec<Source<'_>> {
     let (lists, chosen_lists) = match overview {
         Overview::Calendar => Default::default(),
@@ -213,22 +244,34 @@ fn sources(workspace: &Workspace, overview: Overview) -> Vec<Source<'_>> {
     };
     let chosen = workspace.chosen(overview).into_iter().chain(chosen_lists);
     let chosen: Vec<&str> = chosen.map(|node| node.row.id.as_str()).collect();
+    let queries = match overview {
+        Overview::Calendar => &[],
+        Overview::Tasks => workspace.task_queries(),
+    };
+    let queries = queries.iter().filter_map(|query| Some((workspace.node(&query.page)?, Some(query))));
     let fitting = workspace
         .fitting(overview)
         .into_iter()
         .chain(lists)
+        .map(|node| (node, None))
+        .chain(queries)
         .enumerate();
-    let sources = fitting.map(|(index, node)| {
+    let sources = fitting.map(|(index, (node, query))| {
         let icon = node.look.icon.as_deref().and_then(Symbol::parse);
+        let id = query.map_or(&node.row.id, |query: &PageQuery| &query.id);
         let own = workspace
-            .color(&node.row.id)
+            .color(id)
             .or(icon.and_then(|symbol| symbol.color));
         Source {
             node,
+            query,
             data: node.database.as_ref(),
             day: day_of(workspace, overview, node),
             color: own.unwrap_or(COLORS[index % COLORS.len()]),
-            chosen: chosen.contains(&node.row.id.as_str()),
+            chosen: match query {
+                Some(query) => workspace.is_query_chosen(&query.id),
+                None => chosen.contains(&node.row.id.as_str()),
+            },
         }
     });
     sources.collect()
@@ -261,6 +304,8 @@ fn items<'a>(workspace: &'a Workspace, source: Source<'a>, today: NaiveDate) -> 
 /// All that there is to do, and has been done, in what was chosen.
 fn tasks<'a>(workspace: &'a Workspace, sources: &[Source<'a>], today: NaiveDate) -> Vec<Task<'a>> {
     let chosen = sources.iter().filter(|source| source.chosen);
+    // A line that is in several of them is there once.
+    let mut seen: HashSet<(&str, usize)> = HashSet::new();
     let all = chosen.flat_map(|source| -> Vec<Task> {
         if source.data.is_some() {
             return items(workspace, *source, today)
@@ -268,8 +313,23 @@ fn tasks<'a>(workspace: &'a Workspace, sources: &[Source<'a>], today: NaiveDate)
                 .map(Task::Row)
                 .collect();
         }
-        let todos = workspace.todos(&source.node.row.id).into_iter();
-        todos.map(|todo| Task::Line(*source, todo)).collect()
+        let lines: Vec<(&Node, Todo)> = match source.query {
+            Some(query) => {
+                let found = workspace.found_by(query).iter().flat_map(|group| &group.tasks);
+                // Those that say nothing yet are left out here, as they are of pages.
+                let found = found.filter(|task| task.found && !task.todo.text.is_empty());
+                let found = found.filter_map(|task| Some((workspace.node(&task.page)?, task.todo.clone())));
+                found.collect()
+            }
+            None => {
+                let todos = workspace.todos(&source.node.row.id).into_iter();
+                todos.map(|todo| (source.node, todo)).collect()
+            }
+        };
+        let lines = lines.into_iter().enumerate();
+        let lines = lines.filter(|(_, (page, todo))| seen.insert((&page.row.id, todo.index)));
+        let lines = lines.map(|(index, (page, todo))| Line { source: *source, page, todo, index });
+        lines.map(Task::Line).collect()
     });
     all.collect()
 }
@@ -277,31 +337,33 @@ fn tasks<'a>(workspace: &'a Workspace, sources: &[Source<'a>], today: NaiveDate)
 /// How many rows there are today, or how many there still are to do.
 pub fn count(workspace: &Workspace, overview: Overview) -> usize {
     let today = Stamp::today().date;
-    let counts = |item: &Item| match overview {
-        Overview::Calendar => item
-            .date
-            .is_some_and(|date| date.start.date <= today && today <= date.last_day()),
-        Overview::Tasks => !item.is_done(),
+    // This is asked after every change, so what is not chosen is not looked at.
+    let (lists, queries) = match overview {
+        Overview::Calendar => Default::default(),
+        Overview::Tasks => (workspace.chosen_lists(), workspace.chosen_queries()),
     };
-    let databases = workspace.chosen(overview).into_iter().map(|node| Source {
+    let queries = queries.into_iter().filter_map(|query| Some((workspace.node(&query.page)?, Some(query))));
+    let nodes = workspace.chosen(overview).into_iter().chain(lists).map(|node| (node, None));
+    let sources = nodes.chain(queries).map(|(node, query)| Source {
         node,
+        query,
         data: node.database.as_ref(),
         day: day_of(workspace, overview, node),
         color: COLORS[0],
         chosen: true,
     });
-    let rows = databases
-        .flat_map(|source| items(workspace, source, today))
-        .filter(counts)
-        .count();
-    if overview == Overview::Calendar {
-        return rows;
+    let sources: Vec<Source> = sources.collect();
+    let is_today = |date: DateRange| date.start.date <= today && today <= date.last_day();
+    match overview {
+        Overview::Calendar => {
+            let items = sources.iter().flat_map(|source| items(workspace, *source, today));
+            items.filter(|item| item.date.is_some_and(is_today)).count()
+        }
+        Overview::Tasks => {
+            let all = tasks(workspace, &sources, today).into_iter();
+            all.filter(|task| task.due(today) != Due::Done).count()
+        }
     }
-    let lists = workspace.chosen_lists().into_iter();
-    rows + lists
-        .flat_map(|node| workspace.todos(&node.row.id))
-        .filter(|todo| !todo.done)
-        .count()
 }
 
 /// Whether a row can be moved to another day, or its day only follows from others.
@@ -398,6 +460,11 @@ impl Agenda {
             Act::ChooseList(id, on) => {
                 self.attempt("remember the pages", cx, |workspace| {
                     workspace.choose_list(id, *on)
+                });
+            }
+            Act::ChooseQuery(id, on) => {
+                self.attempt("remember the queries", cx, |workspace| {
+                    workspace.choose_query(id, *on)
                 });
             }
             Act::Tick(page, todo, done) => {
@@ -577,12 +644,9 @@ impl Agenda {
                 .text_size(px(12.))
         };
         let chips = sources.iter().filter(|source| source.chosen).map(|source| {
-            let id = source.node.row.id.clone();
+            let (id, page) = (source.id().to_owned(), source.node.row.id.clone());
             let (own, name) = (workspace.color(&id), format!("source-menu-{id}"));
-            let remove = match source.data {
-                Some(_) => Act::Choose(id.clone(), false),
-                None => Act::ChooseList(id.clone(), false),
-            };
+            let remove = source.choose(false);
             // With a single date there is nothing to choose.
             let dates = source.data.filter(|_| self.overview == Some(Overview::Calendar));
             let dates: Vec<(String, String, bool)> = dates
@@ -595,7 +659,7 @@ impl Agenda {
                 })
                 .collect();
             let menu = {
-                let id = id.clone();
+                let (id, page) = (id.clone(), page.clone());
                 move |_: &App| {
                     let by = Menu::new().each(&dates, |menu, (property, label, on)| {
                         let entry = MenuEntry::item(label.clone()).checked(*on);
@@ -605,7 +669,7 @@ impl Agenda {
                         .item(
                             "Open",
                             "arrow.up.left.and.arrow.down.right",
-                            Act::Open(id.clone()),
+                            Act::Open(page.clone()),
                         )
                         .submenu(
                             "Colour",
@@ -626,10 +690,13 @@ impl Agenda {
             let chip = chip(format!("source-{id}").into())
                 .bg(theme::wash(source.color))
                 .hover(|style| style.bg(theme::ink(source.color).opacity(0.28)))
-                .child(small_icon(source.node, root, px(13.)))
-                .child(source.node.title().to_owned())
+                .child(match source.query {
+                    Some(_) => theme::symbol("text.magnifyingglass", px(12.), SystemColor::SecondaryLabel),
+                    None => small_icon(source.node, root, px(13.)),
+                })
+                .child(source.name().to_owned())
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(AgendaEvent::Open(id.clone()));
+                    cx.emit(AgendaEvent::Open(page.clone()));
                 }));
             self.menu(name, chip, menu, cx)
         });
@@ -652,41 +719,36 @@ impl Agenda {
             .into_any_element()
     }
 
-    /// The databases that could be shown too, and the pages.
+    /// The databases that could be shown too, the pages and the queries.
     fn add_menu(&self, sources: &[Source]) -> impl Fn(&App) -> Menu<Act> + 'static {
-        let others = |pages: bool| -> Vec<(String, String, Color)> {
-            let others = sources
-                .iter()
-                .filter(|source| !source.chosen && source.data.is_none() == pages);
-            let others = others.map(|source| {
-                let node = source.node;
-                (node.row.id.clone(), node.title().to_owned(), source.color)
-            });
+        let others = |fits: fn(&Source) -> bool| -> Vec<(String, Color, Act)> {
+            let others = sources.iter().filter(|source| !source.chosen && fits(source));
+            let others = others.map(|source| (source.name().to_owned(), source.color, source.choose(true)));
             others.collect()
         };
-        let (databases, pages) = (others(false), others(true));
+        let databases = others(|source| source.data.is_some());
+        let below = [
+            ("Pages with a To-do List", others(|source| source.data.is_none() && source.query.is_none())),
+            ("Queries for Tasks", others(|source| source.query.is_some())),
+        ];
         let none = match self.overview {
             Some(Overview::Calendar) => "No Other Databases with a Date",
-            _ => "No Other Databases or Pages with Tasks",
+            _ => "No Other Databases, Pages or Queries with Tasks",
         };
         move |_| {
-            type Choose = fn(String, bool) -> Act;
-            let rows = |others: &[(String, String, Color)], choose: Choose| {
-                Menu::new().each(others, |menu, (id, title, color)| {
+            let rows = |others: &[(String, Color, Act)]| {
+                Menu::new().each(others, |menu, (title, color, act)| {
                     let entry = MenuEntry::item(title.clone()).dot(theme::dot(*color));
-                    menu.entry(entry, choose(id.clone(), true))
+                    menu.entry(entry, act.clone())
                 })
             };
-            Menu::new()
-                .when(databases.is_empty() && pages.is_empty(), |menu| {
-                    menu.note(none)
-                })
-                .then(rows(&databases, Act::Choose))
-                .when(!databases.is_empty() && !pages.is_empty(), Menu::separator)
-                .when(!pages.is_empty(), |menu| {
-                    menu.note("Pages with a To-do List")
-                })
-                .then(rows(&pages, Act::ChooseList))
+            let mut bare = databases.is_empty();
+            let mut menu = Menu::new().then(rows(&databases));
+            for (name, others) in below.iter().filter(|(_, others)| !others.is_empty()) {
+                menu = menu.when(!bare, Menu::separator).note(*name).then(rows(others));
+                bare = false;
+            }
+            menu.when(bare, |menu| menu.note(none))
         }
     }
 
@@ -728,7 +790,7 @@ impl Agenda {
                 hint("Databases with a date property can be seen here, all on one calendar.")
             }
             Overview::Tasks if sources.is_empty() => hint(
-                "Databases with a status or a checkbox and pages with a to-do list can be seen here.",
+                "Databases with a status or a checkbox, pages with a to-do list and queries for tasks can be seen here.",
             ),
             _ if !chosen => hint("Add what to see here with the button above."),
             Overview::Calendar => self.draw_calendar(&sources, cx),
@@ -891,8 +953,8 @@ impl Agenda {
                     title_of(row).to_owned(),
                 )
             }
-            Task::Line(source, todo) => {
-                let page = source.node.row.id.clone();
+            Task::Line(Line { source, page, todo, .. }) => {
+                let page = page.row.id.clone();
                 let tick = Act::Tick(page.clone(), todo.clone(), !done);
                 (
                     source,
@@ -905,7 +967,12 @@ impl Agenda {
         };
         let item = match task {
             Task::Row(item) => Some(item),
-            Task::Line(..) => None,
+            Task::Line(_) => None,
+        };
+        // Where it is, as a query finds them all over.
+        let from = match task {
+            Task::Row(_) => source.node.title(),
+            Task::Line(line) => line.page.title(),
         };
         let date = item.and_then(|item| item.date);
         // The stage it is at, which the circle does not say.
@@ -1009,7 +1076,7 @@ impl Agenda {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(source.node.title().to_owned()),
+                            .child(from.to_owned()),
                     ),
             );
         self.menu(format!("task-menu-{id}"), line, menu, cx)

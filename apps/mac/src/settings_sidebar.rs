@@ -48,11 +48,13 @@ const ARROW: f64 = 12.;
 fn symbol(page: Page) -> &'static str {
     match page {
         Page::General => "gear",
+        Page::Pages => "doc.text.fill",
         Page::Sidebar => "sidebar.left",
         Page::Fonts => "textformat",
         Page::Colors => "paintpalette.fill",
         Page::Shortcuts => "keyboard.fill",
         Page::Permissions => "hand.raised.fill",
+        Page::Updates => "arrow.triangle.2.circlepath",
         Page::About => "info",
     }
 }
@@ -60,7 +62,8 @@ fn symbol(page: Page) -> &'static str {
 fn color(page: Page) -> Color {
     match page {
         Page::General | Page::About => Color::Gray,
-        Page::Sidebar | Page::Fonts => Color::Blue,
+        Page::Pages => Color::Orange,
+        Page::Sidebar | Page::Fonts | Page::Updates => Color::Blue,
         Page::Colors => Color::Green,
         Page::Shortcuts => Color::Purple,
         Page::Permissions => Color::Red,

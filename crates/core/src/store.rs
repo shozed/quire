@@ -31,6 +31,7 @@ use crate::front::Front;
 use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
 use crate::query::{self, Dialect};
+use crate::tasks::{self, TaskGroup, TaskQuery};
 use crate::unused::Search;
 use crate::watch::Change;
 use crate::{Color, fresh_id, markdown};
@@ -234,6 +235,8 @@ struct State {
     tasks: Option<Vec<String>>,
     /// The pages whose to-do lists are to be seen among the tasks.
     lists: Vec<String>,
+    /// The same for questions about tasks that are on pages.
+    queries: Vec<String>,
     /// What tells the rows of a database from those of others there, where one was chosen.
     colors: BTreeMap<String, Color>,
     /// The property that puts the rows of a database on the calendar there, where one was chosen.
@@ -261,9 +264,13 @@ pub struct Workspace {
     linked: OnceLock<HashMap<String, Vec<String>>>,
     /// The pages with something to do on them, once that was asked for.
     listed: OnceLock<Vec<String>>,
+    /// The questions about tasks that are on pages, once they were asked for.
+    queries: OnceLock<Vec<PageQuery>>,
     /// The path to this folder in the vault that it is part of; empty when it is the vault.
     vault: String,
     inline: HashMap<String, Inline>,
+    /// Those that are about tasks, which are no databases.
+    asked: HashMap<String, Asked>,
     /// Kinds of properties set in Obsidian.
     types: BTreeMap<String, String>,
     /// While files are written anew whether or not they say the same already.
@@ -283,6 +290,27 @@ struct Inline {
     source: String,
     /// The same as a database.
     node: Node,
+}
+
+/// A question about the to-do lines of notes that is a part of a page.
+#[derive(Clone, Debug)]
+struct Asked {
+    host: String,
+    source: String,
+    /// What it finds, once that was asked for.
+    found: OnceLock<Vec<TaskGroup>>,
+}
+
+/// The same, as something to see among other tasks.
+#[derive(Clone, Debug)]
+pub struct PageQuery {
+    /// Made of the page's own and of which one it is there.
+    pub id: String,
+    pub page: String,
+    /// After the page, and the heading that it is under if there are others.
+    pub name: String,
+    source: String,
+    found: OnceLock<Vec<TaskGroup>>,
 }
 
 /// A line of a page that can be ticked off.
@@ -449,6 +477,11 @@ pub struct Hit {
 
 fn missing(id: &str) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("there is no page {id}"))
+}
+
+/// Whether a text may have to-do lines. Most have none, which is soon seen.
+fn has_todos(body: &str) -> bool {
+    ["[ ]", "[x]", "[X]"].iter().any(|mark| body.contains(mark))
 }
 
 fn fingerprint(text: &str) -> u64 {
@@ -622,8 +655,10 @@ impl Workspace {
             places: Places::default(),
             linked: OnceLock::new(),
             listed: OnceLock::new(),
+            queries: OnceLock::new(),
             vault: String::new(),
             inline: HashMap::new(),
+            asked: HashMap::new(),
             types: BTreeMap::new(),
             renew: false,
             new_icon: None,
@@ -1123,6 +1158,10 @@ impl Workspace {
     fn outdate(&mut self) {
         self.linked = OnceLock::new();
         self.listed = OnceLock::new();
+        self.queries = OnceLock::new();
+        for asked in self.asked.values_mut() {
+            asked.found = OnceLock::new();
+        }
         let inline = self.inline.values_mut().map(|inline| &mut inline.node);
         for node in self
             .nodes
@@ -1412,6 +1451,71 @@ impl Workspace {
 
     // ------------------------------------------------------------ queries in pages
 
+    /// The names of all properties that notes have.
+    fn keys_of_notes(&self) -> Vec<String> {
+        let mut keys: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in self.nodes.values().flat_map(|node| &node.front.entries) {
+            *keys.entry(&entry.key).or_default() += 1;
+        }
+        // Of two that differ only a little, the usual one.
+        let mut names: Vec<(&str, usize)> = keys.into_iter().collect();
+        names.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        names.into_iter().map(|(key, _)| key.to_owned()).collect()
+    }
+
+    /// A piece of code as a question about tasks. `None` if it is none.
+    fn read_asked(&self, dialect: Dialect, source: &str) -> Option<Result<TaskQuery, String>> {
+        query::read_tasks(dialect, source, &[])?.err().map(Err).or_else(|| {
+            query::read_tasks(dialect, source, &self.keys_of_notes())
+        })
+    }
+
+    /// The to-do lines that a question on the page `host` finds, by the notes they are in.
+    fn ask_tasks(&self, host: &str, query: &TaskQuery) -> Vec<TaskGroup> {
+        let pages = self.nodes.values().filter(|node| {
+            let there = node.seen.is_some() && !node.is_database();
+            there && has_todos(&node.body) && !self.is_template(&node.row.id)
+        });
+        let mut pages: Vec<(String, &Node)> = pages
+            .map(|node| {
+                let path = self.about(&node.row.id, FileField::Path);
+                (path.unwrap_or_default().plain(), node)
+            })
+            .collect();
+        pages.sort_by(|(a, _), (b, _)| natural(a, b));
+        let pages: Vec<_> = pages
+            .into_iter()
+            .map(|(_, node)| (&node.row, tasks::lines(markdown::read(&node.body))))
+            .collect();
+        let here = Here {
+            workspace: self,
+            host,
+        };
+        tasks::find(query, &pages, &here)
+    }
+
+    /// What a question about tasks on the page `host` finds, for once. `None` if it is another.
+    pub fn query_tasks(
+        &self,
+        host: &str,
+        language: &str,
+        source: &str,
+    ) -> Option<Result<Vec<TaskGroup>, String>> {
+        let query = self.read_asked(Dialect::of(language)?, source)?;
+        Some(query.map(|query| self.ask_tasks(host, &query)))
+    }
+
+    /// The same for one that `set_inline` was given.
+    pub fn found_tasks(&self, id: &str) -> Option<&[TaskGroup]> {
+        let asked = self.asked.get(id)?;
+        let found = asked.found.get_or_init(|| {
+            let query = self.read_asked(Dialect::Dataview, &asked.source);
+            let query = query.and_then(Result::ok).unwrap_or_default();
+            self.ask_tasks(&asked.host, &query)
+        });
+        Some(found)
+    }
+
     /// A piece of code in the page `host` as a database, if it is a query that makes sense.
     fn read_inline(
         &self,
@@ -1420,16 +1524,10 @@ impl Workspace {
         dialect: Dialect,
         source: &str,
     ) -> Result<Node, String> {
-        let mut keys: BTreeMap<&str, usize> = BTreeMap::new();
-        if dialect != Dialect::Base {
-            for entry in self.nodes.values().flat_map(|node| &node.front.entries) {
-                *keys.entry(&entry.key).or_default() += 1;
-            }
-        }
-        // Of two that differ only a little, the usual one.
-        let mut names: Vec<(&str, usize)> = keys.into_iter().collect();
-        names.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let names: Vec<String> = names.into_iter().map(|(key, _)| key.to_owned()).collect();
+        let names = match dialect {
+            Dialect::Base => Vec::new(),
+            _ => self.keys_of_notes(),
+        };
         let mut query = query::read(dialect, source, &names)?;
         query.whole.shift_remove(base::OWN);
         if query.all {
@@ -1517,6 +1615,18 @@ impl Workspace {
         source: &str,
     ) -> Result<(), String> {
         let dialect = Dialect::of(language).ok_or("This is no query")?;
+        self.asked.remove(id);
+        if let Some(query) = self.read_asked(dialect, source) {
+            self.inline.remove(id);
+            query?;
+            let asked = Asked {
+                host: host.to_owned(),
+                source: source.to_owned(),
+                found: OnceLock::new(),
+            };
+            self.asked.insert(id.to_owned(), asked);
+            return Ok(());
+        }
         let node = self
             .read_inline(id, host, dialect, source)
             .inspect_err(|_| {
@@ -1536,6 +1646,7 @@ impl Workspace {
     }
 
     pub fn drop_inline(&mut self, id: &str) {
+        self.asked.remove(id);
         self.inline.remove(id);
     }
 
@@ -2934,12 +3045,7 @@ impl Workspace {
     /// What there is to do on a page, but for lines that say nothing yet.
     pub fn todos(&self, page: &str) -> Vec<Todo> {
         let page = self.nodes.get(page).filter(|node| !node.is_database());
-        // Most pages have none, which is soon seen.
-        let Some(node) = page.filter(|node| {
-            ["[ ]", "[x]", "[X]"]
-                .iter()
-                .any(|mark| node.body.contains(mark))
-        }) else {
+        let Some(node) = page.filter(|node| has_todos(&node.body)) else {
             return Vec::new();
         };
         let blocks = markdown::read(&node.body)
@@ -2980,6 +3086,92 @@ impl Workspace {
         let mut all: Vec<&Node> = ids.iter().filter_map(|id| self.nodes.get(id)).collect();
         all.sort_by_key(|node| (node.title().to_lowercase(), node.row.id.clone()));
         all
+    }
+
+    /// All questions about tasks that are on pages, by name.
+    pub fn task_queries(&self) -> &[PageQuery] {
+        self.queries.get_or_init(|| {
+            let pages = self.nodes.values().filter(|node| {
+                let there = node.seen.is_some() && !node.is_database();
+                there && node.body.contains("```") && !self.is_template(&node.row.id)
+            });
+            let mut all: Vec<PageQuery> = pages.flat_map(|node| self.queries_on(node)).collect();
+            all.sort_by(|a, b| natural(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
+            all
+        })
+    }
+
+    fn queries_on(&self, node: &Node) -> Vec<PageQuery> {
+        let mut section = String::new();
+        let mut found: Vec<(String, String)> = Vec::new();
+        for block in markdown::read(&node.body) {
+            let text = block.text.as_str();
+            match &block.kind {
+                BlockKind::Heading { .. } => section = text.trim().to_owned(),
+                BlockKind::Code { language } => {
+                    let dialect = Dialect::of(language);
+                    let query = dialect.and_then(|dialect| query::read_tasks(dialect, text, &[]));
+                    if query.is_some_and(|query| query.is_ok()) {
+                        found.push((section.clone(), text.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let title = node.title();
+        let several = found.len() > 1;
+        let named = |section: &str| match section {
+            section if several && !section.is_empty() => format!("{title} › {section}"),
+            _ => title.to_owned(),
+        };
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let queries = found.into_iter().enumerate().map(|(index, (section, source))| {
+            let mut name = named(&section);
+            let count = seen.entry(name.clone()).or_default();
+            *count += 1;
+            if *count > 1 {
+                name = format!("{name} {count}");
+            }
+            PageQuery {
+                id: format!("{}?{index}", node.row.id),
+                page: node.row.id.clone(),
+                name,
+                source,
+                found: OnceLock::new(),
+            }
+        });
+        queries.collect()
+    }
+
+    /// What one of them finds.
+    pub fn found_by<'a>(&self, query: &'a PageQuery) -> &'a [TaskGroup] {
+        query.found.get_or_init(|| {
+            let read = self.read_asked(Dialect::Dataview, &query.source);
+            let read = read.and_then(Result::ok).unwrap_or_default();
+            self.ask_tasks(&query.page, &read)
+        })
+    }
+
+    /// Whether one of them is to be seen among the tasks. As with pages, none is until it is chosen.
+    pub fn is_query_chosen(&self, id: &str) -> bool {
+        self.state.queries.iter().any(|other| other == id)
+    }
+
+    pub fn chosen_queries(&self) -> Vec<&PageQuery> {
+        // Looking for them takes a moment, which is for nothing where none is chosen.
+        if self.state.queries.is_empty() {
+            return Vec::new();
+        }
+        let all = self.task_queries().iter();
+        all.filter(|query| self.is_query_chosen(&query.id)).collect()
+    }
+
+    pub fn choose_query(&mut self, id: &str, on: bool) -> io::Result<()> {
+        self.state.queries.retain(|other| other != id);
+        if on {
+            self.state.queries.push(id.to_owned());
+        }
+        self.save_state()
     }
 
     pub fn choose_list(&mut self, page: &str, on: bool) -> io::Result<()> {
@@ -3416,7 +3608,12 @@ impl Workspace {
         self.state.favorites.retain(|favorite| favorite != id);
         self.state.templates.retain(|template| template != id);
         self.state.lists.retain(|list| list != id);
-        self.state.colors.remove(id);
+        let own = |other: &str| {
+            let rest = other.strip_prefix(id);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('?'))
+        };
+        self.state.queries.retain(|query| !own(query));
+        self.state.colors.retain(|other, _| !own(other));
         self.state.days.remove(id);
         self.state.tiles.remove(id);
         self.save_state()
@@ -5126,7 +5323,7 @@ views:
             ask("base", "filters: file.hasTag(\"book\")").unwrap(),
             "Name: Dune Emma"
         );
-        assert!(ask("dataview", "TASK").is_err());
+        assert!(ask("dataview", "CALENDAR").is_err());
         assert!(workspace.node("q").is_none());
         let html = crate::html::body(&workspace, &page);
         assert!(
@@ -5168,6 +5365,137 @@ views:
             .set_inline("q", &page, "dataview", "LIST")
             .unwrap();
         assert!(workspace.update_database("q", |_| {}).is_err());
+    }
+
+    #[test]
+    fn a_query_finds_tasks_and_ticks_them_off() {
+        let folder = Folder::new();
+        write(
+            &folder,
+            "Work/Plan.md",
+            "---\nprio: 1\n---\n# Now\n\n- [ ] Call **Ann** #phone 📅 2026-02-01\n- [x] Sent\n    - [ ] Wait\n- [ ] \n",
+        );
+        write(&folder, "Work/2020-01-05 Old.md", "- [ ] Long ago\n");
+        write(&folder, "Archive/Gone.md", "- [ ] Never\n");
+        write(&folder, "Home.md", "---\nprio: 2\n---\n- [ ] Water [due:: 2026-01-01]\n");
+        write(&folder, "Page.md", "```dataview\nTASK WHERE completed\n```\n");
+        let mut workspace = folder.open();
+        let page = id(&workspace, "Page");
+        let shown = |groups: &[TaskGroup]| {
+            let group = |group: &TaskGroup| {
+                let tasks = group.tasks.iter().map(|task| {
+                    let mark = if task.todo.done { "x" } else { "o" };
+                    let words = task.todo.text.split_whitespace().next();
+                    format!("{}{mark}{}", ">".repeat(task.depth), words.unwrap_or("-"))
+                });
+                let tasks: Vec<String> = tasks.collect();
+                let title = group.title.clone().unwrap_or_default();
+                format!("{title}({}) {}", group.count, tasks.join(" "))
+            };
+            groups.iter().map(group).collect::<Vec<_>>().join(" | ")
+        };
+        let ask = |workspace: &Workspace, source: &str| {
+            let found = workspace.query_tasks(&page, "dataview", source);
+            shown(&found.unwrap().unwrap())
+        };
+        // As a tester wrote it.
+        let wanted = "TASK\nFROM -\"Archive\" AND -\"99 - Meta\"\n\
+            WHERE !completed AND text != \"\" AND (!file.day OR file.day >= date(today) - dur(180 days))\n\
+            GROUP BY file.link";
+        assert_eq!(ask(&workspace, wanted), "Home(1) oWater | Plan(2) oCall oWait");
+        for (source, found) in [
+            ("task", "(7) oNever oWater oLong oCall xSent >oWait o-"),
+            ("TASK WHERE completed", "(1) xSent >oWait"),
+            ("TASK WHERE fullyCompleted", "(0) "),
+            ("TASK WHERE due SORT due", "(2) oWater oCall"),
+            ("TASK WHERE due < date(2026-01-15)", "(1) oWater"),
+            ("TASK WHERE contains(tags, \"#phone\")", "(1) oCall"),
+            ("TASK WHERE contains(text, \"Ann\") AND prio = 1", "(1) oCall"),
+            ("TASK WHERE prio SORT prio DESC LIMIT 1", "(1) oWater"),
+            ("TASK WHERE parent", "(1) oWait"),
+            ("TASK FROM \"Work\" WHERE text GROUP BY section", "2020-01-05 Old(1) oLong | Plan › Now(3) oCall xSent >oWait"),
+            ("TASK FROM \"Work\" GROUP BY completed SORT length(rows)", "Yes(1) xSent >oWait | No(4) oLong oCall oWait o-"),
+            ("TASK WHERE file.day", "(1) oLong"),
+            ("TASK FROM \"Work\" GROUP BY due LIMIT 1", "2026-02-01(1) oCall"),
+        ] {
+            let got = ask(&workspace, source);
+            // Days are written the way that was chosen.
+            let got = if source.contains("BY due") { got.replacen(&got[..got.find('(').unwrap()], "2026-02-01", 1) } else { got };
+            assert_eq!(got, found, "{source}");
+        }
+        assert!(workspace.query_tasks(&page, "dataview", "LIST").is_none());
+        assert!(workspace.query_tasks(&page, "dataview", "TASK x").unwrap().is_err());
+
+        // One in a page follows what becomes of the notes.
+        workspace.set_inline("q", &page, "dataview", wanted).unwrap();
+        assert!(workspace.node("q").is_none());
+        let group = workspace.found_tasks("q").unwrap()[1].clone();
+        assert_eq!(group.page.as_deref(), Some(id(&workspace, "Plan").as_str()));
+        let wait = &group.tasks[1];
+        workspace.tick(&wait.page, &wait.todo, true).unwrap();
+        assert!(read(&folder, "Work/Plan.md").contains("- [x] Sent\n    - [x] Wait\n"));
+        assert_eq!(shown(workspace.found_tasks("q").unwrap()), "Home(1) oWater | Plan(1) oCall");
+        write(&folder, "Home.md", "- [x] Water\n- [ ] Dust\n");
+        workspace.refresh().unwrap();
+        assert_eq!(shown(workspace.found_tasks("q").unwrap()), "Home(1) oDust | Plan(1) oCall");
+        let html = crate::html::body(&workspace, &page);
+        assert!(html.contains("Sent") && !html.contains("Dust") && !html.contains("TASK"), "{html}");
+        workspace.set_inline("q", &page, "dataview", "LIST").unwrap();
+        assert!(workspace.found_tasks("q").is_none() && workspace.node("q").is_some());
+        workspace.set_inline("q", &page, "dataview", "TASK").unwrap();
+        workspace.drop_inline("q");
+        assert!(workspace.found_tasks("q").is_none() && workspace.node("q").is_none());
+    }
+
+    #[test]
+    fn queries_on_pages_can_be_seen_among_the_tasks() {
+        let folder = Folder::new();
+        write(&folder, "Plan.md", "- [ ] Call\n    - [x] Look up\n- [x] Sent\n");
+        let query = |source: &str| format!("```dataview\n{source}\n```\n\n");
+        let open = query("TASK WHERE !completed");
+        write(
+            &folder,
+            "Board.md",
+            &format!(
+                "{open}# Done\n\n{}{}{}{}",
+                query("TASK WHERE completed"),
+                query("LIST"),
+                query("TASK nonsense"),
+                query("task where completed limit 1"),
+            ),
+        );
+        write(&folder, "One.md", &format!("# Now\n\n{open}"));
+        let mut workspace = folder.open();
+        let names = |workspace: &Workspace| -> Vec<String> {
+            let all = workspace.task_queries().iter();
+            all.map(|query| query.name.clone()).collect()
+        };
+        assert_eq!(names(&workspace), ["Board", "Board › Done", "Board › Done 2", "One"]);
+        let found = |workspace: &Workspace, at: usize| -> Vec<(String, bool)> {
+            let groups = workspace.found_by(&workspace.task_queries()[at]).iter();
+            let tasks = groups.flat_map(|group| &group.tasks);
+            tasks.map(|task| (task.todo.text.clone(), task.found)).collect()
+        };
+        assert_eq!(found(&workspace, 0), [("Call".into(), true), ("Look up".into(), false)]);
+        assert_eq!(found(&workspace, 1), [("Look up".into(), true), ("Sent".into(), true)]);
+        let second = workspace.task_queries()[1].id.clone();
+        assert!(!workspace.is_query_chosen(&second));
+        workspace.choose_query(&second, true).unwrap();
+        workspace.set_color(&second, Some(Color::Red)).unwrap();
+        // It stays chosen, and follows what becomes of the notes.
+        let mut workspace = folder.open();
+        assert!(workspace.is_query_chosen(&second));
+        assert_eq!(workspace.chosen_queries()[0].name, "Board › Done");
+        let plan = id(&workspace, "Plan");
+        let sent = workspace.todos(&plan)[2].clone();
+        workspace.tick(&plan, &sent, false).unwrap();
+        assert_eq!(found(&workspace, 1), [("Look up".into(), true)]);
+        let board = id(&workspace, "Board");
+        workspace.move_to_trash(&board).unwrap();
+        assert_eq!(names(&workspace), ["One"]);
+        let entry = workspace.trash()[0].id.clone();
+        workspace.erase(&entry).unwrap();
+        assert!(!workspace.is_query_chosen(&second) && workspace.color(&second).is_none());
     }
 
     #[test]

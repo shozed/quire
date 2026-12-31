@@ -13,9 +13,9 @@ use crate::sheet::Sheet;
 /// Pictures from elsewhere may never come.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Writes HTML to a PDF file. This takes a moment.
-pub async fn write(html: &str, on: Sheet, to: &Path, cx: &AsyncApp) -> Result<(), String> {
-    let (html, to) = (on_paper(html, on), to.to_owned());
+/// Writes HTML to a PDF file, in these fonts for text and for code. This takes a moment.
+pub async fn write(html: &str, on: Sheet, fonts: [&str; 2], to: &Path, cx: &AsyncApp) -> Result<(), String> {
+    let (html, to) = (on_paper(html, on, fonts), to.to_owned());
     cx.background_executor().spawn(async move { print(&html, &to) }).await
 }
 
@@ -73,11 +73,16 @@ fn print(html: &str, to: &Path) -> Result<(), String> {
 
 /// Paper is white, also at night, and has its margins from the sheet and not from the page. Nothing in the
 /// page is run. Browsers have a switch for that too, but with it do not print.
-fn on_paper(html: &str, on: Sheet) -> String {
+///
+/// The fonts go by their names. Without a window a browser does not ask the desktop for its font, but
+/// fontconfig, which has Cantarell for that wherever it is installed.
+fn on_paper(html: &str, on: Sheet, fonts: [&str; 2]) -> String {
     const POLICY: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">";
     let (width, height) = on.size();
+    let [text, code] = fonts.map(|font| font.replace(['"', '\\', '<', '\n'], ""));
     let style = format!(
-        "<style>:root{{color-scheme:light}}@page{{size:{width}pt {height}pt;margin:19mm}}\
+        "<style>body{{font-family:\"{text}\",system-ui,sans-serif!important}}\
+         pre,code{{font-family:\"{code}\",monospace}}:root{{color-scheme:light}}@page{{size:{width}pt {height}pt;margin:19mm}}\
          @media print{{body{{margin:0;max-width:none;padding:0}}}}</style>"
     );
     match html.split_once("<head>").and_then(|(before, rest)| Some((before, rest.split_once("</head>")?))) {
@@ -94,11 +99,14 @@ mod tests {
     #[test]
     fn a_page_for_paper_runs_nothing() {
         let on = Sheet { paper: Some(Paper::A5), landscape: true, text: 12 };
-        let page = on_paper("<html><head><title>One</title></head><body>two</body></html>", on);
+        let fonts = ["Adwaita Sans", "A\"</style>\\ Mono"];
+        let page = on_paper("<html><head><title>One</title></head><body>two</body></html>", on, fonts);
         assert!(page.starts_with("<html><head><meta http-equiv=\"Content-Security-Policy\""));
         assert!(page.contains("</style></head><body>two"));
         assert!(page.contains("@page{size:595pt 420pt;margin:19mm}"));
-        assert!(on_paper("two", on).starts_with("<meta"));
+        assert!(page.contains("body{font-family:\"Adwaita Sans\",system-ui"));
+        assert!(page.contains("code{font-family:\"A/style> Mono\",monospace}"));
+        assert!(on_paper("two", on, fonts).starts_with("<meta"));
     }
 
     /// With what is there to do it, if anything is.

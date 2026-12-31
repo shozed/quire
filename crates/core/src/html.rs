@@ -11,6 +11,7 @@ use crate::database::{
 use crate::date::{DateRange, Stamp};
 use crate::query::Dialect;
 use crate::store::{Here, Node, Workspace};
+use crate::tasks::TaskGroup;
 use crate::text::{Color, RichText, Style};
 
 /// Pictures past this size are named rather than put into the text.
@@ -279,6 +280,28 @@ impl Writer<'_> {
         self.table(Some(head.collect()), rows.collect(), false, &[]);
     }
 
+    /// What a query about tasks found.
+    fn tasks(&mut self, groups: &[TaskGroup]) {
+        for group in groups {
+            if let Some(title) = &group.title {
+                let title = format!("<b>{}</b> ({})", escape(title), group.count);
+                self.line("p", &title);
+            }
+            self.out.push_str("<ul>\n");
+            for task in &group.tasks {
+                let ticked = if task.todo.done { " checked" } else { "" };
+                let text = inline(&task.text, self.equations);
+                let (open, close) = ("<ul>".repeat(task.depth), "</ul>".repeat(task.depth));
+                writeln!(
+                    self.out,
+                    "{open}<li><input type=checkbox{ticked} disabled> {text}</li>{close}"
+                )
+                .ok();
+            }
+            self.out.push_str("</ul>\n");
+        }
+    }
+
     fn picture(&mut self, source: &str, width: Option<f32>) {
         let source = if source.starts_with("https://") || source.starts_with("http://") {
             source.to_owned()
@@ -370,7 +393,10 @@ impl Writer<'_> {
             }
             BlockKind::Code { language } if Dialect::of(language).is_some() => {
                 let host = self.page.unwrap_or_default();
-                match self.workspace.query(host, language, block.text.as_str()) {
+                let source = block.text.as_str();
+                let tasks = self.workspace.query_tasks(host, language, source);
+                match self.workspace.query(host, language, source) {
+                    _ if let Some(Ok(groups)) = &tasks => self.tasks(groups),
                     Ok(node) => self.node(&node, None),
                     Err(_) => self.line("pre", &escape(block.text.as_str()).replace("<br>", "\n")),
                 }

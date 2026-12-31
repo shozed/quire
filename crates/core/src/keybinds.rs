@@ -358,7 +358,7 @@ const FORMAT: &str = "Format";
 const BLOCKS: &str = "Blocks";
 
 /// In the order in which they are shown, those of a group together.
-static COMMANDS: [Command; 87] = [
+static COMMANDS: [Command; 88] = [
     command(PAGES, "NewPage", "New Page", "mod-n", "mod-n"),
     command(
         PAGES,
@@ -404,6 +404,7 @@ static COMMANDS: [Command; 87] = [
     command(PAGES, "FontMono", "Mono Font", "", ""),
     command(PAGES, "ToggleSmallText", "Small Text", "", ""),
     command(PAGES, "ToggleFullWidth", "Full Width", "", ""),
+    command(PAGES, "PageStatistics", "Page Statistics", "", ""),
     command(PAGES, "Import", "Import", "", ""),
     command(PAGES, "ExportMarkdown", "Export as Markdown or CSV", "", ""),
     command(PAGES, "ExportHtml", "Export as HTML", "", ""),

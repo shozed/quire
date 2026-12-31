@@ -36,10 +36,8 @@ use crate::theme::SystemColor;
 use crate::{about, controls, prefs, theme, themes, updates};
 
 const WIDTH: f32 = 860.;
-/// Enough for the longest page, unless the screen is too small for it.
-const HEIGHT: f32 = 980.;
-/// How many rows of the first page are above those for updates.
-const UPDATES: usize = 7;
+/// Enough for all pages but Shortcuts and About, which scroll. On a small screen the window is lower.
+const HEIGHT: f32 = 760.;
 const SIDEBAR: f32 = 230.;
 const BAR: f32 = 46.;
 /// Left free above and below the window on a small screen, for the panels of the desktop.
@@ -150,11 +148,13 @@ const THEMES: &str = "https://github.com/dexpota/kitty-themes";
 fn symbol(page: Page) -> &'static str {
     match page {
         Page::General => "gearshape",
+        Page::Pages => "doc.text",
         Page::Sidebar => "sidebar.leading",
         Page::Fonts => "textformat",
         Page::Colors => "paintpalette",
         Page::Shortcuts => "keyboard",
         Page::Permissions => "checkmark.shield.fill",
+        Page::Updates => "arrow.triangle.2.circlepath",
         Page::About => "info.circle",
     }
 }
@@ -993,13 +993,14 @@ impl SettingsView {
 
     fn draw_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let sections = match self.page {
-            Page::General => vec![
-                section("Appearance", self.mark(0, vec![self.draw_look(), self.draw_dates()])).into_any_element(),
-                section("Opening", self.mark(2, vec![self.draw_opening()])).into_any_element(),
-                section("Icons", self.mark(3, vec![self.draw_icon(New::Page, cx), self.draw_icon(New::Entry, cx)])).into_any_element(),
-                section("Writing", self.mark(5, vec![draw_spelling()])).into_any_element(),
-                section("Attachments", self.mark(6, vec![draw_unused()])).into_any_element(),
-                section("Updates", self.mark(UPDATES, draw_updates(cx))).into_any_element(),
+            Page::General => {
+                let rows = vec![self.draw_look(), self.draw_dates(), self.draw_opening()];
+                vec![group(self.mark(0, rows)).into_any_element()]
+            }
+            Page::Pages => vec![
+                section("Icons", self.mark(0, vec![self.draw_icon(New::Page, cx), self.draw_icon(New::Entry, cx)])).into_any_element(),
+                section("Writing", self.mark(2, vec![draw_spelling()])).into_any_element(),
+                section("Attachments", self.mark(3, vec![draw_unused()])).into_any_element(),
             ],
             Page::Sidebar => vec![
                 section("Show in Sidebar", self.mark(0, draw_places())).into_any_element(),
@@ -1032,6 +1033,7 @@ impl SettingsView {
                 let rows = permissions::rows(&self.permissions, cx);
                 vec![group(self.mark(0, rows)).into_any_element()]
             }
+            Page::Updates => vec![group(self.mark(0, draw_updates(cx))).into_any_element()],
             Page::About => vec![self.draw_about()],
         };
         let gap = px(if theme::adwaita() { 24. } else { 16. });

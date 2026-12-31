@@ -18,7 +18,7 @@ Type `[[` or `@` and the name of a page to link to it, such as {{link Writing}}.
 
 # The look of a page
 
-Point above a title to add an icon or a cover. The menu at the top right has the font, smaller text and the full width of the window. It also has Add to Favourites, which keeps a page at the top of the sidebar.
+Point above a title to add an icon or a cover. The menu at the top right has the font, smaller text and the full width of the window. It also has Add to Favourites, which keeps a page at the top of the sidebar, and Page Statistics, which counts its words and characters.
 
 # Templates
 

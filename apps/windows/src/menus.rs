@@ -79,6 +79,7 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
     } else if any!(
         ToggleSmallText,
         ToggleFullWidth,
+        PageStatistics,
         FontSystem,
         FontSerif,
         FontMono,
@@ -276,6 +277,8 @@ pub fn bar(here: &Here) -> MenuBar {
         to.row("Small Text", ToggleSmallText),
         to.row("Full Width", ToggleFullWidth),
         to.row("Use as Template", ToggleTemplate),
+        line(),
+        to.row("Page Statistics", PageStatistics),
         line(),
         to.row("Duplicate", DuplicatePage),
         to.row("Move To…", MovePage),

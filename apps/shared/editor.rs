@@ -21,6 +21,7 @@ use quire_core::marks::Mark;
 use quire_core::query::Dialect;
 use quire_core::store::Typeface;
 use quire_core::system::MAC;
+use quire_core::tasks::Task as Line;
 use quire_core::{Block, BlockId, BlockKind, Color, RichText, Style, code, markdown};
 
 use crate::field::{from_utf16, to_utf16};
@@ -29,7 +30,7 @@ use crate::float::{self, card};
 use crate::follow::follow;
 use crate::ink::{Icon, icon_of};
 use crate::keys::*;
-use crate::library::Library;
+use crate::library::{Library, Reloaded};
 use crate::line::{Badge, Face, Laid, Look, Math, TextLine, text_line};
 use crate::menu::{Menu, MenuEntry, colors, menu_on, plain_menu_on};
 use crate::page::small_icon;
@@ -46,6 +47,8 @@ use crate::theme::{self, SystemColor};
 /// How far a block's handle hangs out into the margin.
 const GRIP: Pixels = px(46.);
 const INDENT: f32 = 26.;
+/// Tasks that a query found and that are drawn before one asks for more.
+const TASKS: usize = 100;
 /// How long after the last change a page is written.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 const BLINK: Duration = Duration::from_millis(530);
@@ -63,6 +66,8 @@ struct Embed {
     query: Option<(String, String)>,
     /// What is wrong with that.
     fault: Option<String>,
+    /// How many tasks are shown before one asks for more, if it is about those.
+    limit: usize,
     _events: gpui::Subscription,
 }
 
@@ -1617,7 +1622,7 @@ impl Editor {
             });
             let (query, fault) = fault.unzip();
             let fault = fault.flatten();
-            let embed = Embed { database, records, query, fault, _events: events };
+            let embed = Embed { database, records, query, fault, limit: TASKS, _events: events };
             self.embeds.insert(block, embed);
         }
     }
@@ -1696,7 +1701,7 @@ impl Editor {
                 .child(div().flex_1().min_w_0().child(fault))
         });
         if writing || fault.is_some() {
-            let found = fault.is_none().then(|| embed.records.clone());
+            let found = fault.is_none().then(|| self.draw_found(id, embed, cx));
             return div()
                 .flex()
                 .flex_col()
@@ -1741,8 +1746,142 @@ impl Editor {
             .rounded(theme::corner())
             .when(covered, |frame| frame.bg(theme::selection()))
             .child(div().flex().pb_1().child(line))
-            .child(embed.records.clone())
+            .child(self.draw_found(id, embed, cx))
             .into_any_element()
+    }
+
+    /// What a query found: the rows of a table, or tasks by the pages they are on or whatever else they
+    /// are grouped by.
+    fn draw_found(&self, block: BlockId, embed: &Embed, cx: &Context<Self>) -> AnyElement {
+        let workspace = &self.library.read(cx).workspace;
+        let Some(groups) = workspace.found_tasks(&embed.database) else {
+            return embed.records.clone().into_any_element();
+        };
+        let all: usize = groups.iter().map(|group| group.tasks.len()).sum();
+        let mut left = embed.limit;
+        let mut drawn = Vec::new();
+        for (index, group) in groups.iter().enumerate() {
+            if left == 0 {
+                break;
+            }
+            let shown = &group.tasks[..group.tasks.len().min(left)];
+            left -= shown.len();
+            let head = group.title.as_ref().map(|title| {
+                let page = group.page.clone();
+                let icon = page.as_deref().and_then(|id| workspace.node(id));
+                div()
+                    .id(("task-group", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .px_1()
+                    .rounded(theme::corner())
+                    .children(icon.map(|node| small_icon(node, workspace.root(), px(15.))))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                    .child(div().flex_none().text_color(theme::tertiary()).child(group.count.to_string()))
+                    .when_some(page, |head, page| {
+                        head.cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(theme::hover()))
+                            .on_click(cx.listener(move |editor, _, _, cx| editor.follow(&format!("page:{page}"), cx)))
+                    })
+            });
+            drawn.push(
+                div()
+                    .when(index > 0, |group| group.pt_2())
+                    .children(head.map(|head| div().flex().pb(px(2.)).child(head)))
+                    .children(shown.iter().map(|task| self.draw_task(task, cx)))
+                    .into_any_element(),
+            );
+        }
+        let note = |text: String| div().px_1().text_size(px(13.)).text_color(theme::secondary()).child(text);
+        let more = all.saturating_sub(embed.limit);
+        div()
+            .id(("tasks", block.0))
+            .w_full()
+            .min_w_0()
+            .cursor(CursorStyle::Arrow)
+            .text_size(theme::BODY)
+            .text_color(theme::label())
+            // The page must not take clicks here for its own.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(drawn)
+            .when(all == 0, |list| list.child(note("No tasks found.".into())))
+            .when(more > 0, |list| {
+                list.child(
+                    note(format!("Show {more} More"))
+                        .id("more-tasks")
+                        .pt_1()
+                        .cursor(CursorStyle::PointingHand)
+                        .text_color(theme::accent())
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            if let Some(embed) = editor.embeds.get_mut(&block) {
+                                embed.limit += 5 * TASKS;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// One of them. A click on its box ticks it off where it is, and one on its text leads there, or to
+    /// where a link in it does.
+    fn draw_task(&self, task: &Line, cx: &Context<Self>) -> AnyElement {
+        let done = task.todo.done;
+        let line = Block::new(BlockKind::Todo { checked: done }, task.text.clone());
+        let look = self.look(&line, cx);
+        let height = look.line_height;
+        let laid: Rc<RefCell<Option<Laid>>> = Rc::default();
+        let (report, text) = (laid.clone(), task.text.clone());
+        let (page, tick) = (task.page.clone(), task.clone());
+        let key = format!("{}-{}", task.page, task.todo.index);
+        div()
+            .flex()
+            .py(px(2.))
+            .pl(px(INDENT * task.depth as f32))
+            .child(
+                div()
+                    .id(SharedString::from(format!("tick-{key}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w(px(INDENT + 4.))
+                    .h(height)
+                    .pl_1()
+                    .cursor(CursorStyle::PointingHand)
+                    .child(theme::todo_tick(done))
+                    .on_click(cx.listener(move |editor, _, _, cx| editor.tick(&tick, cx))),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("task-{key}")))
+                    .flex_1()
+                    .min_w_0()
+                    .rounded(theme::corner())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .child(text_line(text.clone(), look).report(move |laid| *report.borrow_mut() = Some(laid)))
+                    .on_click(cx.listener(move |editor, event: &gpui::ClickEvent, _, cx| {
+                        let at = laid.borrow().as_ref().map(|laid| laid.offset_at(event.position()));
+                        let link = at.and_then(|at| text.style_of(at)?.1.link.clone());
+                        editor.follow(&link.unwrap_or_else(|| format!("page:{page}")), cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Ticks a line off on the page that it is on, or no longer.
+    fn tick(&mut self, task: &Line, cx: &mut Context<Self>) {
+        // It may be on this very page.
+        self.save_now(cx);
+        self.library.update(cx, |library, cx| {
+            library.attempt("save the page", cx, |workspace| {
+                workspace.tick(&task.page, &task.todo, !task.todo.done)
+            });
+            // Or on one that is open beside it.
+            cx.emit(Reloaded);
+        });
     }
 
     // ------------------------------------------------------------ finding

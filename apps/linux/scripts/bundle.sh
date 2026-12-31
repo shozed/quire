@@ -77,8 +77,11 @@ case "${1:-}" in
   on_linux
   cargo build --release --locked
   scripts/stage.sh "${CARGO_TARGET_DIR:-target}/release/quire" "$HOME/.local"
+  # What Quire was known by until 27.2, which would be in the menu of apps beside this one.
+  rm -f "$HOME/.local/share/applications/app.quire.Quire.desktop" \
+    "$HOME/.local/share/icons/hicolor/256x256/apps/app.quire.Quire.png"
   # The desktop does not have ~/.local/bin on its PATH everywhere.
-  sed -i "s|^Exec=quire|Exec=\"$HOME/.local/bin/quire\"|" "$HOME/.local/share/applications/app.quire.Quire.desktop"
+  sed -i "s|^Exec=quire|Exec=\"$HOME/.local/bin/quire\"|" "$HOME/.local/share/applications/co.shoze.quire.desktop"
   if command -v update-desktop-database > /dev/null; then
     update-desktop-database -q "$HOME/.local/share/applications" || true
   fi

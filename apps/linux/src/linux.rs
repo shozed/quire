@@ -44,9 +44,36 @@ pub const SHOW: &str = "Show in Files";
 
 /// What the desktop knows the app by. That of its desktop file has to be the same. One that is worked on is
 /// another app beside the one that is used.
-pub const APP: &str = if cfg!(debug_assertions) { "app.quire.Quire.Devel" } else { "app.quire.Quire" };
+pub const APP: &str = if cfg!(debug_assertions) { "co.shoze.quire.Devel" } else { "co.shoze.quire" };
 const OBJECT: &str =
-    if cfg!(debug_assertions) { "/app/quire/Quire/Devel" } else { "/app/quire/Quire" };
+    if cfg!(debug_assertions) { "/co/shoze/quire/Devel" } else { "/co/shoze/quire" };
+
+/// The same until 27.2.
+const OLD: &str = "app.quire.Quire";
+
+/// Gives the desktop file in the home folder the name that Quire has now, as it has no icon and is not in the
+/// dock otherwise. An update from within Quire only brings the program there; packages bring all of it.
+pub fn leave_old_name() {
+    if let Some(data) = folder("XDG_DATA_HOME", ".local/share").filter(|_| !cfg!(debug_assertions)) {
+        // It is tried again the next time.
+        rename_desktop_file(&data, OLD, APP).ok();
+    }
+}
+
+fn rename_desktop_file(data: &Path, old: &str, new: &str) -> std::io::Result<()> {
+    let file = |name: &str| data.join(format!("applications/{name}.desktop"));
+    let icon = |name: &str| data.join(format!("icons/hicolor/256x256/apps/{name}.png"));
+    let Ok(text) = fs::read_to_string(file(old)) else {
+        return Ok(());
+    };
+    if icon(old).exists() {
+        fs::rename(icon(old), icon(new))?;
+    }
+    if !file(new).exists() {
+        fs::write(file(new), text.replace(old, new))?;
+    }
+    fs::remove_file(file(old))
+}
 
 /// What a program says, if it is there and all went well.
 pub fn said(name: &str, arguments: &[&str]) -> Option<String> {
@@ -520,7 +547,7 @@ pub enum Printer {
 }
 
 pub fn printer() -> Option<Printer> {
-    const BROWSERS: [&str; 11] = [
+    const BROWSERS: [&str; 14] = [
         "chromium",
         "chromium-browser",
         "google-chrome-stable",
@@ -532,9 +559,70 @@ pub fn printer() -> Option<Printer> {
         "microsoft-edge-stable",
         "microsoft-edge",
         "ungoogled-chromium",
+        "helium",
+        // As it is called on Arch.
+        "helium-browser",
+        "thorium-browser",
     ];
     let browser = BROWSERS.into_iter().find_map(program).map(Printer::Browser);
-    browser.or_else(|| program("weasyprint").map(Printer::WeasyPrint))
+    browser
+        .or_else(|| program("weasyprint").map(Printer::WeasyPrint))
+        .or_else(|| other_browser().map(Printer::Browser))
+}
+
+/// A browser made of Chromium that goes by another name or is in a place of its own, as AppImages are. It
+/// is found by what the desktop knows of it.
+fn other_browser() -> Option<PathBuf> {
+    let own = folder("XDG_DATA_HOME", ".local/share");
+    let all = env::var("XDG_DATA_DIRS").ok().filter(|all| !all.is_empty());
+    let all = all.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let places = own.into_iter().chain(env::split_paths(&all));
+    let mut files: Vec<PathBuf> = places
+        .filter_map(|place| fs::read_dir(place.join("applications")).ok())
+        .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+        .filter(|file| file.extension().is_some_and(|end| end == "desktop"))
+        .collect();
+    files.sort();
+    let mut browsers = files.iter().filter_map(|file| program(&browser_of(&fs::read_to_string(file).ok()?)?));
+    browsers.find(|browser| is_chromium(browser))
+}
+
+/// What a desktop file starts, if that is a browser.
+fn browser_of(file: &str) -> Option<String> {
+    let (_, entry) = file.split_once("[Desktop Entry]")?;
+    // Others that may follow are for what else it can do, such as open a private window.
+    let entry = entry.split("\n[").next()?;
+    let value = |key: &str| {
+        let mut lines = entry.lines().filter_map(|line| line.split_once('='));
+        lines.find(|(name, _)| name.trim() == key).map(|(_, value)| value.trim())
+    };
+    if !value("Categories")?.split(';').any(|one| one == "WebBrowser") {
+        return None;
+    }
+    let mut rest = value("Exec")?;
+    loop {
+        let (word, after) = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"')?,
+            None => rest.split_once(' ').unwrap_or((rest, "")),
+        };
+        rest = after.trim_start();
+        // Some have a variable set for it first.
+        if word != "env" && !word.contains('=') {
+            return Some(word.to_owned()).filter(|word| !word.is_empty());
+        }
+    }
+}
+
+fn is_chromium(browser: &Path) -> bool {
+    const NAMES: [&str; 8] = ["chrom", "helium", "brave", "vivaldi", "edge", "opera", "thorium", "cromite"];
+    let name = browser.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    if NAMES.iter().any(|known| name.contains(known)) {
+        return true;
+    }
+    // What is in the usual places only leads to where the rest of it is.
+    let real = fs::canonicalize(browser).unwrap_or_else(|_| browser.to_owned());
+    let has = |file: &str| real.with_file_name(file).exists();
+    has("resources.pak") && !has("resources/app.asar")
 }
 
 #[cfg(test)]
@@ -575,6 +663,52 @@ mod tests {
         assert_eq!(drawn.dimensions(), (40, 40));
         assert_eq!(drawn.get_pixel(5, 35).0, [0, 0, 0, 255]);
         assert_eq!(drawn.get_pixel(35, 5).0[3], 0);
+    }
+
+    #[test]
+    fn the_desktop_file_gets_the_new_name() {
+        let data = env::temp_dir().join(format!("quire-name-{}", std::process::id()));
+        let (apps, icons) = (data.join("applications"), data.join("icons/hicolor/256x256/apps"));
+        // Without any, as with a package, nothing is made.
+        rename_desktop_file(&data, "a.Old", "b.new").unwrap();
+        assert!(!data.exists());
+        fs::create_dir_all(&apps).unwrap();
+        fs::create_dir_all(&icons).unwrap();
+        fs::write(apps.join("a.Old.desktop"), "Exec=\"/home/a/quire\" %u\nIcon=a.Old\nStartupWMClass=a.Old\n").unwrap();
+        fs::write(icons.join("a.Old.png"), "picture").unwrap();
+        for _ in 0..2 {
+            rename_desktop_file(&data, "a.Old", "b.new").unwrap();
+            let text = fs::read_to_string(apps.join("b.new.desktop")).unwrap();
+            assert_eq!(text, "Exec=\"/home/a/quire\" %u\nIcon=b.new\nStartupWMClass=b.new\n");
+            assert!(!apps.join("a.Old.desktop").exists() && !icons.join("a.Old.png").exists());
+            assert_eq!(fs::read_to_string(icons.join("b.new.png")).unwrap(), "picture");
+        }
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn a_browser_is_known_by_its_desktop_file() {
+        let file = |exec: &str, kind: &str| {
+            format!("[Desktop Entry]\nName=A\nExec={exec}\nCategories=Network;{kind};\n[Desktop Action new]\nExec=other\n")
+        };
+        for (exec, program) in [
+            ("helium %U", Some("helium")),
+            ("\"/home/a b/Helium.AppImage\" %U", Some("/home/a b/Helium.AppImage")),
+            ("env GDK_BACKEND=x11 /opt/x/browser --new %U", Some("/opt/x/browser")),
+            ("env A=b", None),
+        ] {
+            assert_eq!(browser_of(&file(exec, "WebBrowser")).as_deref(), program, "{exec}");
+        }
+        assert_eq!(browser_of(&file("mail", "Email")), None);
+        let folder = env::temp_dir().join(format!("quire-browser-{}", quire_core::fresh_id()));
+        fs::create_dir_all(&folder).unwrap();
+        let browser = folder.join("own");
+        fs::write(&browser, "").unwrap();
+        assert!(is_chromium(&folder.join("Helium-0.23.AppImage")));
+        assert!(!is_chromium(&browser));
+        fs::write(folder.join("resources.pak"), "").unwrap();
+        assert!(is_chromium(&browser));
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     fn at(text: &str) -> NaiveDateTime {

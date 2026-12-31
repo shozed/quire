@@ -445,7 +445,7 @@ impl Agenda {
         for source in &mut sources {
             let same = above
                 .iter()
-                .find(|other| other.node.row.id == source.node.row.id);
+                .find(|other| other.id() == source.id());
             source.color = same.map_or(source.color, |other| other.color);
         }
         let place = |due: Due| ORDER.iter().position(|other| *other == due);

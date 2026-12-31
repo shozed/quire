@@ -204,7 +204,7 @@ fn words(value: &Json) -> Vec<String> {
 }
 
 /// Finds `#tags`: at the start of a word, and not made of digits alone.
-fn tags_in(text: &str, out: &mut Vec<String>) {
+pub(crate) fn tags_in(text: &str, out: &mut Vec<String>) {
     let mut before = ' ';
     let mut rest = text;
     while let Some(c) = rest.chars().next() {

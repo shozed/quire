@@ -6,6 +6,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::base;
 use crate::formula::{Scope, field, quote};
+use crate::tasks::{self, TaskQuery};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -54,6 +55,20 @@ pub(crate) fn read(dialect: Dialect, source: &str, keys: &[String]) -> Result<Qu
         Dialect::Dataview => Reader::new(source, false, keys)?.dataview(),
         Dialect::Sql => Reader::new(source, true, keys)?.sql(),
     }
+}
+
+/// The same for one about the to-do lines of notes, which are no table. `None` if it is another.
+pub(crate) fn read_tasks(
+    dialect: Dialect,
+    source: &str,
+    keys: &[String],
+) -> Option<Result<TaskQuery>> {
+    let first = source.split_whitespace().next()?;
+    (dialect == Dialect::Dataview && first.eq_ignore_ascii_case("task")).then(|| {
+        let mut reader = Reader::new(source, false, keys)?;
+        reader.tasks = true;
+        reader.about_tasks()
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -252,6 +267,8 @@ struct Parts {
     formulas: Map<String, Json>,
     labels: Map<String, Json>,
     sorts: Vec<Json>,
+    /// The same as they were said, and whether they are the other way round.
+    said: Vec<(String, bool)>,
     group: Option<String>,
     limit: Option<u64>,
 }
@@ -289,6 +306,7 @@ impl Parts {
     }
 
     fn sort(&mut self, said: Said, down: bool) {
+        self.said.push((said.text.clone(), down));
         let name = format!("Order {}", self.sorts.len() + 1);
         let field = self.field(said, &name);
         self.sorts
@@ -341,6 +359,8 @@ struct Reader<'a> {
     at: usize,
     sql: bool,
     keys: &'a [String],
+    /// Whether it is about tasks, which have things to say themselves.
+    tasks: bool,
     depth: usize,
 }
 
@@ -351,6 +371,7 @@ impl<'a> Reader<'a> {
             at: 0,
             sql,
             keys,
+            tasks: false,
             depth: 0,
         })
     }
@@ -404,15 +425,10 @@ impl<'a> Reader<'a> {
         match self.next() {
             Some(Token::Word(word)) if word.eq_ignore_ascii_case("table") => {}
             Some(Token::Word(word)) if word.eq_ignore_ascii_case("list") => parts.list = true,
-            Some(Token::Word(word))
-                if ["task", "calendar"].contains(&word.to_lowercase().as_str()) =>
-            {
-                return Err(format!(
-                    "Only TABLE and LIST queries can be shown here, and no {} ones",
-                    word.to_uppercase()
-                ));
+            Some(Token::Word(word)) if word.eq_ignore_ascii_case("calendar") => {
+                return Err("CALENDAR queries cannot be shown here".into());
             }
-            _ => return Err("A query starts with TABLE or LIST".into()),
+            _ => return Err("A query starts with TABLE, LIST or TASK".into()),
         }
         if self.word("without") && !self.word("id") {
             return Err(self.lost("ID is missing"));
@@ -448,6 +464,40 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(parts.whole(false))
+    }
+
+    fn about_tasks(mut self) -> Result<TaskQuery> {
+        let mut query = TaskQuery::default();
+        self.word("task");
+        while self.peek().is_some() {
+            // What comes after the groups were made is about those.
+            let grouped = query.group.is_some();
+            let stage = match grouped {
+                true => &mut query.groups,
+                false => &mut query.lines,
+            };
+            if self.word("from") {
+                query.from.push(self.origin()?.text);
+            } else if self.word("where") {
+                stage.tests.push(self.either()?.text);
+            } else if self.word("sort") {
+                let mut sorts = Parts::default();
+                self.sorts(&mut sorts)?;
+                // The last one has the last word.
+                stage.sorts.splice(0..0, sorts.said);
+            } else if self.word("limit") {
+                let limit = usize::try_from(self.limit()?).unwrap_or(usize::MAX);
+                stage.limit = Some(stage.limit.map_or(limit, |other| other.min(limit)));
+            } else if self.is_word(0, "group") && self.is_word(1, "by") && !grouped {
+                self.at += 2;
+                query.group = Some(self.column()?.said.text);
+            } else if self.word("flatten") {
+                return Err("FLATTEN is not supported here".into());
+            } else {
+                return Err(self.lost("Something is wrong"));
+            }
+        }
+        Ok(query)
     }
 
     fn sql(mut self) -> Result<Query> {
@@ -899,7 +949,12 @@ impl<'a> Reader<'a> {
             "outlinks" => "links",
             "inlinks" => "backlinks",
             "folder" | "path" | "size" | "ext" => &lower,
-            "day" => return Ok(Said::whole("date(file.name)")),
+            // The first day that its name has in it, as with daily notes.
+            "day" => {
+                return Ok(Said::whole(
+                    "date(file.name.replace(/^.*?(\\d{4}-\\d{2}-\\d{2}).*$/, \"$1\"))",
+                ));
+            }
             _ => return Err(format!("There is no “file.{name}” here")),
         };
         let field = format!("file.{known}");
@@ -918,7 +973,7 @@ impl<'a> Reader<'a> {
 
     /// The key that notes have for a name, which may have to be written with other marks in a query.
     fn key<'b>(&'b self, name: &'b str) -> &'b str {
-        let plain = |text: &str| text.to_lowercase().replace([' ', '_'], "-");
+        let plain = tasks::plain;
         let same = self.keys.iter().find(|key| key.as_str() == name);
         let alike = || self.keys.iter().find(|key| plain(key) == plain(name));
         same.or_else(alike).map_or(name, String::as_str)
@@ -944,6 +999,9 @@ impl<'a> Reader<'a> {
                     field: Some(field.into()),
                 });
             }
+        }
+        if self.tasks && tasks::OWN.contains(&tasks::plain(name).as_str()) {
+            return Ok(Said::whole(name));
         }
         let key = self.key(name);
         Ok(Said {
@@ -1146,6 +1204,33 @@ mod tests {
     }
 
     #[test]
+    fn tasks_are_asked_for_with_formulas() {
+        let read = |source: &str| {
+            let keys = ["Due".to_owned(), "Completed".to_owned()];
+            read_tasks(Dialect::Dataview, source, &keys)
+        };
+        let query = read(
+            "TASK\nFROM -\"07 - Archives\" AND -\"99 - Meta\"\n\
+             WHERE !completed AND text != \"\" AND (!file.day OR file.day >= date(today) - dur(180 days))\n\
+             SORT due, text DESC\nLIMIT 9\nGROUP BY file.link\nSORT length(rows) DESC\nLIMIT 2",
+        );
+        let query = query.unwrap().unwrap();
+        assert_eq!(
+            query.from,
+            ["!file.inFolder(\"07 - Archives\") && !file.inFolder(\"99 - Meta\")"]
+        );
+        assert!(query.lines.tests[0].starts_with("!completed.isTruthy() && text != \"\" && ("));
+        assert_eq!(query.lines.sorts, [("Due".into(), false), ("text".into(), true)]);
+        assert_eq!(query.lines.limit, Some(9));
+        assert_eq!(query.group.as_deref(), Some("file.asLink()"));
+        assert_eq!(query.groups.sorts, [("rows.length".into(), true)]);
+        assert_eq!(query.groups.limit, Some(2));
+        assert!(read("TABLE a").is_none() && read("").is_none());
+        assert!(read("task flatten x").unwrap().unwrap_err().contains("FLATTEN"));
+        assert!(read("TASK WHERE").unwrap().is_err());
+    }
+
+    #[test]
     fn sql_becomes_a_base() {
         let base = whole(
             Dialect::Sql,
@@ -1176,7 +1261,7 @@ mod tests {
     #[test]
     fn what_a_query_cannot_do_here_is_said() {
         for (dialect, source, about) in [
-            (Dialect::Dataview, "TASK FROM #a", "no TASK ones"),
+            (Dialect::Dataview, "CALENDAR file.day", "CALENDAR queries"),
             (Dialect::Dataview, "TABLE a FROM b", "FROM needs"),
             (Dialect::Dataview, "TABLE a FLATTEN b", "FLATTEN"),
             (

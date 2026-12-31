@@ -166,6 +166,8 @@ Section "Uninstall"
   Delete "$DESKTOP\Quire.lnk"
   ; What Quire has told Windows of itself, for links and for notifications.
   DeleteRegKey HKCU "Software\Classes\quire"
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\co.shoze.quire"
+  ; Until 27.2 it was this.
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\Quire.Quire"
   DeleteRegKey HKCU "${UNINSTALL}"
 SectionEnd
