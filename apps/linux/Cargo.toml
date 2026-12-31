@@ -1,6 +1,6 @@
 [package]
 name = "quire"
-version = "27.2.1"
+version = "27.2.2"
 edition = "2024"
 description = "Notes and databases in a folder of your own, native to Linux"
 publish = false

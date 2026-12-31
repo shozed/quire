@@ -35,6 +35,7 @@ mod menus;
 mod month;
 mod nesting;
 mod notices;
+mod old_name;
 mod option_list;
 #[path = "../../shared/page.rs"]
 mod page;
@@ -185,6 +186,7 @@ fn main() {
         found.unbounded_send(vec![calendar::link_to(page)]).ok();
     });
     app.run(|cx: &mut App| {
+        old_name::leave();
         tokens::init(cx);
         install_menus(cx);
         prefs::load(cx);

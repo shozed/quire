@@ -118,7 +118,7 @@ pub fn plain_number(number: f64) -> String {
     }
 }
 
-fn commas(number: &str) -> String {
+pub(crate) fn commas(number: &str) -> String {
     let (sign, digits) = match number.strip_prefix('-') {
         Some(digits) => ("-", digits),
         None => ("", number),
@@ -599,6 +599,22 @@ fn value_at(
         PropertyKind::File { field } => library.about(&row.id, *field).unwrap_or_default(),
         _ => row.values.get(&property.id).cloned().unwrap_or_default(),
     }
+}
+
+/// What a name stands for in a condition from Obsidian.
+pub(crate) fn look_up(
+    library: &dyn Library,
+    database: &Database,
+    row: &Row,
+    name: &str,
+) -> Option<Value> {
+    // Obsidian goes by what the note has, and not by what we take that for.
+    let own = || {
+        (!name.contains(['.', ':']))
+            .then(|| library.note(&row.id, name))
+            .flatten()
+    };
+    own().or_else(|| known(library, database, row, name, DEPTH))
 }
 
 /// What a name in a formula stands for.
@@ -1105,17 +1121,8 @@ impl Filter {
                 test.passes(&value, operand, today)
             }),
             Self::Expression(source) => {
-                let look_up = |name: &str| {
-                    // Obsidian goes by what the note has, and not by what we take that for.
-                    let own = || {
-                        (!name.contains(['.', ':']))
-                            .then(|| library.note(&row.id, name))
-                            .flatten()
-                    };
-                    own()
-                        .or_else(|| known(library, database, row, name, DEPTH))
-                        .or(Some(Value::Empty))
-                };
+                let look_up =
+                    |name: &str| look_up(library, database, row, name).or(Some(Value::Empty));
                 // One that makes no sense here should not make every row vanish, but neither
                 // should it have a base show every note there is.
                 formula::evaluate_foreign(source, &look_up)
@@ -1722,6 +1729,11 @@ fn compare_values(property: &Property, a: &Value, b: &Value) -> Ordering {
             .cmp(&rank(b))
             .then_with(|| a.plain().cmp(&b.plain()));
     }
+    compare_plain(a, b)
+}
+
+/// The same for values that no property says anything of.
+pub(crate) fn compare_plain(a: &Value, b: &Value) -> Ordering {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.total_cmp(b),
         (Value::Date(a), Value::Date(b)) => a.cmp(b),

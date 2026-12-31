@@ -159,7 +159,8 @@ behind the icon only, and all in it while they are open. Home is above
 the others and as wide as two of them, and says what comes up next in the calendar, and when. Right-click
 one to give it another colour.
 
-Tasks also shows the to-do lists of pages, once Add there has added them. What is on them has no date.
+Tasks also shows the to-do lists of pages and what `TASK` queries on them find, once Add there has added
+them. What is on them has no date.
 
 ## Colours
 
@@ -174,6 +175,11 @@ A picture stays in `Attachments/` when it is taken out of a page. Clean Up… un
 there that nothing names any more, and moves them to the Bin once you agree. It goes by every text in the folder, or in
 the whole vault if the folder is in one of Obsidian's, and also by the pages in the Bin. If one of them cannot be read,
 nothing is moved. In the Bin they are one entry, which puts them all back or deletes them for good.
+
+## Statistics
+
+Page > Page Statistics counts the words, characters and paragraphs of a page, and says how long it takes to
+read. Its title, equations, queries and the names of pages inside it are not counted.
 
 ## Templates
 
@@ -221,8 +227,15 @@ Type `/query` in a page for a table of all notes, to be narrowed down with filte
 with the language `base`. Click Query above the table to see its text. Two other languages are read as
 well, for those who know them from Obsidian's plugins:
 
-- `dataview`: `TABLE` and `LIST`, with `FROM`, `WHERE`, `SORT`, `GROUP BY` and `LIMIT`. There is no
-  `TASK`, `CALENDAR` or `FLATTEN`, and fields within the text (`key:: value`) are not found.
+- `dataview`: `TABLE`, `LIST` and `TASK`, with `FROM`, `WHERE`, `SORT`, `GROUP BY` and `LIMIT`.
+  There is no `CALENDAR` or `FLATTEN`, and fields within the text (`key:: value`) are only found in
+  tasks.
+
+  `TASK` finds the to-do lines of notes. Ticking one off ticks it off in its note, and a click on
+  its text opens that. Conditions can ask for `text`, `completed`, `tags`, `section` and `due`,
+  among others, and for the properties of the note. Dates are read from `[due:: 2026-01-31]` and
+  from 📅 2026-01-31. Only `[ ]` and `[x]` count as to-do lines, and not marks of other themes such
+  as `[/]`.
 - `sqlseal`: `SELECT … FROM files`, with `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`, over the
   properties of all notes. There are no joins, and no sums. A block with the language `sql` stays code.
 

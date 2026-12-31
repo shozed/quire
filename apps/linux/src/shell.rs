@@ -85,6 +85,7 @@ pub enum Act {
     Trash,
     Icon,
     FullWidth,
+    Statistics,
     SmallText,
     Font(Typeface),
     Template,
@@ -311,6 +312,10 @@ pub fn page_menu(
                 Act::Template,
             )
             .separator()
+            .when(!database, |menu| {
+                menu.item("Page Statistics", "textformat.123", Act::Statistics)
+                    .separator()
+            })
         })
         .item("Duplicate", "plus.square.on.square", Act::Duplicate)
         .entry(keyed("Move To…", "arrow.turn.down.right", "MovePage"), Act::Move)
@@ -671,6 +676,7 @@ impl Shell {
                     page.update(cx, |page, cx| page.reveal_icons(window, cx));
                 }
             }
+            Act::Statistics => self.tell_statistics(id, cx),
             Act::FullWidth => self.look(id, cx, |look| look.full_width = !look.full_width),
             Act::SmallText => self.look(id, cx, |look| look.small_text = !look.small_text),
             Act::Font(font) => self.look(id, cx, |look| look.typeface = font),
@@ -724,10 +730,11 @@ impl Shell {
         let Some(library) = self.library.clone() else {
             return;
         };
-        let title = library.read(cx).workspace.node(id).map(|node| node.title().to_owned());
-        let Some(title) = title else {
+        let node = library.read(cx).workspace.node(id);
+        let Some((title, face)) = node.map(|node| (node.title().to_owned(), crate::page::face(node.look.typeface))) else {
             return;
         };
+        let fonts = [prefs::font(face), prefs::font(crate::page::face(Typeface::Mono))];
         let name = format!("{}.pdf", file_name(&title));
         let asked = sheet::ask(prefs::get().sheet, window, cx);
         let equations = trade::equations(&library.read(cx).workspace, id);
@@ -756,7 +763,7 @@ impl Shell {
                     set.get(&(source.to_owned(), display)).cloned()
                 })
             });
-            let done = pdf::write(&html, sheet, &path, cx).await;
+            let done = pdf::write(&html, sheet, [&fonts[0], &fonts[1]], &path, cx).await;
             if let Err(error) = done {
                 shell
                     .update(cx, |shell, cx| {
@@ -1402,6 +1409,7 @@ impl Render for Shell {
             MoveToTrash => Act::Trash,
             Reveal => Act::Reveal,
             ToggleFullWidth => Act::FullWidth,
+            PageStatistics => Act::Statistics,
             ToggleSmallText => Act::SmallText,
             FontSystem => Act::Font(Typeface::System),
             FontSerif => Act::Font(Typeface::Serif),

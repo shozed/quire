@@ -89,7 +89,9 @@ mod here {
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
+    };
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
@@ -102,10 +104,12 @@ mod here {
     /// What Windows knows the app by. While it is being worked on it is another, which leaves the reminders
     /// of the one that is installed alone.
     const APP: &str = if cfg!(debug_assertions) {
-        "Quire.Dev"
+        "co.shoze.quire.Dev"
     } else {
-        "Quire.Quire"
+        "co.shoze.quire"
     };
+    /// The same until 27.2.
+    const OLD: &str = "Quire.Quire";
     /// Kept beside the settings, as notifications take their picture from a file.
     const ICON: &[u8] = include_bytes!("../assets/quire.png");
 
@@ -124,6 +128,33 @@ mod here {
                 size,
             )
             .ok()
+        }
+    }
+
+    /// Takes back what Windows knows of the app by its old name. It still has the reminders that were
+    /// scheduled by that, and would show each of them twice.
+    fn forget_old() {
+        let key = HSTRING::from(format!(r"Software\Classes\AppUserModelId\{OLD}"));
+        let name = HSTRING::from("DisplayName");
+        // SAFETY: both texts live until it returns, and nothing is written.
+        let there = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, &key, &name, RRF_RT_REG_SZ, None, None, None)
+        };
+        if there.is_err() {
+            return;
+        }
+        let taken_back = || -> Result<()> {
+            let old = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(OLD))?;
+            for toast in old.GetScheduledToastNotifications()? {
+                old.RemoveFromSchedule(&toast)?;
+            }
+            ToastNotificationManager::History()?.ClearWithId(&HSTRING::from(OLD))
+        };
+        match taken_back() {
+            // SAFETY: the text lives until it returns.
+            Ok(()) => drop(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) }),
+            // The key stays, so that it is tried again the next time.
+            Err(error) => eprintln!("could not take back the old reminders: {error}"),
         }
     }
 
@@ -149,6 +180,7 @@ mod here {
         else {
             return;
         };
+        std::thread::spawn(forget_old);
         // Updates leave the installer out, so Windows would go on showing the version that it had.
         if program.with_file_name("uninstall.exe").exists() {
             set(

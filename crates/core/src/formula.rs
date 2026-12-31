@@ -719,7 +719,26 @@ fn relative(then: Stamp) -> String {
     }
 }
 
+/// The same pattern is asked of one note after another, and takes a moment to make sense of.
 fn regex(pattern: &str, flags: &str) -> Result<regex::Regex> {
+    thread_local! {
+        static KNOWN: RefCell<HashMap<String, regex::Regex>> = RefCell::default();
+    }
+    let key = format!("{flags}/{pattern}");
+    if let Some(known) = KNOWN.with_borrow(|known| known.get(&key).cloned()) {
+        return Ok(known);
+    }
+    let made = make_regex(pattern, flags)?;
+    KNOWN.with_borrow_mut(|known| {
+        if known.len() > 200 {
+            known.clear();
+        }
+        known.insert(key, made.clone());
+    });
+    Ok(made)
+}
+
+fn make_regex(pattern: &str, flags: &str) -> Result<regex::Regex> {
     let built = regex::RegexBuilder::new(pattern)
         .case_insensitive(flags.contains('i'))
         .multi_line(flags.contains('m'))

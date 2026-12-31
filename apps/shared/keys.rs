@@ -114,6 +114,7 @@ actions!(
         CheckForUpdates,
         Reveal,
         ToggleFullWidth,
+        PageStatistics,
         ToggleSmallText,
         FontSystem,
         FontSerif,
@@ -251,7 +252,7 @@ fn commands() -> Vec<(Places, Box<dyn Action>)> {
             QuoteBlock CalloutBlock CodeBlock ToggleDone Duplicate MoveUp MoveDown;
         ALL: NewPage NewSubpage NewFromTemplate NewDatabase QuickOpen OpenFolder Back Forward MovePage CopyPageLink
             Reveal DuplicatePage MoveToTrash ToggleFavorite EditIcon ToggleTemplate FontSystem FontSerif FontMono
-            ToggleSmallText ToggleFullWidth Import ExportMarkdown ExportHtml ExportPdf
+            ToggleSmallText ToggleFullWidth PageStatistics Import ExportMarkdown ExportHtml ExportPdf
             NewTab CloseTab CloseWindow NextTab PreviousTab ToggleSplit
             ShowHome ShowCalendar ShowTasks ShowTrash OpenSettings AddGuide CheckForUpdates OpenAbout
             FindNext FindPrevious NextMisspelt ToggleSpelling;

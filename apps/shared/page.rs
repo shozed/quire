@@ -87,7 +87,7 @@ pub struct PageView {
 
 impl EventEmitter<PageEvent> for PageView {}
 
-fn face(typeface: Typeface) -> Face {
+pub fn face(typeface: Typeface) -> Face {
     match typeface {
         Typeface::System => Face::System,
         Typeface::Serif => Face::Serif,

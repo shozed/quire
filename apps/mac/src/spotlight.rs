@@ -50,6 +50,8 @@ pub struct Spotlight {
     index: Retained<CSSearchableIndex>,
     /// The pages that the system has, each with what stands for its content as it was then.
     known: HashMap<String, u64>,
+    /// What the system knows this app by, as each app has pages of its own there.
+    app: String,
     /// The day on which it was last given everything.
     whole: Option<NaiveDate>,
     /// Set when it would not take something.
@@ -64,7 +66,7 @@ fn file() -> Option<PathBuf> {
 impl Spotlight {
     /// `None` for a program that is not in an app, such as while it is being worked on.
     pub fn load() -> Option<Self> {
-        NSBundle::mainBundle().bundleIdentifier()?;
+        let app = NSBundle::mainBundle().bundleIdentifier()?.to_string();
         if !unsafe { CSSearchableIndex::isIndexingAvailable() } {
             return None;
         }
@@ -72,6 +74,8 @@ impl Spotlight {
             .and_then(|file| fs::read_to_string(file).ok())
             .unwrap_or_default();
         let json: Json = serde_json::from_str(&text).unwrap_or_default();
+        // Until 27.2 Quire was known by another name, and what it has given by that is not there for this one.
+        let json = if json["app"] == app.as_str() { json } else { Json::Null };
         let whole = json["whole"]
             .as_str()
             .and_then(|day| day.parse::<NaiveDate>().ok());
@@ -89,6 +93,7 @@ impl Spotlight {
         Some(Self {
             index: unsafe { CSSearchableIndex::defaultSearchableIndex() },
             known: pages.map(|(page, own)| (page.clone(), mark(own))).collect(),
+            app,
             whole,
             failed: Arc::default(),
             soon: None,
@@ -97,7 +102,7 @@ impl Spotlight {
 
     fn save(&self) {
         let day = self.whole.map(|day| day.to_string());
-        let json = json!({ "whole": day, "pages": self.known });
+        let json = json!({ "app": self.app, "whole": day, "pages": self.known });
         // If this fails, it is given again what it has.
         if let Some(file) = file() {
             fs::write(file, format!("{json:#}\n")).ok();

@@ -72,6 +72,7 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
     } else if any!(
         ToggleSmallText,
         ToggleFullWidth,
+        PageStatistics,
         FontSystem,
         FontSerif,
         FontMono,
@@ -281,6 +282,8 @@ pub fn all(here: &Here) -> Part {
         to.row("Small Text", ToggleSmallText),
         to.row("Full Width", ToggleFullWidth),
         to.row("Use as Template", ToggleTemplate),
+        line(),
+        to.row("Page Statistics", PageStatistics),
         line(),
         to.inner(
             "Export",

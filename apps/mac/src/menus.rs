@@ -97,6 +97,7 @@ fn is_enabled(action: &dyn Action, here: &Here) -> bool {
     } else if any!(
         ToggleSmallText,
         ToggleFullWidth,
+        PageStatistics,
         FontSystem,
         FontSerif,
         FontMono,
@@ -247,6 +248,8 @@ pub fn install() {
             does("Small Text", ToggleSmallText),
             does("Full Width", ToggleFullWidth),
             does("Use as Template", ToggleTemplate),
+            Command::separator(),
+            does("Page Statistics", PageStatistics),
             Command::separator(),
             does("Duplicate", DuplicatePage),
             does("Move To…", MovePage),

@@ -268,6 +268,7 @@ fn main() {
     if !alone && linux::hand_over(&links) {
         return;
     }
+    linux::leave_old_name();
     let (told, mut others) = futures::channel::mpsc::unbounded::<Vec<String>>();
     if !alone {
         linux::listen(move |links| {

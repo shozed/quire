@@ -107,6 +107,7 @@ enum Act {
     Trash,
     Icon,
     FullWidth,
+    Statistics,
     SmallText,
     Font(Typeface),
     Template,
@@ -327,6 +328,10 @@ fn page_menu(
                 Act::Template,
             )
             .separator()
+            .when(!database, |menu| {
+                menu.item("Page Statistics", "textformat.123", Act::Statistics)
+                    .separator()
+            })
         })
         .item("Duplicate", "plus.square.on.square", Act::Duplicate)
         .item("Move To…", "arrow.turn.down.right", Act::Move)
@@ -1180,6 +1185,7 @@ impl Shell {
                     page.update(cx, |page, cx| page.reveal_icons(window, cx));
                 }
             }
+            Act::Statistics => self.tell_statistics(id, cx),
             Act::FullWidth => self.look(id, cx, |look| look.full_width = !look.full_width),
             Act::SmallText => self.look(id, cx, |look| look.small_text = !look.small_text),
             Act::Font(font) => self.look(id, cx, |look| look.typeface = font),
@@ -2506,6 +2512,7 @@ impl Render for Shell {
             MoveToTrash => Act::Trash,
             Reveal => Act::Reveal,
             ToggleFullWidth => Act::FullWidth,
+            PageStatistics => Act::Statistics,
             ToggleSmallText => Act::SmallText,
             FontSystem => Act::Font(Typeface::System),
             FontSerif => Act::Font(Typeface::Serif),

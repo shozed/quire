@@ -4,5 +4,5 @@ set -euo pipefail
 program=$1 to=$2
 here=$(cd "$(dirname "$0")/.." && pwd)
 install -Dm755 "$program" "$to/bin/quire"
-install -Dm644 "$here/packaging/app.quire.Quire.desktop" "$to/share/applications/app.quire.Quire.desktop"
-install -Dm644 "$here/assets/quire.png" "$to/share/icons/hicolor/256x256/apps/app.quire.Quire.png"
+install -Dm644 "$here/packaging/co.shoze.quire.desktop" "$to/share/applications/co.shoze.quire.desktop"
+install -Dm644 "$here/assets/quire.png" "$to/share/icons/hicolor/256x256/apps/co.shoze.quire.png"

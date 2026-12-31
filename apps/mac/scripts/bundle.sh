@@ -33,6 +33,28 @@ cp "${CARGO_TARGET_DIR:-target}/$profile/quire" "$app/Contents/MacOS/Quire"
 # scripts/icon.sh makes it from assets/Quire.icon.
 cp assets/Assets.car "$app/Contents/Resources/"
 
+# What takes back the reminders of a Quire from before 27.3. It has no ending, so that macOS knows of no app with
+# the old name, and Quire runs a copy of it.
+old="$app/Contents/Resources/Old Name"
+mkdir -p "$old/Contents/MacOS"
+clang -Os -fobjc-arc -mmacosx-version-min=26.0 -framework CoreServices -framework Foundation \
+  -framework UserNotifications -o "$old/Contents/MacOS/Quire" scripts/old_name.m
+cat > "$old/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key><string>Quire</string>
+	<key>CFBundleIdentifier</key><string>app.quire.Quire</string>
+	<key>CFBundleName</key><string>Quire</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSUIElement</key><true/>
+</dict>
+</plist>
+PLIST
+codesign --force --sign "$sign" "$old"
+
 # Updates are only for a Quire that knows the key they are signed with; scripts/release.sh --key makes it.
 updates=
 if [ -f ../../scripts/update-key.pub ]; then
@@ -65,7 +87,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>CFBundleLocalizations</key><array><string>en_GB</string></array>
 	<key>CFBundleExecutable</key><string>Quire</string>
 	<key>CFBundleIconName</key><string>Quire</string>
-	<key>CFBundleIdentifier</key><string>app.quire.Quire</string>
+	<key>CFBundleIdentifier</key><string>co.shoze.quire</string>
 	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 	<key>CFBundleName</key><string>Quire</string>
 	<key>CFBundleDisplayName</key><string>Quire</string>
@@ -79,7 +101,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	$updates
 	<key>CFBundleURLTypes</key>
 	<array><dict>
-		<key>CFBundleURLName</key><string>app.quire.page</string>
+		<key>CFBundleURLName</key><string>co.shoze.quire.page</string>
 		<key>CFBundleURLSchemes</key><array><string>quire</string></array>
 	</dict></array>
 	<key>NSCalendarsFullAccessUsageDescription</key><string>Quire shows the databases you choose in the calendars you choose, and keeps them up to date there.</string>

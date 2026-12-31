@@ -2,6 +2,7 @@
 //! beside them. The rest of it is in the `shell.rs` of each.
 
 use gpui::{AsyncApp, WeakEntity};
+use quire_core::statistics::Statistics;
 use quire_core::tabs::Tab;
 use quire_core::unused::Unused;
 
@@ -335,6 +336,20 @@ impl Shell {
                 page.update(cx, |page, cx| page.focus_title(window, cx));
             }
         }
+    }
+
+    /// Says how much there is on a page.
+    pub(super) fn tell_statistics(&self, id: &str, cx: &mut Context<Self>) {
+        let Some(library) = &self.library else {
+            return;
+        };
+        let workspace = &library.read(cx).workspace;
+        let Some(node) = workspace.node(id) else {
+            return;
+        };
+        let title = format!("Statistics for “{}”", node.title());
+        let detail = Statistics::of(&workspace.blocks(id)).in_words();
+        cx.spawn(async move |_, cx| ask::says(title, detail, cx).await).detach();
     }
 
     /// Puts the guide that a new folder starts with into this one, once that was agreed to.
