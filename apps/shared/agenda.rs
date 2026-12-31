@@ -317,7 +317,7 @@ fn tasks<'a>(workspace: &'a Workspace, sources: &[Source<'a>], today: NaiveDate)
             Some(query) => {
                 let found = workspace.found_by(query).iter().flat_map(|group| &group.tasks);
                 // Those that say nothing yet are left out here, as they are of pages.
-                let found = found.filter(|task| task.found && !task.todo.text.is_empty());
+                let found = found.filter(|task| task.found && !task.todo.shown.is_empty());
                 let found = found.filter_map(|task| Some((workspace.node(&task.page)?, task.todo.clone())));
                 found.collect()
             }
@@ -961,7 +961,7 @@ impl Agenda {
                     format!("{page}-{}", todo.index),
                     page,
                     tick,
-                    todo.text.clone(),
+                    todo.shown.clone(),
                 )
             }
         };

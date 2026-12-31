@@ -404,12 +404,8 @@ fn shown(title: Option<(String, Option<String>)>, found: &[Found]) -> TaskGroup 
         for (at, line) in one.lines.iter().enumerate().skip(one.at).take(own.within + 1) {
             group.tasks.push(Task {
                 page: one.row.id.clone(),
-                todo: Todo {
-                    index: line.index,
-                    text: line.text.as_str().trim().to_owned(),
-                    done: line.done,
-                },
-                text: line.text.clone(),
+                todo: Todo::new(line.index, &line.text, line.done),
+                text: line.text.without_comments(),
                 depth: line.depth - own.depth,
                 found: all.contains(&(one.row.id.as_str(), at)),
             });

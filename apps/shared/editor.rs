@@ -53,6 +53,11 @@ const TASKS: usize = 100;
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 const BLINK: Duration = Duration::from_millis(530);
 
+thread_local! {
+    /// What was last copied as other apps get it, and as it is here, with its empty lines.
+    static COPIED: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+}
+
 pub enum EditorEvent {
     Open(String),
     /// The caret went up out of the page, to its title.
@@ -1082,8 +1087,10 @@ impl Editor {
         if !text.is_empty() {
             // Other pages and other apps know pages by their names.
             let workspace = &self.library.read(cx).workspace;
-            let text = workspace.markdown_of(Some(&self.page), &text);
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            let own = workspace.markdown_of(Some(&self.page), &text);
+            let sent = workspace.markdown_of(Some(&self.page), &markdown::portable(&text));
+            COPIED.set((own != sent).then(|| (sent.clone(), own)));
+            cx.write_to_clipboard(ClipboardItem::new_string(sent));
         }
     }
 
@@ -1138,6 +1145,11 @@ impl Editor {
             if plain {
                 self.document.insert_plain(&text);
             } else {
+                let own = COPIED.with_borrow(|copied| {
+                    let copied = copied.as_ref().filter(|(sent, _)| *sent == text);
+                    copied.map(|(_, own)| own.clone())
+                });
+                let text = own.unwrap_or(text);
                 let text = self.library.read(cx).workspace.understand(&self.page, &text);
                 self.document.paste(&text);
             }

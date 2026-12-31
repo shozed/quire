@@ -13,7 +13,7 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolOb
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityStaticTextRole, NSAppearance, NSAppearanceCustomization,
-    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackgroundStyle, NSBezierPath, NSColor,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBezierPath, NSColor,
     NSControl, NSControlSize, NSControlTextEditingDelegate, NSScrollView, NSSearchField,
     NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItemAccessoryViewController,
     NSStringDrawing, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
@@ -26,7 +26,7 @@ use objc2_foundation::{
 use quire_core::Color;
 use quire_core::settings::{Found, Page, find};
 
-use crate::ink::{Icon, Icons, attributes, rect};
+use crate::ink::{Icon, Icons, Look, attributes, bold, rect};
 use crate::{theme, tiles};
 
 pub const WIDTH: f64 = 215.;
@@ -159,11 +159,6 @@ impl SettingsSidebar {
         if let Some(parts) = self.0.ivars().parts.get() {
             unsafe { parts.field.selectText(None) };
         }
-    }
-
-    /// The window has come to the front, or left it.
-    pub fn refresh(&self) {
-        self.0.refresh();
     }
 }
 
@@ -450,20 +445,6 @@ impl Finder {
         true
     }
 
-    fn refresh(&self) {
-        let Some(parts) = self.ivars().parts.get() else {
-            return;
-        };
-        for index in 0..parts.table.numberOfRows() {
-            if let Some(line) = parts.table.rowViewAtRow_makeIfNecessary(index, false) {
-                line.setEmphasized(true);
-                line.subviews()
-                    .iter()
-                    .for_each(|cell| cell.setNeedsDisplay(true));
-            }
-        }
-    }
-
     fn tell(&self, event: SidebarEvent) {
         let (cx, tell) = self.ivars().tell.clone();
         // AppKit is still in the middle of what led here.
@@ -476,16 +457,13 @@ impl Finder {
     // ------------------------------------------------------------ drawing
 
     fn draw(&self, row: Found, within: NSRect, marked: bool) {
-        let (ink, faint) = if marked {
-            let white = NSColor::alternateSelectedControlTextColor();
-            let faint = white.colorWithAlphaComponent(0.8);
-            (white, faint)
-        } else {
-            (NSColor::labelColor(), NSColor::secondaryLabelColor())
-        };
+        let faint = attributes(11., &NSColor::secondaryLabelColor());
+        let ink = if marked { bold } else { attributes };
+        let ink = ink(13., &NSColor::labelColor());
         let (width, height) = (within.size.width, within.size.height);
         let Some((pane, place)) = row.goal() else {
-            return write(row.title(), rect(0., 0., width, height), 13., &faint);
+            let look = attributes(13., &NSColor::secondaryLabelColor());
+            return write(row.title(), rect(0., 0., width, height), &look);
         };
         let middle = |side: f64| (height - side) / 2.;
         let square = rect(0., middle(SQUARE), SQUARE, SQUARE);
@@ -495,21 +473,19 @@ impl Finder {
         if !self.typed().trim().is_empty() {
             right -= ARROW;
             let arrow = rect(right, middle(ARROW), ARROW, ARROW);
-            self.ivars()
-                .icons
-                .draw(&Icon::Symbol("chevron.right"), arrow, 11., &faint);
+            self.ivars().icons.draw(
+                &Icon::Symbol("chevron.right"),
+                arrow,
+                11.,
+                &NSColor::secondaryLabelColor(),
+            );
             right -= GAP;
         }
         if place.is_none() {
-            return write(row.title(), rect(left, 0., right - left, height), 13., &ink);
+            return write(row.title(), rect(left, 0., right - left, height), &ink);
         }
-        write(row.title(), rect(left, 5., right - left, 18.), 13., &ink);
-        write(
-            pane.title(),
-            rect(left, 22., right - left, 16.),
-            11.,
-            &faint,
-        );
+        write(row.title(), rect(left, 5., right - left, 18.), &ink);
+        write(pane.title(), rect(left, 22., right - left, 16.), &faint);
     }
 }
 
@@ -583,16 +559,16 @@ fn badge(pane: Page, within: NSRect, icons: &Icons) {
 }
 
 /// A line of text, in the middle from top to bottom.
-fn write(text: &str, within: NSRect, size: f64, color: &NSColor) {
-    let (text, look) = (NSString::from_str(text), attributes(size, color));
-    let height = unsafe { text.sizeWithAttributes(Some(&look)) }.height;
+fn write(text: &str, within: NSRect, look: &Look) {
+    let text = NSString::from_str(text);
+    let height = unsafe { text.sizeWithAttributes(Some(look)) }.height;
     let y = within.origin.y + (within.size.height - height) / 2.;
     let into = rect(within.origin.x, y, within.size.width, height);
-    unsafe { text.drawInRect_withAttributes(into, Some(&look)) };
+    unsafe { text.drawInRect_withAttributes(into, Some(look)) };
 }
 
 define_class!(
-    /// Marks a row in the accent colour also while the keys are with the page.
+    /// Marks a row in grey, as the sidebar of the app does, wherever the keys are.
     #[unsafe(super(NSTableRowView))]
     #[thread_kind = MainThreadOnly]
     #[name = "QuireSettingsLine"]
@@ -602,14 +578,14 @@ define_class!(
     impl Line {
         #[unsafe(method(setEmphasized:))]
         fn set_emphasized(&self, _: bool) {
-            let key = self.window().is_some_and(|window| window.isKeyWindow());
-            let _: () = unsafe { msg_send![super(self), setEmphasized: key] };
+            let _: () = unsafe { msg_send![super(self), setEmphasized: false] };
         }
 
-        #[unsafe(method(viewDidMoveToWindow))]
-        fn moved(&self) {
-            let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
-            self.setEmphasized(true);
+        #[unsafe(method(setSelected:))]
+        fn set_selected(&self, selected: bool) {
+            let _: () = unsafe { msg_send![super(self), setSelected: selected] };
+            // The text is bold in the one that is.
+            self.subviews().iter().for_each(|cell| cell.setNeedsDisplay(true));
         }
     }
 );
@@ -638,18 +614,12 @@ define_class!(
             false
         }
 
-        #[unsafe(method(setBackgroundStyle:))]
-        fn set_background_style(&self, style: NSBackgroundStyle) {
-            let _: () = unsafe { msg_send![super(self), setBackgroundStyle: style] };
-            self.setNeedsDisplay(true);
-        }
-
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _: NSRect) {
             // SAFETY: It is only asked how it looks.
             let line = unsafe { self.superview() };
             let line = line.and_then(|line| line.downcast::<NSTableRowView>().ok());
-            let marked = line.is_some_and(|line| line.isSelected() && line.isEmphasized());
+            let marked = line.is_some_and(|line| line.isSelected());
             let (Some(finder), row, within) = (self.ivars().finder.load(), self.ivars().row, self.bounds())
             else {
                 return;

@@ -1997,7 +1997,7 @@ mod tests {
         check("- one\n    - ‸", |page| page.enter(), "- one\n- ‸");
         check("# Title‸", |page| page.enter(), "# Title\n\n‸");
         check("- [x] ‸done", |page| page.enter(), "- [ ] \n- [x] ‸done");
-        check("# ‸T", |page| page.enter(), "<br>\n\n# ‸T");
+        check("# ‸T", |page| page.enter(), "<!--{}-->\n\n# ‸T");
     }
 
     #[test]

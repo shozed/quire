@@ -32,6 +32,7 @@ use crate::icon::is_icon;
 use crate::links::{self, Memo, Places, Target};
 use crate::query::{self, Dialect};
 use crate::tasks::{self, TaskGroup, TaskQuery};
+use crate::text::RichText;
 use crate::unused::Search;
 use crate::watch::Change;
 use crate::{Color, fresh_id, markdown};
@@ -225,6 +226,8 @@ pub struct Trashed {
 #[serde(default)]
 struct State {
     format: u32,
+    /// Whether no page has a `<br>` any more where older versions wrote one for an empty line.
+    plain_lines: bool,
     /// Ids in the order the sidebar has them, by parent; the top level is under the empty id.
     order: BTreeMap<String, Vec<String>>,
     favorites: Vec<String>,
@@ -319,7 +322,20 @@ pub struct Todo {
     /// Which of those on the page it is, from the top.
     pub index: usize,
     pub text: String,
+    /// What is there to be read of it.
+    pub shown: String,
     pub done: bool,
+}
+
+impl Todo {
+    pub(crate) fn new(index: usize, text: &RichText, done: bool) -> Self {
+        Self {
+            index,
+            text: text.as_str().trim().to_owned(),
+            shown: text.without_comments().as_str().trim().to_owned(),
+            done,
+        }
+    }
 }
 
 /// What shows several databases at once.
@@ -641,6 +657,8 @@ impl Workspace {
             Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => State {
                 format: FORMAT,
+                // What there is was written by others, who may have meant it.
+                plain_lines: true,
                 ..State::default()
             },
             Err(error) => return Err(error),
@@ -684,7 +702,67 @@ impl Workspace {
         for id in lost {
             workspace.save(&id)?;
         }
+        if !workspace.state.plain_lines {
+            workspace.clear_tags();
+        }
         Ok(workspace)
+    }
+
+    /// Writes empty lines as such in all pages where they are still tags. What does not work out is
+    /// tried again next time, and is no reason not to open the folder.
+    fn clear_tags(&mut self) {
+        let when = Stamp::now().to_string().replace([':', 'T'], ".");
+        let backup = self.root.join(HOME).join(format!("before empty lines {when}"));
+        let tagged = |node: &&Node| !node.is_database() && node.body.contains("<br>");
+        let pages: Vec<String> = self
+            .nodes
+            .values()
+            .filter(tagged)
+            .map(|node| node.row.id.clone())
+            .collect();
+        let mut all = self.unread.is_empty();
+        for id in pages {
+            all &= self.clear_tags_in(&id, &backup).is_ok();
+        }
+        if all {
+            self.state.plain_lines = true;
+            self.save_state().ok();
+        }
+    }
+
+    /// Changes nothing else in the file, nor when it was changed. It is copied to `backup` first.
+    fn clear_tags_in(&mut self, id: &str, backup: &Path) -> io::Result<()> {
+        let node = self.nodes.get(id).ok_or_else(|| missing(id))?;
+        let path = self.file(id).ok_or_else(|| missing(id))?;
+        let source = fs::read_to_string(&path)?;
+        let old = Front::split(&source).1;
+        let mut body = node.body.clone();
+        markdown::tidy(&mut body);
+        let tags = |text: &str| text.matches("<br>").count();
+        let (was, is) = (markdown::read(&node.body), markdown::read(&body));
+        let was = block::written(&was);
+        let same = was.len() == is.len() && was.iter().zip(&is).all(|(a, b)| a.same_as(b));
+        let known = node.seen == Some(fingerprint(&source))
+            && self.markdown(id).as_deref() == Some(old);
+        if !known || !same || tags(&body) >= tags(&node.body) {
+            // It will be when someone changes the page.
+            return Ok(());
+        }
+        let new = self.with_links(node, |context| links::write(&body, &node.memo, context));
+        let text = source[..source.len() - old.len()].to_owned() + &new;
+        let changed = fs::metadata(&path)?.modified()?;
+        let copy = backup.join(path.strip_prefix(&self.root).unwrap_or(&path));
+        write_whole(&copy, &source)?;
+        write_whole(&path, &text)?;
+        let file = fs::OpenOptions::new().write(true).open(&path);
+        file.and_then(|file| file.set_modified(changed)).ok();
+        self.outdate();
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.body = body;
+            node.seen = Some(fingerprint(&text));
+            node.facts.size = text.len() as u64;
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------ files made before
@@ -2196,6 +2274,14 @@ impl Workspace {
         }))
     }
 
+    /// A page as a file of Markdown for other apps, with its title.
+    pub fn exported(&self, id: &str) -> Option<String> {
+        let node = self.nodes.get(id)?;
+        let body = markdown::portable(&node.body);
+        let body = self.with_links(node, |context| links::write(&body, &node.memo, context));
+        Some(format!("# {}\n\n{body}", node.title()))
+    }
+
     pub fn blocks(&self, id: &str) -> Vec<Block> {
         let body = self.nodes.get(id).map_or("", |node| &node.body);
         let mut blocks = markdown::read(body);
@@ -3051,15 +3137,13 @@ impl Workspace {
         let blocks = markdown::read(&node.body)
             .into_iter()
             .filter_map(|block| match block.kind {
-                BlockKind::Todo { checked } => {
-                    Some((checked, block.text.as_str().trim().to_owned()))
-                }
+                BlockKind::Todo { checked } => Some((checked, block.text)),
                 _ => None,
             });
         let todos = blocks
             .enumerate()
-            .map(|(index, (done, text))| Todo { index, text, done });
-        todos.filter(|todo| !todo.text.is_empty()).collect()
+            .map(|(index, (done, text))| Todo::new(index, &text, done));
+        todos.filter(|todo| !todo.shown.is_empty()).collect()
     }
 
     /// The pages with a to-do list, by title.
@@ -3953,7 +4037,9 @@ mod tests {
             ),
             ("- ![](a.png)\n\n    <br>\n", "- ![](a.png)"),
             ("# words<br>\n", "# words"),
-            ("one\n\n<br>\n\ntwo\n", "one\n\n<br>\n\ntwo"),
+            ("one\n\n<br>\n\ntwo\n", "one\n\n\n\ntwo"),
+            ("*one*\n\n<br>\n\n<br>\n<br>\n\n__two__\n", "*one*\n\n\n\n\n\n\n\n__two__"),
+            ("- one\n\n<br>\n\n- two\n", "- one\n\n\n\n- two"),
             ("```\n<br>\n```\n", "```\n<br>\n```"),
             ("<br>\n", ""),
         ] {
@@ -3969,6 +4055,61 @@ mod tests {
                 .unwrap();
             assert_eq!(workspace.markdown(&page).unwrap().trim_end(), tidy);
         }
+    }
+
+    #[test]
+    fn tags_for_empty_lines_go_from_all_pages_once() {
+        let folder = Folder::new();
+        let own = {
+            let mut workspace = folder.open();
+            let page = workspace.add_page(None, "Own").unwrap();
+            workspace.save_blocks(&page, &[Block::paragraph("a")]).unwrap();
+            page
+        };
+        let path = |name: &str| folder.0.join(name);
+        let read = |name: &str| fs::read_to_string(path(name)).unwrap();
+        let tagged = read("Own.md").replace("a\n", "a\n\n<br>\n\n[[Theirs]] and *b*\n");
+        let theirs = "---\ntags: [x,  y]\nodd:   'yes'\n---\n*  a\n\n<br>\n\n| c<br>d |\n|---|\n";
+        let code = "```\n<br>\n```\n";
+        fs::create_dir_all(path("Sub")).unwrap();
+        fs::write(path("Own.md"), &tagged).unwrap();
+        fs::write(path("Sub/Theirs.md"), theirs).unwrap();
+        fs::write(path("Code.md"), code).unwrap();
+        let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for name in ["Own.md", "Sub/Theirs.md"] {
+            let file = fs::OpenOptions::new().write(true).open(path(name)).unwrap();
+            file.set_modified(then).unwrap();
+        }
+        // As the version before left it, which knew nothing of this.
+        let state = read(".quire/state.json").replace("\"plain_lines\": true", "\"plain_lines\": false");
+        fs::write(path(".quire/state.json"), state).unwrap();
+
+        let workspace = folder.open();
+        assert_eq!(read("Own.md"), tagged.replace("<br>\n", "\n"));
+        assert_eq!(read("Sub/Theirs.md"), theirs.replace("\n<br>\n", "\n\n"));
+        assert_eq!(read("Code.md"), code);
+        for name in ["Own.md", "Sub/Theirs.md"] {
+            assert_eq!(fs::metadata(path(name)).unwrap().modified().unwrap(), then);
+        }
+        assert_eq!(workspace.blocks(&own).len(), 3);
+        let kept: Vec<PathBuf> = fs::read_dir(path(".quire"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(kept[0].join("Own.md")).unwrap(), tagged);
+        assert_eq!(fs::read_to_string(kept[0].join("Sub/Theirs.md")).unwrap(), theirs);
+        assert!(!kept[0].join("Code.md").exists());
+
+        // What comes from elsewhere later is left as it is, and so is a folder new to Quire.
+        fs::write(path("Later.md"), "a\n\n<br>\n\nb\n").unwrap();
+        folder.open();
+        assert!(read("Later.md").contains("<br>"));
+        fs::remove_dir_all(path(".quire")).unwrap();
+        folder.open();
+        assert!(read("Later.md").contains("<br>"));
     }
 
     #[test]
@@ -4006,8 +4147,10 @@ mod tests {
         workspace.save_blocks(&page, &blocks).unwrap();
         let written = folder.open().markdown(&page).unwrap();
         // Those in between are, as nothing else would say that they are there.
-        assert_eq!(written.matches("<br>").count(), 1, "{written}");
+        assert_eq!(written.trim(), "words\n\n\n\nmore");
+        assert_eq!(folder.open().blocks(&page).len(), 3);
         assert!(written.trim_end().ends_with("more"), "{written}");
+        assert_eq!(workspace.exported(&page).unwrap(), "# Page\n\nwords\n\n\n\nmore\n");
         workspace
             .save_blocks(&page, &[words, empty.clone()])
             .unwrap();
@@ -4757,7 +4900,7 @@ mod tests {
         let trip = workspace.add_page(Some(&home), "Trip").unwrap();
         let link = |id: &str, text: &str| {
             let link = Some(format!("page:{id}"));
-            let mut out = crate::text::RichText::from("to ");
+            let mut out = RichText::from("to ");
             out.push_str(
                 text,
                 crate::text::Style {
@@ -5445,6 +5588,30 @@ views:
         workspace.set_inline("q", &page, "dataview", "TASK").unwrap();
         workspace.drop_inline("q");
         assert!(workspace.found_tasks("q").is_none() && workspace.node("q").is_none());
+    }
+
+    #[test]
+    fn comments_are_kept_but_not_shown_among_the_tasks() {
+        let folder = Folder::new();
+        let list = |mark: &str| {
+            format!(
+                "<!-- issues:start -->\n- [{mark}] [#68](https://x.org) Add it\n<!-- issues:end -->\n\n\
+                 - [ ] Call <!-- soon --> Ann\n- [ ] <!-- none -->\n"
+            )
+        };
+        write(&folder, "Plan.md", &list(" "));
+        let mut workspace = folder.open();
+        let plan = id(&workspace, "Plan");
+        let shown = |todos: Vec<Todo>| todos.into_iter().map(|todo| todo.shown).collect::<Vec<_>>();
+        assert_eq!(shown(workspace.todos(&plan)), ["#68 Add it", "Call Ann"]);
+        let found = workspace.query_tasks(&plan, "dataview", "TASK").unwrap().unwrap();
+        let texts: Vec<_> = found[0].tasks.iter().map(|task| task.text.as_str()).collect();
+        assert_eq!(texts, ["#68 Add it", "Call Ann", ""]);
+        // What finds the list by them still does.
+        workspace.tick(&plan, &found[0].tasks[0].todo, true).unwrap();
+        assert_eq!(read(&folder, "Plan.md"), list("x"));
+        workspace.tick(&plan, &found[0].tasks[1].todo, true).unwrap();
+        assert!(read(&folder, "Plan.md").contains("- [x] Call <!-- soon --> Ann\n"));
     }
 
     #[test]
