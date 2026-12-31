@@ -263,7 +263,7 @@ impl Block {
             .is_some_and(|run| run.style.code || run.style.math)
     }
 
-    /// Without the space after its last word.
+    /// Without the space after the last word of each of its lines.
     pub(crate) fn trimmed(&self) -> Self {
         let text = self.text.as_str();
         let end = text
@@ -272,6 +272,21 @@ impl Block {
         let mut block = self.clone();
         if end < text.len() && self.is_prose() && !self.ends_as_typed() {
             block.text = self.text.slice(0..end);
+        }
+        if self.is_prose() && text.contains(" \n") {
+            let whole = std::mem::take(&mut block.text);
+            for (range, style) in whole.ranges() {
+                let mut run = whole.as_str()[range.clone()].to_owned();
+                if !style.code && !style.math {
+                    while run.contains(" \n") {
+                        run = run.replace(" \n", "\n");
+                    }
+                    if whole.as_str()[range.end..].starts_with('\n') {
+                        run.truncate(run.trim_end_matches(' ').len());
+                    }
+                }
+                block.text.push_str(&run, style.clone());
+            }
         }
         block
     }

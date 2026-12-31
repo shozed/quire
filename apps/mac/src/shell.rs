@@ -1214,8 +1214,7 @@ impl Shell {
         } else if node.is_database() {
             ("csv", trade::csv(workspace, id))
         } else {
-            let body = workspace.markdown(id).unwrap_or_default();
-            ("md", format!("# {}\n\n{body}", node.title()))
+            ("md", workspace.exported(id).unwrap_or_default())
         };
         let name = format!("{}.{extension}", node.title().replace(['/', ':'], "-"));
         let folder = std::env::home_dir().unwrap_or_default().join("Downloads");

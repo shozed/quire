@@ -72,6 +72,10 @@ pub fn semibold(size: f64, color: &NSColor) -> Look {
     weighted(size, unsafe { NSFontWeightSemibold }, color)
 }
 
+pub fn bold(size: f64, color: &NSColor) -> Look {
+    weighted(size, unsafe { NSFontWeightBold }, color)
+}
+
 /// Bold and with round ends, for numbers.
 pub fn rounded(size: f64, color: &NSColor) -> Look {
     let font = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightBold });

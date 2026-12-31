@@ -705,8 +705,7 @@ impl Shell {
         } else if node.is_database() {
             ("csv", trade::csv(workspace, id))
         } else {
-            let body = workspace.markdown(id).unwrap_or_default();
-            ("md", format!("# {}\n\n{body}", node.title()))
+            ("md", workspace.exported(id).unwrap_or_default())
         };
         let name = format!("{}.{extension}", file_name(node.title()));
         let folder = crate::linux::downloads();

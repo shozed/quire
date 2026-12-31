@@ -6,12 +6,16 @@
 
 use serde_json::{Map, Value};
 
-use crate::block::{Block, BlockKind, Table, normalize, ordinal, written};
+use crate::block::{Block, BlockKind, Table, normalize, ordinal, subtree, written};
 use crate::text::{Color, RichText, Style};
 
 const STEP: &str = "    ";
 const COLUMNS: &str = "<!--columns-->";
 const COLUMNS_END: &str = "<!--/columns-->";
+/// What a comment starts with.
+const COMMENT: &str = "<!--";
+/// An empty line where the space between two blocks cannot say that there is one.
+const EMPTY: &str = "<!--{}-->";
 
 /// The width of a page in Obsidian, which gives the width of a picture in pixels.
 const PAGE_WIDTH: f32 = 700.;
@@ -99,6 +103,29 @@ pub fn write(blocks: &[Block]) -> String {
     out
 }
 
+/// Whether a block is an empty line and no more than that.
+fn is_empty(block: &Block) -> bool {
+    block.kind == BlockKind::Paragraph
+        && block.text.is_empty()
+        && block.color.is_none()
+        && block.background.is_none()
+}
+
+/// Whether the empty line at `index` can be one in the file as well: together with the space around it
+/// that makes three, which is how it is known. It is read as being as deep as what comes after it.
+fn is_space(blocks: &[Block], index: usize) -> bool {
+    let filled = |block: &&Block| !is_empty(block);
+    let above = blocks[..index].iter().rev().find(filled);
+    let run = index - blocks[..index].iter().rev().take_while(|block| is_empty(block)).count();
+    let below = blocks[index..].iter().find(filled);
+    is_empty(&blocks[index])
+        && above.is_some_and(|above| !above.kind.is_layout())
+        && below.is_some_and(|below| {
+            let mut run = blocks[run..].iter().take_while(|block| is_empty(block));
+            !below.kind.is_layout() && run.all(|block| block.indent == below.indent)
+        })
+}
+
 /// Whether nothing is left between a block and the one before it.
 fn is_tight(previous: &Block, block: &Block) -> bool {
     block.kind.is_list() && (previous.kind.is_list() || previous.indent < block.indent)
@@ -106,6 +133,11 @@ fn is_tight(previous: &Block, block: &Block) -> bool {
 
 /// `old` changed to hold `blocks`. The lines of blocks it already holds stay as they are.
 pub fn patch(old: &str, blocks: &[Block]) -> String {
+    renew(old, blocks, false)
+}
+
+/// With `tags`, even if nothing is changed but how older versions wrote an empty line.
+fn renew(old: &str, blocks: &[Block], tags: bool) -> String {
     let (mut before, starts) = parse(old);
     let count = before.len();
     normalize(&mut before);
@@ -119,7 +151,7 @@ pub fn patch(old: &str, blocks: &[Block]) -> String {
     };
     let same =
         |a: &[Block], b: &[Block]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| alike(a, b));
-    if same(&before, blocks) {
+    if same(&before, blocks) && !tags {
         return old.to_owned();
     }
     let layout = |blocks: &[Block]| blocks.iter().any(|block| block.kind.is_layout());
@@ -237,7 +269,9 @@ impl Patch<'_> {
             let line = self.lines[self.starts[index]];
             line[..line.len() - line.trim_start().len()].to_owned()
         };
-        let found = { near }.find(|&index| self.before[index].indent == level);
+        let found = { near }.find(|&index| {
+            self.before[index].indent == level && !self.lines[self.starts[index]].trim().is_empty()
+        });
         found.map(space).unwrap_or_else(|| {
             let tabs = self.lines.iter().any(|line| line.starts_with('\t'));
             self.inset(index, level - 1) + if tabs { "\t" } else { STEP }
@@ -246,7 +280,8 @@ impl Patch<'_> {
 
     fn text(&self, index: usize) -> String {
         let block = &self.blocks[index];
-        let Some(origin) = self.origins[index] else {
+        let origin = self.origins[index].filter(|_| !is_empty(block));
+        let Some(origin) = origin else {
             let inset = self.inset(index, block.indent);
             let mut out = String::new();
             for (at, line) in lines_of(self.blocks, index).into_iter().enumerate() {
@@ -287,6 +322,15 @@ impl Patch<'_> {
                 break;
             }
             let next = self.origins[index + 1];
+            // An empty line is known by the space around it, so that has to be right.
+            let mut both = [index, index + 1].into_iter();
+            if both.any(|at| {
+                let was = self.origins[at].map(|origin| self.old(origin).0);
+                is_empty(&self.blocks[at]) && was.is_none_or(|was| was != self.text(at))
+            }) {
+                out.push_str("\n\n");
+                continue;
+            }
             let after =
                 |origin: usize| (origin + 1 < self.before.len()).then(|| self.old(origin).1);
             if let (Some(this), Some(next)) = (origin, next)
@@ -322,7 +366,10 @@ fn lines_of(blocks: &[Block], index: usize) -> Vec<String> {
     let text = guard_edges(&write_inline(&block.text));
     let mut rest = Vec::new();
     let first = match &block.kind {
-        BlockKind::Paragraph if block.text.is_empty() => "<br>".into(),
+        BlockKind::Paragraph if block.text.is_empty() => {
+            let plain = is_empty(block) && !is_space(blocks, index);
+            if plain { EMPTY.into() } else { String::new() }
+        }
         BlockKind::Paragraph => {
             rest = flow(&block.text);
             guard(&rest.remove(0))
@@ -483,7 +530,7 @@ fn lines_of(blocks: &[Block], index: usize) -> Vec<String> {
     } else {
         // `--` may not appear inside a comment; JSON lets it be escaped.
         let extra = Value::Object(extra).to_string().replace("--", "-\\u002d");
-        format!("{first} <!--{extra}-->")
+        format!("{first} <!--{extra}-->").trim_start().to_owned()
     };
     let mut lines = vec![first];
     lines.extend(rest);
@@ -508,6 +555,10 @@ fn flow(text: &RichText) -> Vec<String> {
             out.push_str(if apart { "\n" } else { "<br>" });
         }
         if index > 0 && out.ends_with('\n') {
+            // A comment would no longer be of this text. At its start it is one, and stays so.
+            if line.starts_with(COMMENT) {
+                out.push('\\');
+            }
             out.push_str(&guard(line));
         } else {
             out.push_str(line);
@@ -651,11 +702,76 @@ pub(crate) fn read_target(target: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| target.to_owned())
 }
 
-/// Takes away what older versions wrote for empty lines at the end and for space after a text.
+/// Takes away what older versions wrote for empty lines and for space after a text.
 pub(crate) fn tidy(body: &mut String) {
     if body.contains("&#") || body.contains("<br>") {
-        *body = patch(body, &written(&read(body)));
+        *body = renew(body, &written(&read(body)), true);
     }
+}
+
+/// `body` as other apps and websites can take it. A line that ends within a title or a cell is a `<br>` in
+/// a file of Quire's, which some of them show and others stumble over.
+pub fn portable(body: &str) -> String {
+    if !body.contains("<br") && !body.contains(COMMENT) {
+        return body.to_owned();
+    }
+    let mut blocks = read(body);
+    for block in &mut blocks {
+        // Only these can go on in another line.
+        let holds = matches!(
+            block.kind,
+            BlockKind::Paragraph
+                | BlockKind::Bullet
+                | BlockKind::Numbered
+                | BlockKind::Todo { .. }
+                | BlockKind::Toggle { .. }
+                | BlockKind::Quote
+                | BlockKind::Callout { .. }
+        );
+        match &mut block.kind {
+            BlockKind::Table(table) => {
+                let cells = table.rows.iter_mut().flatten();
+                cells.for_each(|cell| *cell = without_breaks(cell, " "));
+            }
+            kind if kind.is_verbatim() => {}
+            _ => block.text = without_breaks(&block.text, if holds { "\n" } else { " " }),
+        }
+    }
+    let odd = |blocks: &[Block], at: usize| {
+        let block = &blocks[at];
+        block.kind == BlockKind::Paragraph && block.text.is_empty() && !is_space(blocks, at)
+    };
+    while let Some(at) = (0..blocks.len()).find(|&at| odd(&blocks, at)) {
+        // What was below it is now where it was.
+        for below in subtree(&blocks, at) {
+            blocks[below].indent = blocks[below].indent.saturating_sub(1);
+        }
+        blocks.remove(at);
+    }
+    normalize(&mut blocks);
+    renew(body, &blocks, true)
+}
+
+/// A text of which no line is empty, with `between` where one ends.
+fn without_breaks(text: &RichText, between: &str) -> RichText {
+    let whole = text.as_str();
+    if !whole.contains('\n') {
+        return text.clone();
+    }
+    let mut out = RichText::new();
+    let mut start = 0;
+    for line in whole.split('\n') {
+        let from = start + line.len() - line.trim_start().len();
+        let to = start + line.trim_end().len();
+        start += line.len() + 1;
+        if from < to {
+            if !out.is_empty() {
+                out.push_str(between, Style::default());
+            }
+            out.push(&text.slice(from..to));
+        }
+    }
+    out
 }
 
 pub fn write_inline(text: &RichText) -> String {
@@ -911,6 +1027,8 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
     // For each column list now open, its own indent.
     let mut columns: Vec<usize> = Vec::new();
     let mut fresh = true;
+    // How many empty lines there are right above.
+    let mut space_above = 0;
     let mut at = 0;
     while at < lines.len() {
         let line = lines[at];
@@ -921,8 +1039,10 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
         at += 1;
         if body.is_empty() {
             fresh = true;
+            space_above += 1;
             continue;
         }
+        let above = std::mem::take(&mut space_above);
         if body == COLUMNS_END {
             columns.pop();
             fresh = true;
@@ -963,6 +1083,14 @@ fn parse(source: &str) -> (Vec<Block>, Vec<usize>) {
             blocks.push(Block::new(BlockKind::Column { share }, "").indented(list + 1));
             fresh = true;
             continue;
+        }
+
+        // One line apart is what blocks are anyway, and each two more are an empty one.
+        if above > 2 && blocks.last().is_some_and(|last| !last.kind.is_layout()) {
+            for line in (begun - above + 1..begun - 1).step_by(2) {
+                blocks.push(Block::paragraph("").indented(indent));
+                starts.push(line);
+            }
         }
 
         let (body, extra) = split_extra(body);
@@ -1125,7 +1253,12 @@ fn joins(last: &Block, body: &str) -> bool {
             | BlockKind::Toggle { .. }
             | BlockKind::Quote
     );
-    holds && !last.text.is_empty() && body != "<br>" && classify(body, &Map::new()).is_none()
+    holds
+        && !last.text.is_empty()
+        && body != "<br>"
+        // Such as what a tool leaves around a list to find it by, which is not of its last item.
+        && !body.starts_with(COMMENT)
+        && classify(body, &Map::new()).is_none()
 }
 
 fn verbatim(lines: &[&str], at: &mut usize, space: usize, ends: impl Fn(&str) -> bool) -> String {
@@ -1975,6 +2108,104 @@ Second line -- 3.5 kg
     }
 
     #[test]
+    fn a_comment_on_its_own_line_is_not_of_the_item_before() {
+        let source = "- [ ] a\n<!-- end -->\n";
+        let mut blocks = read(source);
+        let texts: Vec<_> = blocks.iter().map(|block| block.text.as_str()).collect();
+        assert_eq!(texts, ["a", "<!-- end -->"]);
+        blocks[0].kind = BlockKind::Todo { checked: true };
+        assert_eq!(patch(source, &blocks), "- [x] a\n<!-- end -->\n");
+        assert_eq!(write(&blocks), "- [x] a\n\n<!-- end -->\n");
+        // But for one that was written into the text itself.
+        let own = vec![Block::new(BlockKind::Bullet, "a\n<!-- b -->")];
+        assert_eq!(read(&write(&own))[0].text.as_str(), "a\n<!-- b -->");
+    }
+
+    #[test]
+    fn an_empty_line_is_one_in_the_file() {
+        let texts = |source: &str| -> Vec<String> {
+            let blocks = read(source);
+            let show = |block: &Block| format!("{}{}", block.indent, block.text.as_str());
+            blocks.iter().map(show).collect()
+        };
+        assert_eq!(texts("a\n\nb\n"), ["0a", "0b"]);
+        // Someone may leave two of them between any blocks.
+        assert_eq!(texts("a\n\n\nb\n"), ["0a", "0b"]);
+        assert_eq!(texts("a\n\n\n\nb\n"), ["0a", "0", "0b"]);
+        assert_eq!(texts("a\n\n\n\n\nb\n"), ["0a", "0", "0b"]);
+        assert_eq!(texts("a\n\n\n\n\n\nb\n"), ["0a", "0", "0", "0b"]);
+        assert_eq!(texts("\n\n\n\na\n\n\n\n\n"), ["0a"]);
+        assert_eq!(texts("- a\n\n\n\n    - b\n"), ["0a", "1", "1b"]);
+        assert_eq!(texts("```\na\n\n\n\nb\n```\n"), ["0a\n\n\n\nb"]);
+
+        let empty = |indent| Block::paragraph("").indented(indent);
+        let word = |indent| Block::paragraph("a").indented(indent);
+        let column = || Block::new(BlockKind::Column { share: 1. }, "").indented(1);
+        let columns = || Block::new(BlockKind::Columns, "");
+        for (blocks, comments) in [
+            (vec![word(0), empty(0), word(0)], 0),
+            (vec![empty(0), word(0)], 1),
+            (vec![word(0), word(1), empty(1), word(0)], 1),
+            (vec![word(0), empty(0), word(1)], 1),
+            (
+                vec![
+                    columns(),
+                    column(),
+                    word(2),
+                    empty(2),
+                    word(2),
+                    column(),
+                    empty(2),
+                    empty(0),
+                    word(0),
+                ],
+                2,
+            ),
+        ] {
+            let source = write(&blocks);
+            let back = read(&source);
+            assert!(back.len() == blocks.len() && back.iter().zip(&blocks).all(|(a, b)| a.same_as(b)), "{source}");
+            assert_eq!(source.matches(EMPTY).count(), comments, "{source}");
+        }
+        // What is around one stays as it was when something else changes.
+        let old = "*  a\n\n\n\n\n__b__\n\nc\n";
+        let mut blocks = read(old);
+        blocks[3].text = "d".into();
+        assert_eq!(patch(old, &blocks), "*  a\n\n\n\n\n__b__\n\nd\n");
+        blocks.remove(1);
+        assert_eq!(read(&patch(old, &blocks)).len(), 3);
+    }
+
+    #[test]
+    fn space_before_a_new_line_is_not_written() {
+        let block = Block::paragraph("a  \nb \n`").trimmed();
+        assert_eq!(block.text.as_str(), "a\nb\n`");
+        assert_eq!(write(&[Block::paragraph("one \ntwo").trimmed()]), "one\ntwo\n");
+    }
+
+    #[test]
+    fn what_goes_to_other_apps_has_no_tags_for_lines() {
+        for (own, wanted) in [
+            ("one\n\n<br>\n\n<br>\n\n*two*\n", "one\n\n\n\n\n\n*two*\n"),
+            ("<br>\n\none\n\n<br>\n", "one\n"),
+            ("<br>\n", ""),
+            ("one\n\n<br> <!--{\"color\":\"red\"}-->\n\ntwo\n", "one\n\ntwo\n"),
+            ("<!--{}-->\n\none\n", "one\n"),
+            ("<!-- theirs -->\n\none\n", "<!-- theirs -->\n\none\n"),
+            ("a <br>b<br><br/>c<br />\n", "a\nb\nc\n"),
+            ("# One<br>two\n", "# One two\n"),
+            ("- a<br><br>b\n- c\n", "- a\n  b\n- c\n"),
+            ("| a<br>b | c |\n| --- | --- |\n| d | <br> |\n", "| a b | c |\n| --- | --- |\n| d |  |\n"),
+            ("> [!note] <br>words\n", "> [!note] words\n"),
+            // Someone wrote about it.
+            ("`<br>`\n\n```\n<br>\n```\n", "`<br>`\n\n```\n<br>\n```\n"),
+            ("*  as it was\n\n<br>\n\n__kept__\n", "*  as it was\n\n\n\n__kept__\n"),
+        ] {
+            assert_eq!(portable(own), wanted, "{own}");
+        }
+    }
+
+    #[test]
     fn a_patch_always_says_what_it_should() {
         let mut old =
             "- a\n  - b\n  c\n\n> q\n\n1. x\ntext\n\n```\ncode\n\n```\n| a |\n|---|\n| b |\n"
@@ -2009,7 +2240,7 @@ Second line -- 3.5 kg
                 let at = next(blocks.len() + 1);
                 let kind = kinds[next(kinds.len())].clone();
                 let text = if kind.has_text() {
-                    ["", "one", "- two", "a\nb"][next(4)]
+                    ["", "one", "- two", "a\nb", "a\n<!-- b -->"][next(5)]
                 } else {
                     ""
                 };
@@ -2043,6 +2274,14 @@ Second line -- 3.5 kg
                 show(&blocks),
                 "round {round}, from:\n{old}\nto:\n{new}"
             );
+            let said = |blocks: &[Block]| -> Vec<String> {
+                // A heading has but one line.
+                let texts = blocks.iter().map(|block| block.text.as_str().replace('\n', " "));
+                texts.filter(|text| !text.is_empty()).collect()
+            };
+            let sent = portable(&new);
+            assert!(!sent.contains("<br"), "round {round}, from:\n{new}\nto:\n{sent}");
+            assert_eq!(said(&read(&sent)), said(&blocks), "round {round}, from:\n{new}\nto:\n{sent}");
             old = new;
         }
     }

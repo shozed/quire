@@ -52,6 +52,7 @@ const ALSO: &[(&str, &str)] = &[
     ("🇬🇷", "alex"),
     ("🥹", "alex"),
     ("🥙", "alex"),
+    ("💖", "alex"),
     ("🇸🇪", "andreas"),
     ("📖", "quire"),
     ("🔭", "radian"),

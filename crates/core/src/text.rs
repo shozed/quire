@@ -214,6 +214,34 @@ impl RichText {
         style
     }
 
+    /// Without the comments in it, which other apps do not show. In code they are what it is about.
+    pub fn without_comments(&self) -> RichText {
+        let mut out = RichText::new();
+        let mut from = 0;
+        let mut at = 0;
+        while let Some(start) = self.text[at..].find("<!--").map(|start| at + start) {
+            let Some(end) = self.text[start..].find("-->").map(|end| start + end + 3) else {
+                break;
+            };
+            at = end;
+            if self.style_of(start).is_some_and(|(_, style)| style.code) {
+                continue;
+            }
+            out.push(&self.slice(from..start));
+            // One space is enough where there was one on either side.
+            let apart = out.is_empty() || out.text.ends_with(char::is_whitespace);
+            let rest = &self.text[end..];
+            from = if apart { self.len() - rest.trim_start().len() } else { end };
+            at = from;
+        }
+        if at == 0 {
+            return self.clone();
+        }
+        out.push(&self.slice(from..self.len()));
+        let long = out.text.trim_end().len();
+        out.slice(0..long)
+    }
+
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
         // Replacing a selection keeps the look of what was selected.
         let style = if range.is_empty() {
@@ -270,6 +298,24 @@ mod tests {
             bold: true,
             ..Style::default()
         }
+    }
+
+    #[test]
+    fn comments_go_but_for_those_in_code() {
+        let without = |source: &str| crate::markdown::read_inline(source).without_comments();
+        for (source, wanted) in [
+            ("a <!-- b --> c", "a c"),
+            ("a<!-- b -->c <!--d-->", "ac"),
+            ("<!-- a --> **b**", "b"),
+            ("<!-- a -->", ""),
+            ("a <!-- b", "a <!-- b"),
+            ("`<!-- a -->` b <!-- c -->", "<!-- a --> b"),
+        ] {
+            let text = without(source);
+            assert_eq!(text.as_str(), wanted, "{source}");
+            covers(&text);
+        }
+        assert!(without("<!-- a --> **b**").runs()[0].style.bold);
     }
 
     fn covers(text: &RichText) {

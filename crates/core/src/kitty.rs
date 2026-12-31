@@ -1,5 +1,5 @@
-//! Colour themes of kitty, the terminal. They have eight colours, once plain and once bright, which are made
-//! into those that Quire has.
+//! Colour themes of kitty, the terminal. They have eight colours, once plain and once bright, of which those that
+//! Quire has are picked. Where none of them would do, one is mixed.
 
 use crate::Color;
 
@@ -43,31 +43,38 @@ impl Scheme {
             *color = own?;
         }
         let [_, red, green, yellow, blue, magenta, _, _] = plain;
-        // Black, white and what is as good as gray are no colours to look for.
+        // Black, white and what is as good as gray are no colours to look for. The bright black is often a brown.
         let inks: Vec<Rgb> = own
             .into_iter()
-            .flatten()
-            .filter(|color| hue(*color).is_some())
+            .enumerate()
+            .filter(|(place, _)| !matches!(place % 8, 0 | 7))
+            .filter_map(|(_, color)| color.filter(|color| hue(*color).is_some()))
             .collect();
-        // Themes are free in what they have for each, so the one it is meant to be only comes first.
-        let near = |first: Rgb, wanted: f32, within: f32| {
-            let far = |color: &Rgb| {
-                hue(*color).map_or(360., |hue| ((hue - wanted + 540.) % 360. - 180.).abs())
-            };
-            if far(&first) <= within {
-                return Some(first);
-            }
+        let far = |color: Rgb, wanted: f32| {
+            hue(color).map_or(360., |hue| ((hue - wanted + 540.) % 360. - 180.).abs())
+        };
+        // The nearest to a hue that nobody would take for one of these.
+        let other = |wanted: f32, within: f32, taken: &[Rgb]| {
             inks.iter()
                 .copied()
-                .filter(|color| far(color) <= within)
-                .min_by(|a, b| far(a).total_cmp(&far(b)))
+                .filter(|ink| far(*ink, wanted) <= within)
+                .filter(|ink| taken.iter().all(|taken| apart(*ink, *taken)))
+                .min_by(|a, b| far(*a, wanted).total_cmp(&far(*b, wanted)))
+        };
+        // Themes are free in what they have for each, so the one it is meant to be only comes first.
+        let near = |first: Rgb, wanted: f32, within: f32| {
+            if far(first, wanted) <= within {
+                return Some(first);
+            }
+            other(wanted, within, &[])
         };
         let red = near(red, 0., 20.).unwrap_or(red);
         let yellow = near(yellow, 52., 20.).unwrap_or(yellow);
-        let orange = near([0; 3], 27., 13.).unwrap_or(mix(red, yellow, 0.5));
+        let orange = other(27., 13., &[red, yellow]).unwrap_or(mix(red, yellow, 0.5));
         let purple = near(magenta, 270., 40.).unwrap_or(magenta);
         let pink = near(magenta, 325., 30.)
             .filter(|pink| *pink != purple)
+            .or_else(|| other(325., 30., &[purple, red]))
             .unwrap_or(mix(purple, red, 0.5));
         // To be read, but fainter than the text is.
         let plainest = contrast(foreground, background);
@@ -110,6 +117,12 @@ fn mix(one: Rgb, other: Rgb, much: f32) -> Rgb {
         let (one, other) = (f32::from(one[part]), f32::from(other[part]));
         (one + (other - one) * much).round() as u8
     })
+}
+
+/// Whether they can be told from each other at a glance.
+fn apart(one: Rgb, other: Rgb) -> bool {
+    let parts = one.iter().zip(other);
+    parts.map(|(one, other)| u32::from(one.abs_diff(other))).sum::<u32>() >= 40
 }
 
 /// In degrees, if it is more than a gray.
@@ -185,6 +198,31 @@ color240 #585858
             mix([0xff, 0x55, 0x55], [0xf0, 0xfa, 0x8b], 0.5)
         );
         assert!(contrast(of(&scheme, Color::Gray), [0x1e, 0x1f, 0x28]) >= 2.5);
+    }
+
+    #[test]
+    fn no_colour_is_taken_for_two_names() {
+        // Soho Night of the London Seasonal Themes, which has neither an orange nor a purple.
+        let own = [
+            "2a221a", "d4574a", "8fae5e", "e8b04a", "6a8fb5", "d96aa5", "9ab8a8", "ebe0c8", "6b5a48",
+            "e87765", "aac874", "f4c560", "88a8c8", "ed85b8", "b8cebd", "f8eed2",
+        ];
+        let mut text = "background #1a1612\nforeground #ebe0c8\n".to_owned();
+        for (index, color) in own.iter().enumerate() {
+            text += &format!("color{index} #{color}\n");
+        }
+        let scheme = Scheme::read(&text).unwrap();
+        for (color, wanted) in [
+            (Color::Gray, "#6b5a48"),
+            // Its gray is a brown, which was taken for an orange.
+            (Color::Orange, "#de844a"),
+            (Color::Yellow, "#e8b04a"),
+            (Color::Purple, "#d96aa5"),
+            (Color::Pink, "#ed85b8"),
+            (Color::Red, "#d4574a"),
+        ] {
+            assert_eq!(of(&scheme, color), parse(wanted).unwrap(), "{color:?}");
+        }
     }
 
     #[test]

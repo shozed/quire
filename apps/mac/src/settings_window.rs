@@ -243,12 +243,6 @@ pub fn open(pane: Option<Page>, cx: &mut App) {
             cx.observe(&permissions, |_, _, cx| cx.notify()).detach();
             let shortcuts = cx.new(|_| Shortcuts::default());
             cx.observe(&shortcuts, |_, _, cx| cx.notify()).detach();
-            cx.observe_window_activation(window, |view: &mut SettingsView, _, _| {
-                if let Some(sidebar) = &view.sidebar {
-                    sidebar.refresh();
-                }
-            })
-            .detach();
             let (frame, sidebar) = install_sidebar(pane, window, cx);
             SettingsView {
                 pane,
