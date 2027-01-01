@@ -22,7 +22,7 @@ Needs Rust and the `coffee` command (`cargo install instant-coffee`).
 
 `tests/audit.rs` comes from Noah, one of Coffee's authors. It measures what once went wrong: blank stretches in long pages, the caret at the ends of lines, the block handle, selecting past the edge, redrawing while nothing happens, and how long a key takes. Each of them is a check now, so the test fails if one comes back.
 
-The tests cannot type into the system's own fields nor hold a key while clicking, and they do not notice everything that a real run loop does. Keys and focus have to be tried in the running app as well.
+The tests cannot type into the system's own fields, and they do not notice everything that a real run loop does. `d.command("mods cmd")` holds a key for the clicks that follow. Keys and focus have to be tried in the running app as well.
 
 ## Moved
 
@@ -142,12 +142,14 @@ These could move to `crates/core`, so that all of the apps share them:
 
 ## Good to know about Coffee
 
+`COFFEE-OVERVIEW.md` has more, written for Coffee's authors.
+
 - The system's own controls (`native::button` and so on) tell of a press with `on_change`. `on_click` does nothing on them.
 - `cx.pop_up_menu` opens at the top of the place it is given, over the button. Give it the place below.
 - `.edit_command` is asked while the field is still at work. Taking the focus away in there ends the app with “RefCell already borrowed”, which a test without a screen does not show. `coffee::post` does it right after.
 - `native::search_field` does not tell of Tab and Escape, and `native::field` only tells of text once it is left. `src/finding.rs` has AppKit's own instead.
 - A scroll bar is as tall as what it scrolls, also where a toolbar covers that. `src/scroll_bar.rs` moves it.
-- A window is not kept within a smaller screen, and comes back from full screen at the size it was first given. `size_at_first` in `src/shell.rs` sees to both.
+- A window that is asked to be wider than the screen opens as wide as the screen, but comes back from full screen as wide as it was asked to be. So `size_at_first` in `src/shell.rs` asks for no more than there is.
 - Rows of a menu that opens from the toolbar need `.item(.., &entity, ..)`. With `.action(..)` the app crashes.
 - What AppKit calls on another thread has to come back with `coffee::post`, not `coffee::on_main`.
 - Closing a window lets go of its view. What has to outlive it needs an entity of its own, as `Doorkeeper` in `src/shell.rs`.

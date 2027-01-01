@@ -239,8 +239,8 @@ pub fn open_window(cx: &mut Cx) {
     });
 }
 
-/// How large the window opens, which is no larger than the screen has room for. Coffee would have it go past the
-/// edge, and AppKit goes back to this size after full screen.
+/// How large the window opens, which is no larger than the screen has room for. It would be kept within the screen
+/// anyway at first, but after full screen it comes back at the size that was asked for here.
 fn size_at_first(cx: &Cx) -> (f32, f32) {
     let (width, height) = (1180., 780.);
     let screen = MainThreadMarker::new().filter(|_| !cx.is_headless()).and_then(NSScreen::mainScreen);
