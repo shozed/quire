@@ -1,0 +1,46 @@
+[package]
+name = "quire-coffee"
+version = "27.2.2"
+edition = "2024"
+description = "Quire for the Mac, drawn by Coffee"
+publish = false
+
+# Of its own, as each app has the framework that goes with it.
+[workspace]
+
+[dependencies]
+quire-core = { path = "../../crates/core" }
+instant-coffee = "0.1.2"
+instant-coffee-settings = "0.1.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde_json = "1"
+unicode-segmentation = "1"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-web-kit = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-quartz-core = "0.3.2"
+objc2-user-notifications = "0.3.2"
+
+[[test]]
+name = "ui"
+harness = false
+
+[[test]]
+name = "audit"
+harness = false
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[package.metadata.coffee]
+name = "Quire Coffee"
+bundle-id = "co.shoze.quire.coffee"
+info-plist = "bundle/Info.plist"
