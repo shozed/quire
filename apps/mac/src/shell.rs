@@ -39,7 +39,7 @@ use quire_core::trade;
 use quire_core::watch::{Change, Sight};
 use quire_core::welcome;
 
-use crate::agenda::{self, Agenda, AgendaEvent};
+use crate::agenda::{self, Agenda, AgendaEvent, Note};
 use crate::ask::{self, Trouble};
 use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
@@ -548,8 +548,8 @@ impl Shell {
             (Place::Page(id), Some(library)) => library.read(cx).workspace.node(id).is_none(),
             _ => false,
         };
-        // Another day may have begun, which the calendar's large button shows.
-        self.stale |= self.tiles.has_large() && self.day.get() != Stamp::today().date;
+        // Another day may have begun, which the calendar's large button shows, and numbers are for.
+        self.stale |= self.tiles.has_time() && self.day.get() != Stamp::today().date;
         if gone {
             self.page = None;
             self.tabs.here_mut().place = Place::Nothing;
@@ -1785,14 +1785,7 @@ impl Shell {
                 _ => None,
             };
             let usual = own.or(workspace.color(id)).unwrap_or(turn);
-            // Those that are done do not count, where there is such a thing.
-            let database = node.database.as_ref().filter(|_| self.tiles.counts);
-            let count = database.map(|database| {
-                workspace
-                    .rows(id)
-                    .filter(|row| !database.is_done(row))
-                    .count()
-            });
+            let count = agenda::left(workspace, node).filter(|_| self.tiles.counts);
             let tile = tile(id, node.title(), icon, count, usual);
             Tile {
                 open: tile.open && picked == Some(id.as_str()),
@@ -1871,6 +1864,12 @@ impl Shell {
                 _ => item.symbol(symbol),
             }
         }
+        fn noted(item: SidebarItem, note: Option<Note>) -> SidebarItem {
+            match note {
+                Some(Note::Count(count)) => item.badge(i64::try_from(count).unwrap_or(i64::MAX)),
+                _ => item,
+            }
+        }
         fn inner<'a>(workspace: &'a Workspace, node: &'a Node) -> impl Iterator<Item = &'a Node> {
             // A database can have thousands of rows, which are better seen in it. Another database
             // is not seen there. It should not be in one, but its file can have been put there.
@@ -1900,7 +1899,8 @@ impl Shell {
         *self.favorites.borrow_mut() = favorites.iter().map(|node| node.row.id.clone()).collect();
         let place = |place: &Place| {
             let (name, symbol) = place.label()?;
-            Some(sidebar_item(place.id()?.to_owned(), name).symbol(symbol))
+            let item = sidebar_item(place.id()?.to_owned(), name).symbol(symbol);
+            Some(noted(item, agenda::note(workspace, place)))
         };
         self.day.set(Stamp::today().date);
         let here = self.tabs.here().place.id();
@@ -1921,7 +1921,11 @@ impl Shell {
         *self.tints.borrow_mut() = ids
             .filter_map(|id| Some((id.clone(), workspace.tile_color(id)?)))
             .collect();
-        tiles::fill(tiles);
+        let next = match agenda::note(workspace, &Place::Home) {
+            Some(Note::Next(next)) => Place::Home.id().zip(Some(next)),
+            _ => None,
+        };
+        tiles::fill(tiles, next);
         let shown = self.tiles;
         let mut overviews = vec![Place::Home, Place::Calendar, Place::Tasks];
         overviews.retain(|place| shown.has(place) && !shown.overviews);
@@ -1934,7 +1938,10 @@ impl Shell {
             items.push(if self.tiles.favorites {
                 group.child(sidebar_item(FAVORITE_TILES, "Favourites"))
             } else {
-                group.children(favorites.into_iter().map(|node| row(node, FAVORITE)))
+                let favorite = |node| {
+                    noted(row(node, FAVORITE), agenda::favorite_note(workspace, node))
+                };
+                group.children(favorites.into_iter().map(favorite))
             });
         }
         let pages = workspace.children(None).map(|node| tree(workspace, node));

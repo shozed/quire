@@ -157,7 +157,8 @@ today, that of the tasks how many are left, and that of a database how many rows
 Settings can leave the numbers out, and the next event on Home's. They are all in their colour, or, if Settings says so, grey cards with it
 behind the icon only, and all in it while they are open. Home is above
 the others and as wide as two of them, and says what comes up next in the calendar, and when. Right-click
-one to give it another colour.
+one to give it another colour. The plain rows can show the same numbers and the next event at their end, if
+Settings says so.
 
 Tasks also shows the to-do lists of pages and what `TASK` queries on them find, once Add there has added
 them. What is on them has no date.

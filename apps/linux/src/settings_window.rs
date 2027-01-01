@@ -431,6 +431,24 @@ fn draw_places() -> Vec<AnyElement> {
     ]
 }
 
+/// What is said in the sidebar beside the names.
+fn draw_details() -> Vec<AnyElement> {
+    let tiles = prefs::get().tiles;
+    let any = tiles.has_large() || tiles.favorites || tiles.details;
+    let next = tiles.home && (tiles.has_large() || tiles.details);
+    vec![
+        switch("row-details", "Show details without large buttons too", None, tiles.details, true, |prefs, on| {
+            prefs.tiles.details = on;
+        }),
+        switch("large-counts", "Numbers", None, tiles.counts, any, |prefs, on| {
+            prefs.tiles.counts = on;
+        }),
+        switch("large-next", "Next event on Home", None, tiles.next, next, |prefs, on| {
+            prefs.tiles.next = on;
+        }),
+    ]
+}
+
 fn draw_spelling() -> AnyElement {
     let languages = dictionaries::languages();
     let there = !languages.is_empty();
@@ -947,10 +965,9 @@ impl SettingsView {
         choice_row("opening", "Quire opens with", chosen, (true, true), place, entries, choose)
     }
 
-    /// What the sidebar of the app has large buttons for.
+    /// What the sidebar of the app has large buttons for, and how they look.
     fn draw_tiles(&self) -> Vec<AnyElement> {
         let tiles = prefs::get().tiles;
-        let any = tiles.has_large() || tiles.favorites;
         let entries = move |_: &App| {
             let entry = |style: TileStyle| MenuEntry::item(style.label()).checked(style == tiles.style);
             TileStyle::ALL.map(entry).into()
@@ -968,12 +985,6 @@ impl SettingsView {
                 prefs.tiles.favorites = on;
             }),
             choice_row("large-style", "Style of large buttons", chosen, (false, false), place, entries, choose),
-            switch("large-counts", "Numbers on large buttons", None, tiles.counts, any, |prefs, on| {
-                prefs.tiles.counts = on;
-            }),
-            switch("large-next", "Next event on the Home button", None, tiles.next, tiles.has_large() && tiles.home, |prefs, on| {
-                prefs.tiles.next = on;
-            }),
         ]
     }
 
@@ -1005,6 +1016,7 @@ impl SettingsView {
             Page::Sidebar => vec![
                 section("Show in Sidebar", self.mark(0, draw_places())).into_any_element(),
                 section("Large Buttons", self.mark(3, self.draw_tiles())).into_any_element(),
+                section("Details", self.mark(6, draw_details())).into_any_element(),
             ],
             Page::Fonts => {
                 let fonts = [Face::System, Face::Serif, Face::Mono].map(|face| self.draw_font(face));

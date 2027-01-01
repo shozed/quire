@@ -3790,7 +3790,7 @@ dependencies = [
 
 [[package]]
 name = "quire"
-version = "27.2.2"
+version = "27.2.3"
 dependencies = [
  "block2 0.6.2",
  "chrono",

@@ -12,8 +12,8 @@ impl Shell {
             (Place::Page(id), Some(library)) => library.read(cx).workspace.node(id).is_none(),
             _ => false,
         };
-        // Another day may have begun, which the calendar's large button shows.
-        if self.tiles.has_large() && self.day != tiles::today() {
+        // Another day may have begun, which the calendar's large button shows, and numbers are for.
+        if self.tiles.has_time() && self.day != tiles::today() {
             self.stale = true;
             cx.notify();
         }

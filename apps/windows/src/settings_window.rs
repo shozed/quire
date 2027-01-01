@@ -409,10 +409,9 @@ fn draw_places() -> Vec<AnyElement> {
     ]
 }
 
-/// What the sidebar has large buttons for.
+/// What the sidebar has large buttons for, and how they look.
 fn draw_tiles() -> Vec<AnyElement> {
     let tiles = prefs::get().tiles;
-    let any = tiles.has_large() || tiles.favorites;
     let style = ComboBox::new("large-style")
         .items(TileStyle::ALL.map(TileStyle::label))
         .selected_index(TileStyle::ALL.iter().position(|one| *one == tiles.style))
@@ -441,20 +440,36 @@ fn draw_tiles() -> Vec<AnyElement> {
             },
         ),
         row("Style of large buttons", style).into_any_element(),
+    ]
+}
+
+/// What is said in the sidebar beside the names.
+fn draw_details() -> Vec<AnyElement> {
+    let tiles = prefs::get().tiles;
+    vec![
+        switch(
+            "row-details",
+            "Show details without large buttons too",
+            tiles.details,
+            true,
+            |prefs, on| {
+                prefs.tiles.details = on;
+            },
+        ),
         switch(
             "large-counts",
-            "Numbers on large buttons",
+            "Numbers",
             tiles.counts,
-            any,
+            tiles.has_large() || tiles.favorites || tiles.details,
             |prefs, on| {
                 prefs.tiles.counts = on;
             },
         ),
         switch(
             "large-next",
-            "Next event on the Home button",
+            "Next event on Home",
             tiles.next,
-            tiles.has_large() && tiles.home,
+            tiles.home && (tiles.has_large() || tiles.details),
             |prefs, on| {
                 prefs.tiles.next = on;
             },
@@ -1034,6 +1049,7 @@ impl SettingsView {
             Page::Sidebar => vec![
                 section("Show in Sidebar", self.mark(0, draw_places())).into_any_element(),
                 section("Large Buttons", self.mark(3, draw_tiles())).into_any_element(),
+                section("Details", self.mark(6, draw_details())).into_any_element(),
             ],
             Page::Fonts => {
                 let fonts =

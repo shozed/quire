@@ -17,7 +17,8 @@ use gpui_winui::theme::keys;
 use gpui_winui::{ToolTip, ToolTipPlacement, ToolTipService};
 use quire_core::store::{Node, Workspace};
 
-use crate::controls::scroll_bar;
+use crate::agenda::{self, Note};
+use crate::controls::{hinted_below, scroll_bar};
 use crate::ink::{Icon, icon_of};
 use crate::keys::OpenSettings;
 use crate::library::Library;
@@ -82,6 +83,8 @@ struct Line {
     open: Option<bool>,
     database: bool,
     favorite: bool,
+    /// What is at the end of it.
+    note: Option<Note>,
     /// Large buttons, which are there in place of the rows that follow.
     tiles: Vec<Tile>,
     /// Such a row, which is only seen in the strip, where the buttons have no room.
@@ -102,6 +105,7 @@ impl Line {
             open: None,
             database: false,
             favorite: false,
+            note: None,
             tiles,
             small: false,
         }
@@ -423,6 +427,7 @@ impl Pane {
                 open: None,
                 database: false,
                 favorite: false,
+                note: agenda::note(workspace, &place),
                 tiles: Vec::new(),
                 small: false,
             })
@@ -435,6 +440,7 @@ impl Pane {
             open: None,
             database: false,
             favorite: false,
+            note: None,
             tiles: Vec::new(),
             small: false,
         };
@@ -446,6 +452,7 @@ impl Pane {
             open,
             database: node.is_database(),
             favorite: workspace.is_favorite(&node.row.id),
+            note: None,
             tiles: Vec::new(),
             small: false,
         };
@@ -478,6 +485,7 @@ impl Pane {
             for (index, node) in favorites.iter().enumerate() {
                 let line = page(node, FAVORITE, vec![group, index], None);
                 lines.push(Line {
+                    note: agenda::favorite_note(workspace, node),
                     small: large.favorites,
                     ..line
                 });
@@ -924,13 +932,23 @@ impl Pane {
             icon: icon.clone(),
         };
         let movable = line.page().is_some() && !line.id.starts_with(FAVORITE);
+        let next = match &line.note {
+            Some(Note::Next(next)) => Some(next),
+            _ => None,
+        };
         let title = div()
-            .flex_1()
+            // What comes up next has the room beside it.
+            .map(|title| if next.is_some() { title.flex_none() } else { title.flex_1() })
             .min_w_0()
             .ml(px(4.))
             .mr(px(8.))
             .truncate()
             .child(line.title.clone());
+        let spoken: SharedString = match &line.note {
+            Some(Note::Count(count)) => format!("{}, {count}", line.title).into(),
+            Some(Note::Next(next)) => format!("{}, {}", line.title, next.full()).into(),
+            None => line.title.clone(),
+        };
         let shape = div()
             .id(named("pane-row"))
             .relative()
@@ -940,7 +958,7 @@ impl Pane {
             .rounded(theme::corner())
             .pl(px(left))
             .role(Role::TreeItem)
-            .aria_label(line.title.clone())
+            .aria_label(spoken)
             .aria_selected(chosen)
             .bg(fill)
             .hover(move |shape| shape.bg(over))
@@ -949,7 +967,7 @@ impl Pane {
                 shape.bg(theme::accent().opacity(0.2))
             })
             .child(slot(icon.draw(px(16.), theme::label())))
-            .when(titles, |shape| shape.child(title))
+            .when(titles, |shape| shape.child(title).children(line.note.as_ref().map(tiles::end_of)))
             .children(chevron)
             .on_click(cx.listener(move |pane, _, window, cx| pane.pick(&id, window, cx)))
             .when(movable, |shape| {
@@ -973,7 +991,15 @@ impl Pane {
                 })
                 .into_any_element()
             }
-            None => shape.into_any_element(),
+            None => match next.filter(|_| titles) {
+                Some(next) => hinted_below(
+                    format!("next-{}", line.id),
+                    next.full().into(),
+                    gpui::size(px(full - 8.), px(SHAPE)),
+                    shape,
+                ),
+                None => shape.into_any_element(),
+            },
         };
         let shape = match titles {
             true => shape,

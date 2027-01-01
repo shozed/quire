@@ -53,6 +53,7 @@ mod records;
 #[path = "../../shared/reminders.rs"]
 mod reminders;
 mod root;
+mod row_end;
 mod settings_sidebar;
 mod settings_window;
 mod sheet;

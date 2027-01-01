@@ -152,6 +152,8 @@ pub struct Tiles {
     pub counts: bool,
     /// Whether that of Home says what comes up next.
     pub next: bool,
+    /// Whether plain rows say all this too, where there are no large buttons.
+    pub details: bool,
 }
 
 impl Default for Tiles {
@@ -165,6 +167,7 @@ impl Default for Tiles {
             style: TileStyle::default(),
             counts: true,
             next: true,
+            details: false,
         }
     }
 }
@@ -185,9 +188,14 @@ impl Tiles {
         }
     }
 
-    /// Whether there is one that says what comes up next.
+    /// Whether Home says what comes up next.
     pub fn has_next(self) -> bool {
-        self.overviews && self.home && self.next
+        (self.overviews || self.details) && self.home && self.next
+    }
+
+    /// Whether anything in the sidebar changes with the time.
+    pub fn has_time(self) -> bool {
+        self.has_large() || (self.details && self.has_any())
     }
 
     /// Whether there are large buttons for Home, the calendar and the tasks, or for one of them.
@@ -397,6 +405,7 @@ impl Prefs {
                     .unwrap_or_default(),
                 counts: json["large_counts"].as_bool().unwrap_or(true),
                 next: json["large_next"].as_bool().unwrap_or(true),
+                details: json["row_details"].as_bool().unwrap_or_default(),
             },
             spelling: json["spelling"].as_bool().unwrap_or(true),
             updates: Updates {
@@ -439,6 +448,7 @@ impl Prefs {
             "large_style": self.tiles.style.name(),
             "large_counts": self.tiles.counts,
             "large_next": self.tiles.next,
+            "row_details": self.tiles.details,
             "spelling": self.spelling,
             "check_for_updates": self.updates.check,
             "updates_on_open": self.updates.on_open,
@@ -493,6 +503,7 @@ mod tests {
                 style: TileStyle::Cards,
                 counts: false,
                 next: false,
+                details: true,
             },
             spelling: false,
             updates: Updates {

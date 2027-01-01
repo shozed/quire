@@ -2,6 +2,7 @@
 //!
 //! NativeGPUI has rows of text only. So the buttons of a group are one row to it, and what it has AppKit
 //! ask about a row is asked here first: how high that is, what is in it, and whether it can be selected.
+//! That is also how the plain row of Home gets to say what comes up next.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -29,7 +30,7 @@ use quire_core::Color;
 
 use crate::agenda::Next;
 use crate::ink::{Icon, Icons, Look, attributes, contains, rect, rounded, semibold};
-use crate::{drop_down, nesting, theme};
+use crate::{drop_down, nesting, row_end, theme};
 
 const HEIGHT: f64 = 60.;
 /// Between two of them, and to the edges of the sidebar.
@@ -102,6 +103,8 @@ type Tell = Rc<dyn Fn(&str, TileEvent)>;
 struct Tiles {
     /// The buttons of each row that has some, by what NativeGPUI has for the id of that row.
     rows: HashMap<u64, Vec<Tile>>,
+    /// The plain row that says what comes up next, if there is one.
+    next: Option<(u64, Next)>,
     asked: Option<(Entries, Tell)>,
     /// What AppKit adds to the height that it is told for the name of a group.
     added: f64,
@@ -143,6 +146,14 @@ fn key_of(item: &AnyObject) -> u64 {
 /// The buttons of a row, if that is what it has.
 fn tiles_of(item: &AnyObject) -> Option<Vec<Tile>> {
     TILES.with_borrow(|tiles| tiles.rows.get(&key_of(item)).cloned())
+}
+
+/// Has a plain row say what comes up next, if it is the one for that.
+fn end_row(cell: &NSView, item: &AnyObject) {
+    TILES.with_borrow(|tiles| {
+        let next = tiles.next.as_ref().filter(|(row, _)| *row == key_of(item));
+        row_end::show(cell, next.map(|(_, next)| next));
+    });
 }
 
 /// To be called when there is a sidebar, of which the second row is the name of a group. `entries` are those
@@ -213,13 +224,20 @@ pub fn install(
     TILES.with_borrow_mut(|tiles| tiles.added = added);
 }
 
-/// To be called before the sidebar is filled, with the buttons of each row that has some.
-pub fn fill(rows: impl IntoIterator<Item = (&'static str, Vec<Tile>)>) {
+/// To be called before the sidebar is filled, with the buttons of each row that has some, and the plain row
+/// that says what comes up next.
+pub fn fill(
+    rows: impl IntoIterator<Item = (&'static str, Vec<Tile>)>,
+    next: Option<(&str, Next)>,
+) {
     let rows = rows
         .into_iter()
         .map(|(id, tiles)| (key(id), tiles))
         .collect();
-    TILES.with_borrow_mut(|tiles| tiles.rows = rows);
+    TILES.with_borrow_mut(|tiles| {
+        tiles.rows = rows;
+        tiles.next = next.map(|(id, next)| (key(id), next));
+    });
 }
 
 /// And after it, for the rows that were there before.
@@ -228,7 +246,13 @@ pub fn refresh(window: &NSWindow) {
         return;
     };
     for row in 0..outline.numberOfRows() {
-        let Some(tiles) = outline.itemAtRow(row).and_then(|item| tiles_of(&item)) else {
+        let Some(item) = outline.itemAtRow(row) else {
+            continue;
+        };
+        let Some(tiles) = tiles_of(&item) else {
+            if let Some(cell) = outline.viewAtColumn_row_makeIfNecessary(0, row, false) {
+                end_row(&cell, &item);
+            }
             continue;
         };
         let high = height_of(&tiles);
@@ -304,7 +328,12 @@ unsafe extern "C-unwind" fn view_for(
     item: &AnyObject,
 ) -> *mut NSView {
     let Some(tiles) = tiles_of(item) else {
-        return unsafe { (THEIRS.wait().0)(this, selector, outline, column, item) };
+        let cell = unsafe { (THEIRS.wait().0)(this, selector, outline, column, item) };
+        // SAFETY: It is a view, or there is none.
+        if let Some(cell) = unsafe { cell.as_ref() } {
+            end_row(cell, item);
+        }
+        return cell;
     };
     let grid = Grid::new(outline.mtm());
     grid.show(tiles);
@@ -646,7 +675,7 @@ impl Button {
             .count
             .map(|count| NSString::from_str(&count.to_string()));
         let next = tile.next.as_ref();
-        let next = next.map(|next| NSString::from_str(&format!("{}: {}", next.when, next.title)));
+        let next = next.map(|next| NSString::from_str(&next.full()));
         let value = count.or(next.clone());
         // SAFETY: Text can be the value of anything.
         unsafe { self.setAccessibilityValue(value.as_deref().map(AsRef::as_ref)) };

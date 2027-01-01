@@ -8,9 +8,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use chrono::{Local, NaiveDate};
@@ -36,6 +35,11 @@ const SOON: Duration = Duration::from_secs(3);
 /// How many pages it is given at once, and how long the app then has for other things.
 const MOST: usize = 50;
 const PAUSE: Duration = Duration::from_millis(100);
+/// How long it may take to answer. After that it counts as having refused.
+const ANSWER: Duration = Duration::from_secs(30);
+/// How long it is left alone after it refused something. Each time in a row doubles it, up to the longest.
+const REST: Duration = Duration::from_secs(10);
+const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// How much of a page is looked through, in letters, and how much of it is shown.
 const TEXT: usize = 50_000;
 const LINE: usize = 200;
@@ -48,15 +52,71 @@ const DAYS: i64 = 7;
 
 pub struct Spotlight {
     index: Retained<CSSearchableIndex>,
-    /// The pages that the system has, each with what stands for its content as it was then.
-    known: HashMap<String, u64>,
+    book: Book,
     /// What the system knows this app by, as each app has pages of its own there.
     app: String,
-    /// The day on which it was last given everything.
-    whole: Option<NaiveDate>,
-    /// Set when it would not take something.
-    failed: Arc<AtomicBool>,
+    /// The day on which giving it everything was last begun.
+    whole: NaiveDate,
     soon: Option<Task<()>>,
+}
+
+/// Keeps track of what Spotlight has taken.
+#[derive(Default)]
+struct Book {
+    /// The pages that the system has, each with what stands for its content as it was then.
+    known: HashMap<String, u64>,
+    /// Set when `known` is not as it was saved.
+    changed: bool,
+    given: Option<Given>,
+    /// How often in a row it has refused, and until when it is left alone for that.
+    refused: u32,
+    rest: Option<Instant>,
+}
+
+/// What was handed over last, for as long as there is no answer.
+struct Given {
+    /// Pages with what stands for their content, or with nothing if they are to go.
+    pages: Vec<(String, Option<u64>)>,
+    at: Instant,
+    /// Whether it was taken.
+    answer: Arc<OnceLock<bool>>,
+}
+
+impl Book {
+    /// Looks at the answer to what was given last. Says how long to wait before more is given, if at all.
+    fn wait(&mut self, now: Instant) -> Option<Duration> {
+        if let Some(given) = self.given.take() {
+            let late = now.duration_since(given.at) >= ANSWER;
+            match given.answer.get() {
+                None if !late => {
+                    self.given = Some(given);
+                    return Some(PAUSE);
+                }
+                Some(true) => {
+                    for (page, mark) in given.pages {
+                        match mark {
+                            Some(mark) => self.known.insert(page, mark),
+                            None => self.known.remove(&page),
+                        };
+                    }
+                    self.changed = true;
+                    self.refused = 0;
+                }
+                // What was refused is not written down, so it is given again after the rest.
+                _ => {
+                    let rest = REST.saturating_mul(2_u32.saturating_pow(self.refused));
+                    self.refused += 1;
+                    self.rest = Some(now + rest.min(LONGEST));
+                }
+            }
+        }
+        let left = self.rest?.saturating_duration_since(now);
+        if left.is_zero() {
+            self.rest = None;
+            return None;
+        }
+        Some(left)
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -79,8 +139,8 @@ impl Spotlight {
         let whole = json["whole"]
             .as_str()
             .and_then(|day| day.parse::<NaiveDate>().ok());
-        let whole =
-            whole.filter(|day| (0..DAYS).contains(&(Local::now().date_naive() - *day).num_days()));
+        let today = Local::now().date_naive();
+        let whole = whole.filter(|day| (0..DAYS).contains(&(today - *day).num_days()));
         let pages = json["pages"].as_object().into_iter().flatten();
         // Those that are too old are still known to be there, for when they are to go.
         let mark = |mark: &Json| {
@@ -92,44 +152,57 @@ impl Spotlight {
         };
         Some(Self {
             index: unsafe { CSSearchableIndex::defaultSearchableIndex() },
-            known: pages.map(|(page, own)| (page.clone(), mark(own))).collect(),
+            book: Book {
+                known: pages.map(|(page, own)| (page.clone(), mark(own))).collect(),
+                ..Book::default()
+            },
             app,
-            whole,
-            failed: Arc::default(),
+            whole: whole.unwrap_or(today),
             soon: None,
         })
     }
 
-    fn save(&self) {
-        let day = self.whole.map(|day| day.to_string());
-        let json = json!({ "app": self.app, "whole": day, "pages": self.known });
+    /// Writes down what it has, if that is not written down yet.
+    fn save(&mut self) {
+        if !std::mem::take(&mut self.book.changed) {
+            return;
+        }
+        let day = self.whole.to_string();
+        let json = json!({ "app": self.app, "whole": day, "pages": self.book.known });
         // If this fails, it is given again what it has.
         if let Some(file) = file() {
             fs::write(file, format!("{json:#}\n")).ok();
         }
     }
 
-    fn done(&self) -> RcBlock<dyn Fn(*mut NSError)> {
-        let failed = self.failed.clone();
+    /// Notes what is being handed over, and gives what is to be called with the answer.
+    fn give(&mut self, pages: Vec<(String, Option<u64>)>) -> RcBlock<dyn Fn(*mut NSError)> {
+        let answer = Arc::new(OnceLock::new());
+        self.book.given = Some(Given {
+            pages,
+            at: Instant::now(),
+            answer: answer.clone(),
+        });
         RcBlock::new(move |error: *mut NSError| {
-            if !error.is_null() {
-                failed.store(true, Ordering::Relaxed);
-            }
+            answer.set(error.is_null()).ok();
         })
     }
 
-    /// Hands over some of what changed. Says whether there is more.
-    fn update(&mut self, workspace: &Workspace) -> bool {
-        if self.failed.swap(false, Ordering::Relaxed) {
-            self.known.values_mut().for_each(|mark| *mark = 0);
+    /// Hands over some of what changed. Says when to go on, or nothing once it has everything.
+    fn update(&mut self, workspace: &Workspace) -> Option<Duration> {
+        if let Some(wait) = self.book.wait(Instant::now()) {
+            if self.book.rest.is_some() {
+                self.save();
+            }
+            return Some(wait);
         }
         let marks: HashMap<&str, u64> = workspace
             .nodes()
             .filter(|node| !workspace.is_template(&node.row.id))
             .map(|node| (node.row.id.as_str(), mark(node, workspace)))
             .collect();
-        let gone: Vec<String> = self
-            .known
+        let known = &self.book.known;
+        let gone: Vec<String> = known
             .keys()
             .filter(|page| !marks.contains_key(page.as_str()))
             .cloned()
@@ -137,36 +210,32 @@ impl Spotlight {
         if !gone.is_empty() {
             let names: Vec<_> = gone.iter().map(|page| NSString::from_str(page)).collect();
             let names = NSArray::from_retained_slice(&names);
+            let done = self.give(gone.into_iter().map(|page| (page, None)).collect());
             unsafe {
                 self.index
-                    .deleteSearchableItemsWithIdentifiers_completionHandler(
-                        &names,
-                        Some(&self.done()),
-                    );
+                    .deleteSearchableItemsWithIdentifiers_completionHandler(&names, Some(&done));
             }
-            self.known.retain(|page, _| !gone.contains(page));
+            return Some(PAUSE);
         }
-        let mut new = marks
+        let some: Vec<(&str, u64)> = marks
             .into_iter()
-            .filter(|(page, mark)| self.known.get(*page) != Some(mark));
-        let some: Vec<(&str, u64)> = new.by_ref().take(MOST).collect();
-        let more = new.next().is_some();
-        if !some.is_empty() {
-            let nodes = some.iter().filter_map(|(page, _)| workspace.node(page));
-            let items: Vec<_> = nodes.map(|node| item(node, workspace)).collect();
-            let items = NSArray::from_retained_slice(&items);
-            unsafe {
-                self.index
-                    .indexSearchableItems_completionHandler(&items, Some(&self.done()));
-            }
-            self.known
-                .extend(some.iter().map(|(page, mark)| ((*page).to_owned(), *mark)));
-        }
-        if !more && !(some.is_empty() && gone.is_empty()) {
-            self.whole = self.whole.or_else(|| Some(Local::now().date_naive()));
+            .filter(|(page, mark)| known.get(*page) != Some(mark))
+            .take(MOST)
+            .collect();
+        if some.is_empty() {
             self.save();
+            return None;
         }
-        more
+        let nodes = some.iter().filter_map(|(page, _)| workspace.node(page));
+        let items: Vec<_> = nodes.map(|node| item(node, workspace)).collect();
+        let items = NSArray::from_retained_slice(&items);
+        let pages = some.iter().map(|(page, mark)| ((*page).to_owned(), Some(*mark)));
+        let done = self.give(pages.collect());
+        unsafe {
+            self.index
+                .indexSearchableItems_completionHandler(&items, Some(&done));
+        }
+        Some(PAUSE)
     }
 }
 
@@ -277,10 +346,10 @@ impl Library {
                 library
                     .spotlight
                     .as_mut()
-                    .is_some_and(|spotlight| spotlight.update(&library.workspace))
+                    .and_then(|spotlight| spotlight.update(&library.workspace))
             };
-            while library.update(cx, update).unwrap_or(false) {
-                cx.background_executor().timer(PAUSE).await;
+            while let Ok(Some(wait)) = library.update(cx, update) {
+                cx.background_executor().timer(wait).await;
             }
         }));
     }
@@ -349,6 +418,74 @@ mod tests {
     use quire_core::block::Table;
 
     use super::*;
+
+    fn given(page: &str, mark: Option<u64>, at: Instant, answer: Option<bool>) -> Option<Given> {
+        let cell = OnceLock::new();
+        if let Some(answer) = answer {
+            cell.set(answer).unwrap();
+        }
+        Some(Given {
+            pages: vec![(page.to_owned(), mark)],
+            at,
+            answer: Arc::new(cell),
+        })
+    }
+
+    #[test]
+    fn what_is_taken_is_written_down() {
+        let now = Instant::now();
+        let mut book = Book {
+            given: given("a", Some(7), now, None),
+            ..Book::default()
+        };
+        assert_eq!(book.wait(now), Some(PAUSE));
+        assert!(book.known.is_empty() && book.given.is_some());
+        book.given = given("a", Some(7), now, Some(true));
+        assert_eq!(book.wait(now), None);
+        assert_eq!(book.known.get("a"), Some(&7));
+        book.given = given("a", None, now, Some(true));
+        assert_eq!(book.wait(now), None);
+        assert!(book.known.is_empty() && book.changed);
+    }
+
+    #[test]
+    fn it_is_left_alone_for_longer_each_time_it_refuses() {
+        let mut now = Instant::now();
+        let mut book = Book::default();
+        book.known.insert("kept".to_owned(), 3);
+        let mut waits = Vec::new();
+        for _ in 0..40 {
+            book.given = given("a", Some(7), now, Some(false));
+            let wait = book.wait(now).unwrap();
+            // A change in between does not cut it short.
+            assert_eq!(book.wait(now + wait / 2), Some(wait - wait / 2));
+            now += wait;
+            assert_eq!(book.wait(now), None);
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(waits[..4], [10, 20, 40, 80]);
+        assert_eq!(waits[39], LONGEST.as_secs());
+        // The others need not be given again.
+        assert_eq!(book.known.len(), 1);
+        assert!(!book.changed);
+        // Once it takes something, it starts over.
+        book.given = given("a", Some(7), now, Some(true));
+        assert_eq!(book.wait(now), None);
+        book.given = given("b", Some(7), now, Some(false));
+        assert_eq!(book.wait(now), Some(REST));
+    }
+
+    #[test]
+    fn no_answer_is_a_refusal_in_the_end() {
+        let now = Instant::now();
+        let mut book = Book {
+            given: given("a", Some(7), now, None),
+            ..Book::default()
+        };
+        assert_eq!(book.wait(now + ANSWER / 2), Some(PAUSE));
+        assert_eq!(book.wait(now + ANSWER), Some(REST));
+        assert!(book.given.is_none() && book.known.is_empty());
+    }
 
     #[test]
     fn a_page_is_put_in_words() {

@@ -1,7 +1,7 @@
 //! Large buttons in the pane of pages, two beside each other, as Reminders has them on the Mac.
 
 use gpui::{
-    black, div, linear_color_stop, linear_gradient, point, prelude::*, px, size, transparent_black,
+    black, div, linear_color_stop, Div, linear_gradient, point, prelude::*, px, size, transparent_black,
     white, AnyElement, Background, Bounds, Font, FontWeight, Hsla, IntoElement, Pixels, Rgba, Role,
     SharedString, Size, TextRun, Window,
 };
@@ -9,7 +9,7 @@ use quire_core::date::Stamp;
 use quire_core::store::{Node, Overview, Workspace};
 use quire_core::Color;
 
-use crate::agenda::Next;
+use crate::agenda::{Next, Note};
 use crate::controls::hinted_below;
 use crate::ink::{icon_of, Icon};
 use crate::prefs::TileStyle;
@@ -118,21 +118,35 @@ pub fn favorites(workspace: &Workspace) -> Vec<Tile> {
             Icon::Chosen(name, color) => (Icon::Chosen(name, None), color),
             icon => (icon, None),
         };
-        // Those that are done do not count, where there is such a thing.
-        let counted = node.database.as_ref().filter(|_| prefs::get().tiles.counts);
         Tile {
             id: id.clone(),
             title: node.title().to_owned(),
             icon,
             color: own.or(inked).or(workspace.color(id)).unwrap_or(turn),
             own,
-            count: counted.map(|data| workspace.rows(id).filter(|row| !data.is_done(row)).count()),
+            count: agenda::left(workspace, node).filter(|_| prefs::get().tiles.counts),
             database: node.is_database(),
             wide: false,
             next: None,
         }
     };
     workspace.favorites().zip(turns).map(tile).collect()
+}
+
+/// What a plain row has at its end, beside its name.
+pub fn end_of(note: &Note) -> Div {
+    let end = div().flex().gap(px(6.)).mr(px(8.)).text_size(px(12.)).text_color(theme::secondary());
+    match note {
+        Note::Count(count) => end.flex_none().child(count.to_string()),
+        // When it is is always there. What it is gets the room that is left.
+        Note::Next(next) => end
+            .flex_1()
+            .min_w_0()
+            .ml(px(4.))
+            .justify_end()
+            .child(div().min_w_0().truncate().child(next.title.clone()))
+            .child(div().flex_none().child(next.brief().to_owned())),
+    }
 }
 
 /// The day that they show, for telling when that is over.
@@ -316,7 +330,7 @@ impl Tile {
             .text_color(if filled { white() } else { theme::label() })
             .role(Role::Button)
             .aria_label(match &self.next {
-                Some(next) => format!("{}, {}: {}", self.title, next.when, next.title),
+                Some(next) => format!("{}, {}", self.title, next.full()),
                 None => self.title.clone(),
             })
             .aria_selected(open)
@@ -348,7 +362,7 @@ impl Tile {
             })
             .child(shade);
         let hint = match &self.next {
-            Some(next) => Some(format!("{}: {}", next.when, next.title)),
+            Some(next) => Some(next.full()),
             // What is all there need not be said again.
             None => self.is_cut(size, window).then(|| self.title.clone()),
         };
