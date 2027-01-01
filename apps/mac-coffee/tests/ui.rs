@@ -12,6 +12,7 @@ use quire_core::database::{Calculation, Choice, Layout, NumberFormat, PropertyKi
 use quire_core::date::{DateRange, Stamp};
 use quire_core::store::Workspace;
 use quire_core::welcome;
+use quire_coffee::drive;
 
 fn home() -> PathBuf {
     std::env::temp_dir().join(format!("quire-coffee-{}", std::process::id()))
@@ -42,6 +43,12 @@ fn place(d: &mut Driver, words: &str) -> Point {
 fn click(d: &mut Driver, words: &str) {
     let at = place(d, words);
     d.click(at.x, at.y);
+    d.settle();
+}
+
+/// Opens a page or a place from the sidebar.
+fn pick(d: &mut Driver, title: &str) {
+    assert!(drive::pick(d.cx(), title), "{title} is in the sidebar");
     d.settle();
 }
 
@@ -126,6 +133,8 @@ fn main() {
     welcome::fill(&mut workspace, "Settings").unwrap();
     books(&mut workspace);
     drop(workspace);
+    fs::write(notes().join("Lines.md"), "One\n\nTwo\n\nThree\n\nFour\n").unwrap();
+    fs::write(notes().join("Folded.md"), "- More <!--{\"toggle\":false}-->\n\n  A teapot in there\n\nA teapot out here\n").unwrap();
     let memory = format!(r#"{{"folder": {:?}}}"#, notes());
     fs::write(home().join("App/window.json"), memory).unwrap();
     coffee::run_test(quire_coffee::start, |cx| {
@@ -134,17 +143,21 @@ fn main() {
         let mut d = cx.driver(window);
         d.settle();
         shot(&mut d, "start");
-        click(&mut d, "text \"Books\"");
+        pick(&mut d, "Books");
         for layout in Layout::ALL {
             click(&mut d, &format!("text \"As {}\"", layout.label()));
             shot(&mut d, layout.label());
         }
         for place in ["Calendar", "Tasks", "Bin"] {
-            click(&mut d, &format!("label \"{place}\""));
+            match place {
+                "Bin" => drive::act(d.cx(), "ShowTrash"),
+                _ => pick(&mut d, place),
+            }
+            d.settle();
             shot(&mut d, &format!("all-{place}"));
         }
         // A name and a number are typed into the table.
-        click(&mut d, "text \"Books\"");
+        pick(&mut d, "Books");
         click(&mut d, "text \"As Table\"");
         click(&mut d, "text \"Book 3\"");
         d.key("cmd-a");
@@ -163,9 +176,8 @@ fn main() {
         d.settle();
         assert!(!written(&notes()).contains("31415926"), "it is taken back");
         // Every menu opens.
-        d.command("toolbar more");
-        d.settle();
-        menu(&mut d, "Move to Bin");
+        let own = drive::menu(d.cx(), None);
+        assert!(["Use as Template", "Export", "Move to Bin"].iter().all(|row| own.iter().any(|own| own == row)), "{own:?}");
         click(&mut d, "label \"Properties\"");
         menu(&mut d, "Pages");
         click(&mut d, "text \"As Table\"");
@@ -181,8 +193,8 @@ fn main() {
         breathe(&mut d);
         right_click(&mut d, "text \"Dune\"");
         menu(&mut d, "Duplicate");
-        right_click(&mut d, "text \"Getting Started\"");
-        menu(&mut d, "Favourites");
+        let row = drive::menu(d.cx(), Some("Getting Started"));
+        assert!(["New Page Inside", "Add to Favourites"].iter().all(|own| row.iter().any(|row| row == own)), "{row:?}");
         for (name, count) in [("Filter", 2), ("Sort", 3)] {
             click(&mut d, &format!("label \"{name}\""));
             breathe(&mut d);
@@ -196,7 +208,8 @@ fn main() {
         d.key("escape");
         d.settle();
         // Quick Open finds a page by its name and goes there.
-        click(&mut d, "label \"Search\"");
+        drive::act(d.cx(), "QuickOpen");
+        d.settle();
         d.type_text("dune");
         d.settle();
         shot(&mut d, "finder");
@@ -204,12 +217,64 @@ fn main() {
         d.settle();
         shot(&mut d, "row");
         // The guide has most of what a page can hold.
-        click(&mut d, "label \"Unfold\"");
         for page in ["Writing", "Pages and Links", "Databases", "Dates and Tasks", "Files and Other Apps"] {
-            click(&mut d, &format!("text \"{page}\""));
+            pick(&mut d, page);
             shot(&mut d, &format!("guide-{page}"));
         }
+        // Dragging from beside the text selects whole lines, which go with one key.
+        pick(&mut d, "Lines");
+        breathe(&mut d);
+        let (one, three) = (place(&mut d, "text \"One\""), place(&mut d, "text \"Three\""));
+        let beside = place(&mut d, "#body").x - 400.;
+        d.drag(pt(beside, one.y), pt(beside + 20., three.y), 6);
+        breathe(&mut d);
+        shot(&mut d, "band");
+        d.key("backspace");
+        breathe(&mut d);
+        // Far below a short page, a click goes on writing. Return in the title starts a line at the top.
+        d.click(700., 700.);
+        breathe(&mut d);
+        d.type_text("Five");
+        d.cx().focus("title");
+        breathe(&mut d);
+        d.key("enter");
+        // First the title is left, then the text takes the keys.
+        breathe(&mut d);
+        breathe(&mut d);
+        d.type_text("Zero");
+        breathe(&mut d);
+        // Down and Tab lead there as well, without a new line.
+        for (key, typed) in [("down", "b"), ("tab", "a")] {
+            d.cx().focus("title");
+            breathe(&mut d);
+            d.key(key);
+            breathe(&mut d);
+            breathe(&mut d);
+            d.type_text(typed);
+            breathe(&mut d);
+        }
+        pick(&mut d, "Folded");
+        let lines = fs::read_to_string(notes().join("Lines.md")).unwrap();
+        assert!(lines.ends_with("abZero\n\nFour\n\nFive\n") && !["One", "Two", "Three"].iter().any(|line| lines.contains(line)), "{lines}");
+        // Words are found and put in place of others, with a fold in the way.
+        pick(&mut d, "Folded");
+        drive::act(d.cx(), "ReplaceInPage");
+        breathe(&mut d);
+        // Return goes on to the second of them, and once more back to the first, which was folded away.
+        for shown in ["2 of 2", "1 of 2"] {
+            drive::find(d.cx(), "teapot", false);
+            breathe(&mut d);
+            let tree = d.tree(None);
+            assert!(tree.contains(shown), "{shown} is shown, not\n{tree}");
+        }
+        assert!(d.tree(None).contains("A teapot in there"), "what it is folded away in is open");
+        drive::find(d.cx(), "kettle", true);
+        breathe(&mut d);
+        shot(&mut d, "find");
         d.key("shift-cmd-h");
+        d.settle();
+        let folded = fs::read_to_string(notes().join("Folded.md")).unwrap();
+        assert!(folded.contains("A kettle in there") && folded.contains("A teapot out here"), "one is replaced, not\n{folded}");
         d.settle();
         let tree = d.tree(None);
         assert!(tree.contains("My Tasks"), "Home is shown, not\n{tree}");

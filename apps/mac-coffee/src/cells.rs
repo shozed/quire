@@ -127,7 +127,10 @@ pub fn draw(value: &Value, property: &Property, workspace: &Workspace, wraps: bo
                 line(address)
                     .color(look.accent)
                     .cursor(Cursor::Pointer)
-                    .on_click(move |_: &mut AnyView, _, cx| cx.open_url(&to)),
+                    .on_click(move |_: &mut AnyView, _, cx| match to.starts_with("tel:") {
+                        true => cx.open_url(&to),
+                        false => crate::editor::open_link(&to, cx),
+                    }),
             )
         }
         (Value::Date(range), _) => line(&range.label(chrono::Local::now().date_naive())),
@@ -322,7 +325,10 @@ fn files(at: At, value: &Value, cx: &mut Cx) {
             false => format!("file://{}", crate::editor::encode(&root.join(path).to_string_lossy())),
         };
         let (at, left, file) = (at.clone(), all.clone(), file.clone());
-        let own = Menu::new(name).action("Open", move |_: &mut AnyView, _, cx| cx.open_url(&open)).action(
+        let own = Menu::new(name).action("Open", move |_: &mut AnyView, _, cx| match open.starts_with("file://") {
+            true => cx.open_url(&open),
+            false => crate::editor::open_link(&open, cx),
+        }).action(
             "Remove",
             move |_: &mut AnyView, _, cx| at.set(Value::Files(toggled(left.clone(), file.clone())), cx),
         );

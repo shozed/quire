@@ -15,24 +15,50 @@ use crate::editor::Editor;
 use crate::library::Library;
 use crate::look::{self, Look};
 use crate::records::Records;
-use crate::shell;
+use crate::{finding, scroll_bar, shell};
 
 const COVER: f32 = 210.;
 const WIDTH: f32 = 860.;
+/// How far down the title of a page begins, and that of one with an icon.
+const HEAD: f32 = 36.;
 /// How far something has to be scrolled before the text is drawn for there.
 const STEP: f32 = 300.;
+/// The height of a line of a title, in parts of its size.
+const TITLE: f32 = 1.22;
 
 pub struct Page {
     library: Entity<Library>,
     id: String,
     pub title: String,
     saved: String,
+    /// What it could not be called, which has been told.
+    failed: Option<String>,
     editor: Option<Entity<Editor>>,
     records: Option<Entity<Records>>,
     room: (f32, f32),
     save: Option<Timer>,
     /// Whether the pointer is at the top, where more can be added.
     near: bool,
+    /// The picture at the top while it can be dragged.
+    moving: Option<Moving>,
+}
+
+/// Another part of a picture is chosen to be seen.
+struct Moving {
+    /// How far along what does not fit it is, as a percentage.
+    at: Option<f32>,
+    /// Where the pointer took hold of it, and what `at` was then.
+    held: Option<(Point, f32)>,
+}
+
+/// Where a picture is that nobody has moved: a tall one from its top, a wide one from its middle.
+fn usual(over: (f32, f32)) -> f32 {
+    if over.1 > over.0 { 0. } else { 50. }
+}
+
+/// How many rows the title takes up, as Down only leaves it from the last.
+fn title_rows() -> usize {
+    shell::ask_now(|_, cx| cx.anchor("title").map_or(1, |title| (title.h / (28. * TITLE)).floor() as usize)).unwrap_or(1)
 }
 
 impl Page {
@@ -49,12 +75,14 @@ impl Page {
             library,
             id: id.to_owned(),
             saved: title.clone(),
+            failed: None,
             title,
             editor,
             records,
             room: (0., 0.),
             save: None,
             near: false,
+            moving: None,
         })
     }
 
@@ -85,11 +113,16 @@ impl Page {
         if self.title == self.saved {
             return;
         }
-        self.saved = self.title.clone();
+        let again = self.failed.as_ref() == Some(&self.title);
         let (id, title) = (self.id.clone(), self.title.trim().to_owned());
-        self.library.update(cx, |library, _| {
-            library.attempt("rename the page", |workspace| workspace.rename(&id, &title));
+        let done = self.library.update(cx, |library, _| {
+            library.attempt_again(again, "rename the page", |workspace| workspace.rename(&id, &title))
         });
+        // A name that the file cannot have stays here, for when it can.
+        match done {
+            Some(_) => (self.saved, self.failed) = (self.title.clone(), None),
+            None => self.failed = Some(self.title.clone()),
+        }
     }
 
     pub fn act(&mut self, id: &str, cx: &mut Cx) {
@@ -124,20 +157,11 @@ impl Page {
     }
 
     fn cover_menu(&mut self, cx: &mut Cx) {
-        let mut colors = Menu::new("Colour");
-        for color in Ink::ALL {
-            colors = colors.action(color.label(), move |this: &mut Page, _, cx| {
-                this.change_look(cx, |look| look.cover = Some(format!("color:{}", color.name())));
-            });
-        }
-        let mut part = Menu::new("Part of the Picture");
-        for (title, at) in [("Top", 0), ("Middle", 50), ("End", 100)] {
-            part = part.action(title, move |this: &mut Page, _, cx| {
-                this.change_look(cx, |look| look.cover_at = Some(at));
-            });
-        }
-        let menu = Menu::new("")
-            .action("Choose a Picture…", |_: &mut Page, _, cx| {
+        let own = self.library.read(cx).workspace.node(&self.id).and_then(|node| node.look.cover.clone());
+        let covered = own.is_some();
+        let pictured = own.is_some_and(|cover| !cover.starts_with("color:") && !cover.contains("://"));
+        let mut menu = Menu::new("")
+            .action("Choose Picture…", |_: &mut Page, _, cx| {
                 let me: Entity<Page> = cx.entity();
                 let panel = OpenPanel::files().types(&["png", "jpg", "jpeg", "webp", "heic", "gif"]);
                 cx.open_panel(panel, &me, |this: &mut Page, e, cx| {
@@ -150,73 +174,186 @@ impl Page {
                     }
                 });
             })
-            .icon("photo")
-            .submenu(colors)
-            .submenu(part)
-            .separator()
-            .action("Remove Cover", |this: &mut Page, _, cx| this.change_look(cx, |look| look.cover = None))
-            .icon("trash");
+            .icon("photo");
+        if pictured {
+            menu = menu
+                .action("Reposition", |this: &mut Page, _, cx| {
+                    let node = this.library.read(cx).workspace.node(&this.id);
+                    let at = node.and_then(|node| node.look.cover_at).map(f32::from);
+                    this.moving = Some(Moving { at, held: None });
+                    // All of it is to be seen for that.
+                    cx.scroll_to("page", pt(0., 0.), false);
+                    cx.focus("cover");
+                })
+                .icon("arrow.up.and.down.and.arrow.left.and.right");
+        }
+        menu = menu.separator();
+        for color in Ink::ALL {
+            menu = menu
+                .action(color.label(), move |this: &mut Page, _, cx| {
+                    let cover = Some(format!("color:{}", color.name()));
+                    this.change_look(cx, |look| (look.cover, look.cover_at) = (cover, None));
+                })
+                .icon_pixels(&look::dot(color));
+        }
+        if covered {
+            menu = menu
+                .separator()
+                .action("Remove Cover", |this: &mut Page, _, cx| {
+                    this.change_look(cx, |look| (look.cover, look.cover_at) = (None, None));
+                })
+                .icon("trash");
+        }
         cx.context_menu(menu);
+    }
+
+    fn stop_moving(&mut self, keep: bool, cx: &mut Cx) {
+        if let Some(moving) = self.moving.take().filter(|_| keep) {
+            self.change_look(cx, |look| look.cover_at = moving.at.map(|at| at.round() as u8));
+        }
     }
 
     fn draw_cover(&self, look: Look, own: &PageLook, cx: &mut Cx) -> Option<Node> {
         let cover = own.cover.as_ref()?;
         let root = self.library.read(cx).workspace.root().to_owned();
-        let shape = match cover.strip_prefix("color:").and_then(Ink::parse) {
-            Some(color) => col().size_full().bg(look.ink(color).alpha(0.5)),
-            None if cover.contains("://") => col().size_full().bg(look.inset()),
-            None => {
-                // As wide as the page, or as tall as the band, and moved to the part that is to be seen.
-                let file = root.join(cover);
-                let (w, h) = image_size(&file.to_string_lossy()).unwrap_or((16, 9));
-                let ratio = w as f32 / h.max(1) as f32;
-                let (width, height) = match self.room.0 / ratio > COVER {
-                    true => (self.room.0, self.room.0 / ratio),
-                    false => (COVER * ratio, COVER),
-                };
-                let at = f32::from(own.cover_at.unwrap_or(50)) / 100.;
-                let picture = image(file.as_path()).w(width).h(height).absolute();
-                picture.left((self.room.0 - width) * at).top((COVER - height) * at)
-            }
+        // Pulled down, a cover grows, as there would be a gap above it.
+        let more = (-cx.scroll("page").offset.y).max(0.);
+        let tall = COVER + more;
+        let band = stack().w_full().h(COVER).shrink(0.);
+        let whole = || stack().absolute().left(0).right(0).top(-more).h(tall).clip();
+        if let Some(color) = cover.strip_prefix("color:").and_then(Ink::parse) {
+            let ink = look.ink(color);
+            let shape = whole().bg_gradient(Gradient::linear(120., &[(0., ink.alpha(0.75)), (1., ink.alpha(0.3))]));
+            return Some(band.child(shape).on_right_click(|this: &mut Page, _, cx| this.cover_menu(cx)));
+        }
+        if cover.contains("://") {
+            let shape = whole().bg(look.inset());
+            return Some(band.child(shape).on_right_click(|this: &mut Page, _, cx| this.cover_menu(cx)));
+        }
+        // As wide as the page, or as tall as the band, and moved to the part that is to be seen.
+        let file = root.join(cover);
+        let (w, h) = image_size(&file.to_string_lossy()).unwrap_or((16, 9));
+        let ratio = w as f32 / h.max(1) as f32;
+        let (width, height) = match self.room.0 / ratio > tall {
+            true => (self.room.0, self.room.0 / ratio),
+            false => (tall * ratio, tall),
         };
-        Some(
-            stack()
-                .w_full()
-                .h(COVER)
-                .shrink(0.)
-                .clip()
-                .child(shape)
-                .on_right_click(|this: &mut Page, _, cx| this.cover_menu(cx)),
-        )
+        let over = (width - self.room.0, height - tall);
+        let at = self.moving.as_ref().map_or(own.cover_at.map(f32::from), |moving| moving.at);
+        let share = at.unwrap_or_else(|| usual(over)) / 100.;
+        let picture = image(file.as_path()).w(width).h(height).absolute().left(-over.0 * share).top(-over.1 * share);
+        let shape = whole().child(picture);
+        let Some(moving) = &self.moving else {
+            return Some(band.child(shape).on_right_click(|this: &mut Page, _, cx| this.cover_menu(cx)));
+        };
+        let hint = row().h(26).px(12).items_center().rounded(12).bg(Color::BLACK.alpha(0.55)).child(
+            text("Drag the picture to move it").size(12).color(Color::WHITE),
+        );
+        let ends = row()
+            .absolute()
+            .left(0)
+            .right(0)
+            .bottom(12)
+            .px(16)
+            .gap(8)
+            .items_center()
+            .justify_end()
+            .child(hint)
+            .child(
+                native::button("Cancel")
+                    .key("cover-cancel")
+                    .on_change(|this: &mut Page, _, cx| this.stop_moving(false, cx)),
+            )
+            .child(
+                native::button("Done")
+                    .key("cover-done")
+                    .on_change(|this: &mut Page, _, cx| this.stop_moving(true, cx)),
+            );
+        let shape = shape
+            .key("cover")
+            .cursor(if moving.held.is_some() { Cursor::Grabbing } else { Cursor::Grab })
+            .on_key("enter", |this: &mut Page, _, cx| this.stop_moving(true, cx))
+            .on_key("escape", |this: &mut Page, _, cx| this.stop_moving(false, cx))
+            // The picture goes with the pointer, as far as there is more of it.
+            .on_drag(move |this: &mut Page, e, _| {
+                let Some(moving) = &mut this.moving else {
+                    return;
+                };
+                match (e.phase, moving.held) {
+                    (Phase::Began, _) => {
+                        moving.held = Some((e.window_pos, moving.at.unwrap_or_else(|| usual(over))));
+                    }
+                    (Phase::Changed, Some((from, at))) => {
+                        let (by, rest) = match over.1 > over.0 {
+                            true => (e.window_pos.y - from.y, over.1),
+                            false => (e.window_pos.x - from.x, over.0),
+                        };
+                        if rest > 0.5 {
+                            moving.at = Some((at - by / rest * 100.).clamp(0., 100.));
+                        }
+                    }
+                    _ => moving.held = None,
+                }
+            });
+        Some(band.child(shape).child(ends))
     }
 
     fn draw_title(&self, look: Look, own: &PageLook) -> Node {
-        let size = if own.small_text { 30. } else { 34. };
         let database = self.records.is_some();
-        input(&self.title)
-            .key("title")
-            .placeholder(if database { "Untitled Database" } else { "Untitled" })
+        let size = if database { 28. } else { 34. };
+        let hint = if database { "Untitled Database" } else { "Untitled" };
+        // A field does not grow by itself. The same words, which are not to be seen, make room for it.
+        let words = if self.title.is_empty() { hint } else { &self.title };
+        let room = text(words)
             .size(size)
             .weight(700)
             .font(look::font(own.typeface))
-            .color(look.label())
+            .line_height(TITLE)
+            .color(Color::TRANSPARENT)
             .w_full()
-            .h((size * 1.35_f32).round())
+            .passthrough()
+            .ax_hidden();
+        let field = editor(&self.title)
+            .key("title")
+            .placeholder(hint)
+            .size(size)
+            .weight(700)
+            .font(look::font(own.typeface))
+            .line_height(TITLE)
+            .color(look.label())
+            .absolute()
+            .left(0)
+            .right(0)
+            .top(0)
+            .bottom(0)
             .on_change(|this: &mut Page, e, cx| {
-                this.title = e.text.to_owned();
+                // What is pasted may have several lines, but a name has one.
+                this.title = e.text.replace(['\n', '\r'], " ");
                 let me: Entity<Page> = cx.entity();
                 this.save = Some(cx.after(Duration::from_millis(700), &me, |this: &mut Page, cx| this.save_title(cx)));
             })
             .on_blur(|this: &mut Page, _, cx| this.save_title(cx))
-            .on_key("enter", |this: &mut Page, _, cx| this.go_below(cx))
-            .on_key("down", |this: &mut Page, _, cx| this.go_below(cx))
+            .edit_command(|text, selection, command| {
+                let start: fn(&mut Editor, &mut Cx) = match command {
+                    // It would start another line in here.
+                    "insertNewline:" => Editor::enter_from_title,
+                    "insertTab:" => Editor::start,
+                    "moveDown:" if selection.end == text.len() || title_rows() < 2 => Editor::start,
+                    _ => return None,
+                };
+                // The field is still at work while it asks, so it can only be left afterwards.
+                coffee::post(move |_| shell::later(move |shell, cx| shell.leave_title(start, cx)));
+                Some(TextEdit { range: selection.end..selection.end, replacement: String::new(), selection })
+            });
+        stack().w_full().min_h((size * TITLE).ceil()).child(room).child(field)
     }
 
-    fn go_below(&mut self, cx: &mut Cx) {
+    /// Goes on writing below the title.
+    pub fn leave_title(&mut self, start: fn(&mut Editor, &mut Cx), cx: &mut Cx) {
         cx.blur();
         self.save_title(cx);
         if let Some(editor) = self.editor {
-            editor.update(cx, Editor::start);
+            editor.update(cx, start);
         }
     }
 
@@ -230,8 +367,8 @@ impl Page {
                     .child(look::sign(sign, 14., look.secondary()))
                     .child(text(says).size(12).color(look.secondary())),
             )
-            .px(6)
-            .h(24)
+            .px(4)
+            .h(20)
             .rounded(6)
         };
         let icon = own.icon.is_none().then(|| {
@@ -245,7 +382,7 @@ impl Page {
                 this.cover_menu(cx);
             })
         });
-        row().h(26).ml(-6).gap(4).children(self.near.then_some([icon, cover]).into_iter().flatten().flatten())
+        row().h(24).ml(-4).gap(8).children(self.near.then_some([icon, cover]).into_iter().flatten().flatten())
     }
 
     /// The properties of a page that is a row of a database.
@@ -310,10 +447,10 @@ impl Page {
         if above.is_empty() {
             return None;
         }
-        let mut path = row().h(24).gap(2).ml(-4).items_center();
-        for (index, node) in above.into_iter().enumerate() {
+        let mut path = row().h(19).gap(4).ml(-4).items_center();
+        for node in above {
             let to = node.row.id.clone();
-            path = path.child((index > 0).then(|| text("/").size(12).color(look.tertiary()))).child(
+            path = path.child(
                 button(
                     row()
                         .gap(4)
@@ -321,11 +458,11 @@ impl Page {
                         .child(look::page_icon(node, workspace.root(), 13., look))
                         .child(text(node.title()).size(12).color(look.secondary()).lines(1)),
                 )
-                .px(5)
-                .h(22)
-                .rounded(5)
+                .px(4)
+                .h(19)
+                .rounded(6)
                 .on_click(move |_: &mut Page, _, _| shell::open(to.clone())),
-            );
+            ).child(symbol("chevron.right").size(8).color(look.tertiary()));
         }
         Some(path)
     }
@@ -338,87 +475,33 @@ impl Page {
         }
         let rows = links.into_iter().map(|node| {
             let to = node.row.id.clone();
+            let icon = match &node.look.icon {
+                Some(own) => look::icon(own, workspace.root(), 14., look),
+                None => symbol("arrow.turn.down.right").size(12).color(look.secondary()),
+            };
             row()
-                .h(28)
-                .px(6)
-                .gap(7)
+                .h(27)
+                .px(4)
+                .gap(8)
                 .rounded(6)
                 .items_center()
+                .cursor(Cursor::Pointer)
                 .hover(move |node| node.bg(look.hover()))
-                .child(look::page_icon(node, workspace.root(), 15., look))
+                .child(icon)
                 .child(text(node.title()).size(13).color(look.label()).truncate())
                 .on_click(move |_: &mut Page, _, _| shell::open(to.clone()))
         });
-        let head = text("Linked From").size(11.5).weight(600).color(look.secondary()).pb(4);
-        Some(col().pt(14).pb(30).border_t(1, look.line()).child(head).children(rows))
+        let head = text("Linked From").size(11).weight(600).color(look.secondary()).pb(4);
+        Some(col().mt(16).pt(12).pb(48).border_t(1, look.line()).child(head).children(rows))
     }
 
     /// The bar for finding words in the page.
-    fn draw_find(&self, look: Look, cx: &mut Cx) -> Option<Node> {
-        let editor = self.editor?;
-        let find = editor.read(cx).find.as_ref()?;
-        let count = find.found.len();
-        let says = match (count, find.words.is_empty()) {
-            (_, true) => String::new(),
-            (0, _) => "None".to_owned(),
-            _ => format!("{} of {count}", find.shown + 1),
-        };
-        let words = ask::field(&find.words, "Find", "find", look)
-            .w(220)
-            .on_change(move |_: &mut Page, e, cx| editor.update(cx, |editor, cx| editor.find_words(e.text, cx)))
-            .on_key("enter", move |_: &mut Page, _, cx| editor.update(cx, |editor, cx| editor.find_step(true, cx)))
-            .on_key("shift-enter", move |_: &mut Page, _, cx| editor.update(cx, |editor, cx| editor.find_step(false, cx)))
-            .on_key("escape", move |_: &mut Page, _, cx| editor.update(cx, Editor::stop_finding));
-        let step = |sign: &str, says: &str, on: bool| {
-            look::small_button(sign, says, look)
-                .on_click(move |_: &mut Page, _, cx| editor.update(cx, |editor, cx| editor.find_step(on, cx)))
-        };
-        let first = row()
-            .h(30)
-            .gap(6)
-            .items_center()
-            .child(words)
-            .child(text(says).size(12).font(Font::TABULAR).color(look.secondary()).w(60))
-            .child(step("chevron.up", "Previous", false))
-            .child(step("chevron.down", "Next", true))
-            .child(
-                look::small_button("xmark", "Close", look)
-                    .on_click(move |_: &mut Page, _, cx| editor.update(cx, Editor::stop_finding)),
-            );
-        let replaces = find.replaces;
-        let second = replaces.then(|| {
-            let does = |says: &str, all: bool| {
-                button(text(says).size(12.5).color(look.label()))
-                    .px(10)
-                    .h(26)
-                    .rounded(7)
-                    .items_center()
-                    .bg(look.inset())
-                    .on_click(move |_: &mut Page, _, cx| editor.update(cx, |editor, cx| editor.replace_found(all, cx)))
-            };
-            let with = ask::field(&find.with, "Replace with", "replace", look).w(220).on_change(
-                move |_: &mut Page, e, cx| {
-                    let with = e.text.to_owned();
-                    editor.update(cx, |editor, _| {
-                        if let Some(find) = &mut editor.find {
-                            find.with = with;
-                        }
-                    });
-                },
-            );
-            row().h(30).gap(6).items_center().child(with).child(does("Replace", false)).child(does("All", true))
-        });
-        let height = if replaces { 82. } else { 46. };
-        let content = col().p(8).gap(6).child(first).child(second);
-        Some(look::floating(392., height, content).absolute().right(18).top(6))
-    }
-
     fn see(&mut self, cx: &mut Cx) {
         let Some(below) = cx.rect("below") else {
             return;
         };
         let scroll = cx.scroll("page");
-        let top = ((scroll.offset.y + shell::TOP - below.y) / STEP).floor() * STEP;
+        let top = ((scroll.offset.y - below.y) / STEP).floor() * STEP;
         let seen = (top, top + self.room.1 + STEP * 2.);
         if let Some(editor) = self.editor {
             editor.update_if(cx, |editor, _| std::mem::replace(&mut editor.seen, seen) != seen);
@@ -444,18 +527,18 @@ impl View for Page {
             self.saved = self.title.clone();
         }
         let wide = own.full_width || self.records.is_some();
-        let side = if self.room.0 < 560. { 24. } else { 64. };
+        let side = if self.records.is_some() { 32. } else if self.room.0 < 560. { 48. } else { 72. };
         let column = if wide { self.room.0 } else { self.room.0.min(WIDTH) };
         let room = (column - 2. * side).max(200.);
         let cover = self.draw_cover(look, &own, cx);
-        let (crumbs, find) = (self.draw_crumbs(look, cx), self.draw_find(look, cx));
+        let (crumbs, find) = (self.draw_crumbs(look, cx), self.editor.and_then(|editor| finding::draw(editor, self.room.0, look, cx)));
         let icon = own.icon.as_ref().map(|icon| {
             let root = self.library.read(cx).workspace.root().to_owned();
             col()
                 .key("icon-place")
-                .w(66)
-                .h(66)
-                .when(cover.is_some() && crumbs.is_none(), |node| node.mt(-40))
+                .w(64)
+                .h(60)
+                .when(cover.is_some(), |node| node.mt(-52))
                 .cursor(Cursor::Pointer)
                 .label("Change Icon")
                 .child(look::icon(icon, &root, 60., look))
@@ -472,12 +555,26 @@ impl View for Page {
             }
             _ => col(),
         };
+        // An icon reaches up into the cover, over where the path would be, which then goes below it. There is
+        // nothing left to add there.
+        let (path, extras) = match crumbs {
+            Some(crumbs) if cover.is_some() && icon.is_some() => (None, row().h(24).items_center().child(crumbs)),
+            crumbs => (crumbs, self.draw_extras(look, &own)),
+        };
+        let covered = cover.is_some();
+        // From here on the page is under the toolbar so far that it could not be read.
+        let end = match (covered, icon.is_some()) {
+            (true, _) => COVER - shell::top(),
+            (_, true) => 68.,
+            _ => HEAD,
+        };
         let head = col()
             .w(room)
+            .gap(4)
+            .pt(if covered { 14. } else { 8. })
             .on_hover(|this: &mut Page, e, _| this.near = e.value > 0.)
-            .child(crumbs)
-            .child(icon)
-            .child(self.draw_extras(look, &own))
+            .child(path)
+            .child(col().w(room).child(icon).child(extras))
             .child(self.draw_title(look, &own));
         let properties = self.draw_properties(look, room, cx);
         let backlinks = self.draw_backlinks(look, cx);
@@ -490,20 +587,40 @@ impl View for Page {
         let content = col()
             .key("page")
             .scroll_y()
-            .indicators()
             .size_full()
-            .on_scroll(|this: &mut Page, _, cx| this.see(cx))
+            .on_scroll(move |this: &mut Page, _, cx| {
+                this.see(cx);
+                scroll_bar::follow_page(cx);
+                shell::scrolled(end, cx);
+            })
+            .on_press(|this: &mut Page, e, cx| {
+                if let Some(editor) = this.editor {
+                    editor.update(cx, |editor, cx| editor.press_beside(e.window_pos, cx));
+                }
+            })
+            .on_drag(|this: &mut Page, e, cx| {
+                if let Some(editor) = this.editor {
+                    editor.update(cx, |editor, cx| editor.drag_band(e, cx));
+                }
+            })
+            .on_click(|this: &mut Page, _, cx| {
+                if let Some(editor) = this.editor {
+                    editor.update(cx, Editor::release_band);
+                }
+            })
+            .when(!covered, |node| node.pt(shell::top()))
             .child(cover)
             .child(
                 col()
                     .w_full()
                     .items_center()
                     .shrink(0.)
-                    .child(col().w(room).pt(6).child(head).child(properties).child(col().h(10)).child(
+                    .child(col().w(room).gap(8).child(head).child(properties).child(
                         col().key("below").w(room).child(below),
                     ).child(backlinks)),
             );
-        stack().size_full().child(content).child(find).on_drop(|this: &mut Page, e, cx| {
+        let bar = scroll_bar::beside_page(cx);
+        stack().size_full().child(content).child(bar).child(find).on_drop(|this: &mut Page, e, cx| {
             let files = (0..e.paths.len()).map(|index| PathBuf::from(&e.paths[index])).collect();
             if let Some(editor) = this.editor {
                 editor.update(cx, |editor, cx| editor.add_files(files, cx));

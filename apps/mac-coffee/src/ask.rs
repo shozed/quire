@@ -140,16 +140,6 @@ pub fn list(
     list.update(cx, |list, _| list.id = Some(id));
 }
 
-/// Asks for one of the pages.
-pub fn page(anchor: Rect, library: Entity<Library>, cx: &mut Cx, then: impl Fn(String, &mut Cx) + 'static) {
-    let find = move |typed: &str, cx: &mut Cx| pages(typed, library, cx);
-    list(anchor, Asks { hint: "Find a page", makes: None, several: false }, cx, find, move |picked, cx| {
-        if let Picked::One(id) = picked {
-            then(id, cx);
-        }
-    });
-}
-
 /// The pages whose titles have what was typed, those that begin with it first.
 pub fn pages(typed: &str, library: Entity<Library>, cx: &mut Cx) -> Vec<Choice> {
     let workspace = &library.read(cx).workspace;
@@ -253,9 +243,9 @@ fn list_node(count: usize, draw: impl Fn(&List, usize) -> Node + 'static) -> Nod
 }
 
 fn draw_choice(choice: &Choice, here: bool, look: Look) -> Node {
-    let (ink, faint) = if here { (Color::WHITE, Color::WHITE) } else { (look.label(), look.secondary()) };
+    let (ink, faint) = (look.label(), look.secondary());
     let name = match choice.color {
-        Some(color) => look::chip(&choice.title, color, if here { Look { dark: true, ..look } } else { look }),
+        Some(color) => look::chip(&choice.title, color, look),
         None => coffee::text(&choice.title).size(13).color(ink).truncate(),
     };
     row()
@@ -263,7 +253,7 @@ fn draw_choice(choice: &Choice, here: bool, look: Look) -> Node {
         .gap(8)
         .rounded(7)
         .items_center()
-        .when(here, |node| node.bg(look.accent))
+        .when(here, |node| node.bg(look.pressed()))
         .child((!choice.sign.is_empty()).then(|| look::sign(&choice.sign, 16., faint)))
         .child(name)
         .child(spacer())

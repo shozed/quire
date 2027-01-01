@@ -12,6 +12,7 @@ use quire_core::Color;
 use quire_core::date::DateFormat;
 use quire_core::keybinds::{Keybinds, System};
 use quire_core::kitty::Scheme;
+use quire_core::tabs::Place;
 use serde_json::{Map, Value as Json, json};
 
 /// Behind code within a line.
@@ -21,6 +22,97 @@ pub enum Fill {
     Usual,
     Nothing,
     Of(Color),
+}
+
+/// How large buttons look.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TileStyle {
+    /// Grey, with their colour behind the icon. The one that is open is filled with it.
+    Cards,
+    /// All filled with their colour.
+    #[default]
+    Colored,
+}
+
+impl TileStyle {
+    pub const ALL: [Self; 2] = [Self::Cards, Self::Colored];
+
+    /// What it is called in files.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cards => "cards",
+            Self::Colored => "colored",
+        }
+    }
+
+    /// What people read.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cards => "Cards",
+            Self::Colored => "Coloured",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tiles {
+    pub home: bool,
+    pub calendar: bool,
+    pub tasks: bool,
+    /// Whether the buttons for Home, the calendar and the tasks are large.
+    pub overviews: bool,
+    pub favorites: bool,
+    pub style: TileStyle,
+    /// Whether they say how much there is.
+    pub counts: bool,
+    /// Whether that of Home says what comes up next.
+    pub next: bool,
+}
+
+impl Default for Tiles {
+    fn default() -> Self {
+        Self {
+            home: false,
+            calendar: true,
+            tasks: true,
+            overviews: false,
+            favorites: false,
+            style: TileStyle::default(),
+            counts: true,
+            next: true,
+        }
+    }
+}
+
+impl Tiles {
+    /// Whether any of the places has not been turned off.
+    pub fn has_any(self) -> bool {
+        self.home || self.calendar || self.tasks
+    }
+
+    /// Whether a place has not been turned off.
+    pub fn has(self, place: &Place) -> bool {
+        match place {
+            Place::Home => self.home,
+            Place::Calendar => self.calendar,
+            Place::Tasks => self.tasks,
+            _ => true,
+        }
+    }
+
+    /// Whether there is one that says what comes up next.
+    pub fn has_next(self) -> bool {
+        self.overviews && self.home && self.next
+    }
+
+    /// Whether there are large buttons for Home, the calendar and the tasks, or for one of them.
+    pub fn has_large(self) -> bool {
+        self.overviews && self.has_any()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,9 +127,7 @@ pub struct Prefs {
     pub colors: [[Option<String>; Color::ALL.len()]; 2],
     pub dates: DateFormat,
     pub opens_home: bool,
-    pub home: bool,
-    pub calendar: bool,
-    pub tasks: bool,
+    pub tiles: Tiles,
     pub spelling: bool,
     pub keybinds: Keybinds,
     /// All there was in the file, so that nothing is lost that is not known here.
@@ -81,9 +171,16 @@ impl Prefs {
             }),
             dates: text("date_format").and_then(DateFormat::parse).unwrap_or_default(),
             opens_home: text("open_with") == Some("home"),
-            home: flag("home", false),
-            calendar: flag("calendar", true),
-            tasks: flag("tasks", true),
+            tiles: Tiles {
+                home: flag("home", false),
+                calendar: flag("calendar", true),
+                tasks: flag("tasks", true),
+                overviews: flag("large_overviews", false),
+                favorites: flag("large_favorites", false),
+                style: text("large_style").and_then(TileStyle::parse).unwrap_or_default(),
+                counts: flag("large_counts", true),
+                next: flag("large_next", true),
+            },
             spelling: flag("spelling", true),
             keybinds: Keybinds::read(&json["shortcuts"], System::HERE).keybinds,
             rest: json.as_object().cloned().unwrap_or_default(),
@@ -109,9 +206,14 @@ impl Prefs {
         }
         json["date_format"] = json!(self.dates.name());
         json["open_with"] = json!(if self.opens_home { "home" } else { "last" });
-        json["home"] = json!(self.home);
-        json["calendar"] = json!(self.calendar);
-        json["tasks"] = json!(self.tasks);
+        json["home"] = json!(self.tiles.home);
+        json["calendar"] = json!(self.tiles.calendar);
+        json["tasks"] = json!(self.tiles.tasks);
+        json["large_overviews"] = json!(self.tiles.overviews);
+        json["large_favorites"] = json!(self.tiles.favorites);
+        json["large_style"] = json!(self.tiles.style.name());
+        json["large_counts"] = json!(self.tiles.counts);
+        json["large_next"] = json!(self.tiles.next);
         json["spelling"] = json!(self.spelling);
         json["shortcuts"] = self.keybinds.write();
         json
@@ -248,7 +350,7 @@ mod tests {
 
     #[test]
     fn what_is_not_known_here_stays() {
-        let prefs = Prefs::read(&json!({"large_counts": false}));
-        assert_eq!(prefs.write()["large_counts"], json!(false));
+        let prefs = Prefs::read(&json!({"split_width": 0.4}));
+        assert_eq!(prefs.write()["split_width"], json!(0.4));
     }
 }

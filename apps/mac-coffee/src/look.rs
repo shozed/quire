@@ -9,6 +9,7 @@ use quire_core::Color as Ink;
 use quire_core::icon::Symbol;
 use quire_core::store::{Node as Page, Typeface};
 
+use crate::colors::{self, System};
 use crate::prefs::{self, Fill};
 
 pub const BODY: f32 = 15.;
@@ -18,83 +19,76 @@ pub const BODY: f32 = 15.;
 pub struct Look {
     pub dark: bool,
     pub accent: Color,
+    /// Whether the window is the one in use.
+    pub key: bool,
 }
 
 impl Look {
     pub fn of(cx: &mut Cx) -> Self {
-        Self { dark: cx.is_dark(), accent: cx.accent_color() }
+        let dark = cx.is_dark();
+        Self { dark, accent: colors::resolve(System::Accent, dark), key: cx.is_key_window() }
     }
 
-    fn either(self, light: u32, dark: u32) -> Color {
-        rgba(if self.dark { dark } else { light })
+    fn system(self, which: System) -> Color {
+        colors::resolve(which, self.dark)
     }
 
     pub fn label(self) -> Color {
-        self.either(0x000000d9, 0xffffffd9)
+        self.system(System::Label)
     }
 
     pub fn secondary(self) -> Color {
-        self.either(0x0000007f, 0xffffff8c)
+        self.system(System::Secondary)
     }
 
     pub fn tertiary(self) -> Color {
-        self.either(0x00000042, 0xffffff40)
+        self.system(System::Tertiary)
     }
 
     pub fn line(self) -> Color {
-        self.either(0x0000001a, 0xffffff1a)
+        self.system(System::Separator)
     }
 
     /// What a page is written on.
     pub fn paper(self) -> Color {
-        self.either(0xffffffff, 0x1e1e1eff)
+        self.system(System::Paper)
     }
 
-    /// What lies over a page, such as a card.
+    /// What lies over a page, which in the dark is a little lighter than it.
     pub fn raised(self) -> Color {
-        self.either(0xffffffff, 0x2a2a2cff)
+        let paper = self.paper();
+        if paper.r + paper.g + paper.b > 1.5 {
+            return paper;
+        }
+        Color { r: paper.r + 0.045, g: paper.g + 0.045, b: paper.b + 0.045, a: paper.a }
     }
 
+    /// Behind what the pointer is over.
     pub fn hover(self) -> Color {
-        self.either(0x0000000f, 0xffffff12)
+        faint(self.label(), 0.06)
     }
 
     /// What is chosen in a list, or held down.
     pub fn pressed(self) -> Color {
-        self.either(0x0000001a, 0xffffff1f)
+        faint(self.label(), 0.12)
     }
 
     /// Behind code, callouts and other blocks set apart from the text.
     pub fn inset(self) -> Color {
-        self.either(0x0000000d, 0xffffff0f)
+        faint(self.label(), 0.05)
     }
 
     pub fn selection(self) -> Color {
-        self.accent.alpha(if self.dark { 0.45 } else { 0.28 })
+        self.system(System::Selection)
     }
 
-    /// What went wrong, is late, or is today.
+    /// What went wrong, is late, or is today. It stays red, whatever people have for red.
     pub fn alarm(self) -> Color {
-        self.either(0xff383cff, 0xff4245ff)
+        self.system(System::Ink(Ink::Red))
     }
 
     pub fn ink(self, color: Ink) -> Color {
-        let own = &prefs::get().colors[usize::from(self.dark)][color as usize];
-        if let Some(own) = own.as_deref().and_then(Color::parse_hex) {
-            return own;
-        }
-        let (light, dark) = match color {
-            Ink::Gray => (0x8e8e93ff, 0x98989dff),
-            Ink::Brown => (0xac7f5eff, 0xb78a66ff),
-            Ink::Orange => (0xff8d28ff, 0xff9230ff),
-            Ink::Yellow => (0xe6b400ff, 0xffd600ff),
-            Ink::Green => (0x34c759ff, 0x30d158ff),
-            Ink::Blue => (0x0088ffff, 0x0091ffff),
-            Ink::Purple => (0xcb30e0ff, 0xdb34f2ff),
-            Ink::Pink => (0xff2d55ff, 0xff375fff),
-            Ink::Red => (0xff383cff, 0xff4245ff),
-        };
-        self.either(light, dark)
+        colors::ink(color, self.dark)
     }
 
     pub fn wash(self, color: Ink) -> Color {
@@ -114,6 +108,11 @@ impl Look {
     }
 }
 
+/// As much of a colour as is given, of what there is of it.
+pub fn faint(color: Color, much: f32) -> Color {
+    color.alpha(color.a * much)
+}
+
 /// Puts the app in light or in dark, or as the system is.
 pub fn dress() {
     let Some(main) = MainThreadMarker::new() else {
@@ -127,13 +126,29 @@ pub fn dress() {
     NSApplication::sharedApplication(main).setAppearance(appearance.as_deref());
 }
 
+/// New York. The system has it for all apps, but under its own name it is only there for those who have
+/// installed it themselves.
+const SERIF: &str = ".AppleSystemUIFontSerif";
+const MONO: &str = "Menlo";
+
+/// The name of the family that a font was made from, unless it is the system's.
+pub fn family(font: Font) -> Option<String> {
+    let typeface = Typeface::ALL.into_iter().find(|typeface| self::font(*typeface) == font)?;
+    let own = prefs::get().fonts[typeface as usize].clone();
+    own.or(match typeface {
+        Typeface::System => None,
+        Typeface::Serif => Some(SERIF.to_owned()),
+        Typeface::Mono => Some(MONO.to_owned()),
+    })
+}
+
 pub fn font(typeface: Typeface) -> Font {
     let own = &prefs::get().fonts[typeface as usize];
     match (own, typeface) {
         (Some(family), _) => Font::family(family.as_str()),
         (None, Typeface::System) => Font::SYSTEM,
-        (None, Typeface::Serif) => Font::family("New York"),
-        (None, Typeface::Mono) => Font::family("Menlo"),
+        (None, Typeface::Serif) => Font::family(SERIF),
+        (None, Typeface::Mono) => Font::family(MONO),
     }
 }
 
@@ -150,14 +165,47 @@ pub fn icon(icon: &str, root: &Path, side: f32, look: Look) -> Node {
     row().w(side).h(side).shrink(0.).items_center().justify_center().child(shape)
 }
 
+/// The colours there are, and none. `current` has a tick.
+pub fn colors_menu<V: 'static>(
+    name: &str,
+    current: Option<(&Entity<V>, Option<Ink>)>,
+    set: impl Fn(&mut V, Option<Ink>, &mut Cx) + Copy + 'static,
+) -> Menu {
+    let ticked = |menu: Menu, color: Option<Ink>| match current {
+        Some((view, own)) => menu.checked(view, move |_: &V| own == color),
+        None => menu,
+    };
+    let none = ticked(Menu::new(name).action("Default", move |this: &mut V, _, cx| set(this, None, cx)), None);
+    Ink::ALL.into_iter().fold(none, |menu, color| {
+        let menu = menu.action(color.label(), move |this: &mut V, _, cx| set(this, Some(color), cx));
+        ticked(menu.icon_pixels(&dot(color)), Some(color))
+    })
+}
+
+/// A dot of a colour, for menus, which are made before it is known whether they are light or dark.
+pub fn dot(color: Ink) -> Pixels {
+    const SIDE: u32 = 24;
+    let ink = colors::ink(color, false);
+    let middle = SIDE as f32 / 2.;
+    let mut data = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for (y, x) in (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (y, x))) {
+        let far = (x as f32 + 0.5 - middle).hypot(y as f32 + 0.5 - middle);
+        let much = (middle - 1. - far).clamp(0., 1.);
+        data.extend([ink.b, ink.g, ink.r, 1.].map(|part| (part * much * 255.).round() as u8));
+    }
+    Pixels::new(SIDE, SIDE, 2., data)
+}
+
 /// The icon of a page in a list, or the symbol that stands for one.
 pub fn page_icon(page: &Page, root: &Path, side: f32, look: Look) -> Node {
-    match &page.look.icon {
+    small_icon(page.look.icon.as_deref(), page.is_database(), root, side, look)
+}
+
+/// The same for one of which only this is known.
+pub fn small_icon(own: Option<&str>, database: bool, root: &Path, side: f32, look: Look) -> Node {
+    match own {
         Some(own) => icon(own, root, side, look),
-        None => {
-            let name = if page.is_database() { "tablecells" } else { "doc.text" };
-            sign(name, side, look.secondary())
-        }
+        None => sign(if database { "tablecells" } else { "doc.text" }, side, look.secondary()),
     }
 }
 
@@ -169,7 +217,7 @@ pub fn sign(name: &str, side: f32, color: Color) -> Node {
 
 /// A small button with nothing but a symbol, and what it says to those who hover or cannot see it.
 pub fn small_button(name: &str, says: &str, look: Look) -> Node {
-    button(sign(name, 16., look.secondary()))
+    button(sign(name, 15., look.secondary()))
         .shrink(0.)
         .p(4)
         .rounded(6)
@@ -191,28 +239,71 @@ pub fn chip(says: &str, color: Option<Ink>, look: Look) -> Node {
         .child(text(says).size(12.5).color(look.label()).lines(1))
 }
 
+/// What a page or an entry is made with, in the accent colour.
+pub fn new_button(look: Look) -> Node {
+    button(text("New").size(13).weight(500).color(Color::WHITE))
+        .shrink(0.)
+        .px(11)
+        .h(28)
+        .rounded_full()
+        .items_center()
+        .bg(look.accent)
+        .hover(move |node| node.bg(look.accent.alpha(0.88)))
+        .label("New")
+}
+
+/// The same with a second half, for what else it could be made from: what the first does, and the second.
+pub fn new_halves(look: Look) -> (Node, Node) {
+    let over = |node: Node| node.hover(move |node| node.bg(look.accent.alpha(0.88)));
+    let new = button(text("New").size(13).weight(500).color(Color::WHITE)).h(28).pl(12).pr(7).items_center();
+    let arrow = button(symbol("chevron.down").size(9).color(Color::WHITE)).h(28).pl(6).pr(9).items_center();
+    // Each half has its own round end, as that of the whole does not cut it off.
+    let new = over(new.bg(look.accent).corners(14., 0., 0., 14.)).label("New");
+    (new, over(arrow.bg(look.accent).corners(0., 14., 14., 0.)).label("New from a Template").key("new-from"))
+}
+
 /// A line of a menu that floats over the page.
 pub fn menu_row(name: &str, says: &str, chosen: bool, look: Look) -> Node {
-    let (ink, faint) = if chosen { (Color::WHITE, Color::WHITE) } else { (look.label(), look.secondary()) };
+    pick_row(sign(name, 16., if chosen { Color::WHITE } else { look.label() }), says, "", chosen, look)
+}
+
+/// The same with any icon, and with more about it at its end.
+pub fn pick_row(icon: Node, says: &str, detail: &str, chosen: bool, look: Look) -> Node {
+    let (strong, faint) = match chosen {
+        true => (Color::WHITE, Color::WHITE.alpha(0.75)),
+        false => (look.label(), look.tertiary()),
+    };
     row()
-        .h(26)
-        .px(8)
-        .gap(8)
-        .rounded(7)
+        .h(24)
+        .px(9)
+        .gap(7)
+        .rounded(8)
         .items_center()
         .when(chosen, |node| node.bg(look.accent))
-        .child(sign(name, 16., faint))
-        .child(text(says).size(13).color(ink).lines(1))
+        .child(icon)
+        .child(text(says).size(13).color(strong).grow().truncate())
+        .child((!detail.is_empty()).then(|| text(detail).size(13).color(faint).lines(1).shrink(0.)))
 }
 
 /// Something that floats: glass with its content over it.
-pub fn floating(width: f32, height: f32, content: Node) -> Node {
+pub fn floating(corner: f32, width: f32, height: f32, content: Node) -> Node {
     stack()
         .w(width)
         .h(height)
         .opaque()
-        .child(native::glass(14.).w(width).h(height))
+        .child(native::glass(corner).w(width).h(height))
         .child(content.w(width).h(height).above_native())
+}
+
+/// What lies over a page without being glass.
+pub fn card(content: Node, look: Look) -> Node {
+    let shadow = Shadow { x: 0., y: 8., blur: 28., spread: 0., color: Color::BLACK.alpha(0.2) };
+    content
+        .opaque()
+        .rounded(13)
+        .bg(look.raised())
+        .border(1, look.line())
+        .shadow(shadow)
 }
 
 /// A picture or a colour that fills a band.

@@ -1,14 +1,16 @@
 //! A database: its views as a table, a board, a list, cards, a month and a line of time.
 
 use chrono::{Datelike, Days, NaiveDate};
+use coffee::pasteboard::{self, Item};
 use coffee::*;
 use quire_core::Color as Ink;
 use quire_core::database::{
     Calculation, Choice, Database, Filter, Group, Layout, NumberFormat, Property, PropertyKind, Row, Sort, Test, Value,
     View as Shown, operands, value_of,
 };
+use quire_core::date::{Remind, Repeat};
 use quire_core::html::plain_value;
-use quire_core::store::Workspace;
+use quire_core::store::{Node as Page, Workspace};
 use quire_core::tabs::Place;
 
 use crate::ask::{self, Asks, Picked};
@@ -114,6 +116,48 @@ fn turn(property: &mut Property, mut kind: PropertyKind) {
 }
 
 /// What a new row has to have, so that the filter of the view shows it.
+/// When to be told of an entry.
+fn remind_menu(row: &str, now: Option<Remind>, timed: bool, cx: &mut Cx) -> Menu {
+    let usual = Remind::usual(timed);
+    let own = now.filter(|now| !usual.contains(now));
+    let all = usual.iter().copied().chain(own).map(|remind| (Some(remind), remind.label(timed)));
+    pick_menu("Remind Me", now, all, cx, {
+        let row = row.to_owned();
+        move |workspace, remind| workspace.set_remind(&row, remind)
+    })
+}
+
+/// How often an entry comes round again.
+fn repeat_menu(row: &str, now: Option<Repeat>, cx: &mut Cx) -> Menu {
+    // One that was written into the file by hand is there as well.
+    let own = now.filter(|now| !Repeat::USUAL.contains(now));
+    let all = Repeat::USUAL.into_iter().chain(own).map(|repeat| (Some(repeat), repeat.label().to_string()));
+    pick_menu("Repeat", now, all, cx, {
+        let row = row.to_owned();
+        move |workspace, repeat| workspace.set_repeat(&row, repeat)
+    })
+}
+
+/// One of several, or never, with a tick at the one that it is.
+fn pick_menu<T: Copy + PartialEq + 'static>(
+    name: &str,
+    now: Option<T>,
+    all: impl Iterator<Item = (Option<T>, String)>,
+    cx: &mut Cx,
+    set: impl Fn(&mut Workspace, Option<T>) -> std::io::Result<()> + Clone + 'static,
+) -> Menu {
+    let me: Entity<Records> = cx.entity();
+    let line = |menu: Menu, one: Option<T>, says: &str| {
+        let set = set.clone();
+        let menu = menu.action(says, move |this: &mut Records, _, cx| {
+            this.attempt("change when it is due", cx, |workspace| set(workspace, one));
+        });
+        menu.checked(&me, move |_: &Records| now == one)
+    };
+    let menu = line(Menu::new(name), None, "Never").separator();
+    all.fold(menu, |menu, (one, says)| line(menu, one, &says))
+}
+
 fn asked_for(database: &Database, view: &Shown) -> Vec<(String, Value)> {
     let Filter::All(rules) = &view.filter else {
         return Vec::new();
@@ -239,11 +283,7 @@ impl Records {
         let Some(id) = made else {
             return;
         };
-        self.limit = self.limit.max(FIRST) + 1;
-        match data.title().filter(|_| view.layout == Layout::Table) {
-            Some(title) => cells::edit(self.at(&id, &title.id), cx),
-            None => shell::open(id),
-        }
+        self.begin(id, &data, view.layout, cx);
     }
 
     // ------------------------------------------------------------ menus
@@ -685,33 +725,89 @@ impl Records {
     }
 
     fn row_menu(&mut self, id: String, at: Rect, cx: &mut Cx) {
-        let own = id.clone();
-        let to = id.clone();
-        let is_page = self.library.read(cx).workspace.node(&id).is_some();
-        if !is_page {
+        let (Some(data), Some(view)) = (self.data(cx), self.shown(cx)) else {
             return;
-        }
-        let menu = Menu::new("")
-            .action("Open", move |_: &mut Records, _, _| shell::open(own.clone()))
-            .icon("arrow.up.right")
+        };
+        let workspace = &self.library.read(cx).workspace;
+        let Some(node) = workspace.node(&id) else {
+            // One that is another file than a note.
+            let file = workspace.root().join(id.split_once(':').map_or(&*id, |(_, path)| path));
+            if file.is_file() {
+                let shown = file.clone();
+                let menu = Menu::new("")
+                    .action("Show in Finder", move |_: &mut Records, _, _| shell::reveal(&shown))
+                    .icon("folder");
+                cx.pop_up_menu(menu, at, None);
+            }
+            return;
+        };
+        let link = format!("[{}](page:{id})", node.title());
+        let link = workspace.markdown_of(None, &link);
+        let file = workspace.file(&id);
+        let (repeat, remind) = (node.row.repeat, node.row.remind);
+        let day = data.day_property().filter(|day| day.kind == PropertyKind::Date);
+        let date = day.and_then(|day| node.row.values.get(&day.id)?.date());
+        let timed = date.is_some_and(|date| date.start.time.is_some());
+        let doable = day.is_some() && data.done_property().is_some();
+        let own = || id.clone();
+        let (open, tab, below, copy, template, bin) = (own(), own(), own(), own(), own(), own());
+        let mut menu = Menu::new("")
+            .action("Open", move |_: &mut Records, _, _| shell::open(open.clone()))
+            .icon("arrow.up.left.and.arrow.down.right")
             .action("Open in New Tab", move |_: &mut Records, _, _| {
-                let id = to.clone();
+                let id = tab.clone();
                 shell::later(move |shell, _| shell.open_behind(Place::Page(id)));
             })
-            .icon("plus.rectangle.on.rectangle")
-            .separator()
-            .action("Duplicate", {
-                let id = id.clone();
-                move |this: &mut Records, _, cx| {
-                    this.attempt("duplicate the page", cx, |workspace| workspace.duplicate(&id));
-                }
+            .icon("plus.rectangle.on.rectangle");
+        if view.layout == Layout::Table && view.sorts.is_empty() && !data.gathers {
+            menu = menu
+                .action("Insert Below", move |this: &mut Records, _, cx| this.insert_below(&below, cx))
+                .icon("arrow.down.to.line");
+        }
+        menu = menu
+            .action("Duplicate", move |this: &mut Records, _, cx| {
+                this.attempt("copy the page", cx, |workspace| workspace.duplicate(&copy));
             })
             .icon("plus.square.on.square")
+            .action("Copy Link", move |_: &mut Records, _, _| {
+                pasteboard::general().set(&[Item::Text(&link)]);
+            })
+            .icon("link");
+        menu = match file.filter(|_| data.gathers) {
+            Some(file) => menu.action("Show in Finder", move |_: &mut Records, _, _| shell::reveal(&file)).icon("folder"),
+            None => menu
+                .action("Use as Template", move |this: &mut Records, _, cx| this.set_template(&template, true, cx))
+                .icon("doc.on.doc"),
+        };
+        if day.is_some() {
+            menu = menu.separator().submenu(remind_menu(&id, remind, timed, cx)).icon("bell");
+            if doable {
+                menu = menu.submenu(repeat_menu(&id, repeat, cx)).icon("repeat");
+            }
+        }
+        let menu = menu
+            .separator()
             .action("Move to Bin", move |this: &mut Records, _, cx| {
-                this.attempt("move the page to the Bin", cx, |workspace| workspace.move_to_trash(&id));
+                this.attempt("move the page to the Bin", cx, |workspace| workspace.move_to_trash(&bin));
             })
             .icon("trash");
         cx.pop_up_menu(menu, at, None);
+    }
+
+    fn insert_below(&mut self, row: &str, cx: &mut Cx) {
+        let Some(data) = self.data(cx) else {
+            return;
+        };
+        let database = self.database.clone();
+        let made = self.attempt("make a page", cx, |workspace| {
+            let new = workspace.add_page(Some(&database), "")?;
+            let at = workspace.all_rows(&database).position(|other| other.id == row);
+            workspace.move_to(&new, Some(&database), at.map_or(0, |at| at + 1))?;
+            Ok(new)
+        });
+        if let Some(id) = made {
+            self.begin(id, &data, Layout::Table, cx);
+        }
     }
 
     fn ask_rules(&mut self, sorts: bool, cx: &mut Cx) {
@@ -814,11 +910,11 @@ impl Records {
                     row()
                         .gap(5)
                         .items_center()
-                        .child(look::sign(one.layout.symbol(), 15., if on { look.accent } else { look.secondary() }))
+                        .child(look::sign(one.layout.symbol(), 15., if on { look.label() } else { look.secondary() }))
                         .child(
                             text(&one.name)
                                 .size(13)
-                                .weight(if on { 600 } else { 400 })
+                                .weight(if on { 500 } else { 400 })
                                 .color(if on { look.label() } else { look.secondary() })
                                 .lines(1),
                         ),
@@ -846,11 +942,9 @@ impl Records {
                 }),
             );
         }
-        if !fixed {
-            tabs = tabs.child(
-                look::small_button("plus", "New View", look).on_click(|this: &mut Records, _, cx| this.new_view(cx)),
-            );
-        }
+        let add = (!fixed).then(|| {
+            look::small_button("plus", "New View", look).on_click(|this: &mut Records, _, cx| this.new_view(cx))
+        });
         let mut bar = row()
             .key(format!("bar-{}", self.database))
             .w(self.width)
@@ -858,6 +952,7 @@ impl Records {
             .gap(2)
             .items_center()
             .child(tabs)
+            .child(add)
             .child(spacer());
         if let Some(typed) = &self.search {
             bar = bar.child(
@@ -893,23 +988,95 @@ impl Records {
             button_of("slider.horizontal.3", "Properties", false, look)
                 .on_click(|this: &mut Records, _, cx| this.properties_menu(cx)),
         )
-        .child(
-            button(text("New").size(12.5).weight(600).color(Color::WHITE))
-                .shrink(0.)
-                .ml(6)
-                .px(12)
-                .h(26)
-                .rounded_full()
-                .items_center()
-                .bg(look.accent)
-                .on_click(|this: &mut Records, _, cx| this.add(Vec::new(), cx)),
-        )
+        .child(self.draw_new_button(data, look))
+    }
+
+    /// Templates are of a database with pages of its own.
+    fn draw_new_button(&self, data: &Database, look: Look) -> Node {
+        if data.gathers {
+            return look::new_button(look).ml(6).on_click(|this: &mut Records, _, cx| this.add(Vec::new(), cx));
+        }
+        let (new, arrow) = look::new_halves(look);
+        let line = col().w(1).h(28).bg(look.accent).child(col().w(1).h(16).mt(6).bg(Color::WHITE.alpha(0.35)));
+        row()
+            .ml(6)
+            .shrink(0.)
+            .child(new.on_click(|this: &mut Records, _, cx| this.add(Vec::new(), cx)))
+            .child(line)
+            .child(arrow.on_click(|this: &mut Records, _, cx| this.template_menu(cx)))
+    }
+
+    /// What there is to make an entry from.
+    fn template_menu(&mut self, cx: &mut Cx) {
+        let workspace = &self.library.read(cx).workspace;
+        let own = |node: &&Page| (node.row.id.clone(), node.title().to_owned());
+        let all: Vec<(String, String)> = workspace.templates(Some(&self.database)).iter().map(own).collect();
+        let mut menu = Menu::new("").action("Empty Page", |this: &mut Records, _, cx| this.add(Vec::new(), cx)).icon("doc");
+        let (mut edit, mut drop) = (Menu::new("Edit Template"), Menu::new("Make an Ordinary Page"));
+        for (id, title) in &all {
+            let (from, open, other) = (id.clone(), id.clone(), id.clone());
+            menu = menu.action(title, move |this: &mut Records, _, cx| this.add_like(&from, cx)).icon("doc.on.doc");
+            edit = edit.action(title, move |_: &mut Records, _, _| shell::open(open.clone()));
+            drop = drop.action(title, move |this: &mut Records, _, cx| this.set_template(&other, false, cx));
+        }
+        menu = menu.separator().action("New Template", |this: &mut Records, _, cx| {
+            let made = this.attempt("make a template", cx, |workspace| {
+                let id = workspace.add_page(Some(&this.database), "")?;
+                workspace.set_template(&id, true)?;
+                Ok(id)
+            });
+            if let Some(id) = made {
+                shell::open(id);
+            }
+        });
+        menu = menu.icon("plus");
+        if !all.is_empty() {
+            menu = menu.submenu(edit).icon("pencil").submenu(drop).icon("arrow.uturn.backward");
+        }
+        let place = cx.anchor("new-from").map(|button| Rect::new(button.x, button.y + button.h + 4., 0., 0.));
+        match place {
+            Some(place) => cx.pop_up_menu(menu, place, None),
+            None => cx.context_menu(menu),
+        }
+    }
+
+    fn set_template(&mut self, id: &str, on: bool, cx: &mut Cx) {
+        self.attempt("remember the template", cx, |workspace| workspace.set_template(id, on));
+    }
+
+    /// Makes an entry from a template that the view will show.
+    fn add_like(&mut self, template: &str, cx: &mut Cx) {
+        let (Some(data), Some(view)) = (self.data(cx), self.shown(cx)) else {
+            return;
+        };
+        let values = asked_for(&data, &view);
+        let made = self.attempt("make a page", cx, |workspace| {
+            let id = workspace.make_from(template)?;
+            if !values.is_empty() {
+                workspace.update(&id, |node| node.row.values.extend(values))?;
+            }
+            Ok(id)
+        });
+        if let Some(id) = made {
+            self.begin(id, &data, view.layout, cx);
+        }
+    }
+
+    /// Writes the name of a new entry where there is a table, and opens it where there is none.
+    fn begin(&mut self, id: String, data: &Database, layout: Layout, cx: &mut Cx) {
+        self.limit = self.limit.max(FIRST) + 1;
+        match data.title().filter(|_| layout == Layout::Table) {
+            Some(title) => cells::edit(self.at(&id, &title.id), cx),
+            None => shell::open(id),
+        }
     }
 
     fn icon_of(&self, row: &Row, workspace: &Workspace, look: Look) -> Node {
         match workspace.node(&row.id) {
-            Some(node) => look::page_icon(node, workspace.root(), 16., look),
-            None => look::sign("doc", 16., look.secondary()),
+            Some(node) if node.look.icon.is_some() => look::page_icon(node, workspace.root(), 16., look),
+            // A sheet with lines on it, if there is something on the page.
+            Some(node) if !node.body.trim().is_empty() => look::sign("doc.text", 16., look.tertiary()),
+            _ => look::sign("doc", 16., look.tertiary()),
         }
     }
 
@@ -932,8 +1099,7 @@ impl Records {
         }
         let shown = match title {
             true => text(title_of(row_of))
-                .size(13.5)
-                .weight(500)
+                .size(13)
                 .color(if row_of.title.is_empty() { look.tertiary() } else { look.label() })
                 .grow()
                 .truncate(),

@@ -6,11 +6,16 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
+use std::rc::Rc;
 
 use coffee::*;
-use objc2::{AnyThread, MainThreadMarker};
-use objc2_app_kit::{NSAttributedStringNSStringDrawing, NSFont, NSFontAttributeName, NSFontManager, NSFontTraitMask};
-use objc2_foundation::{NSMutableAttributedString, NSRange, NSString};
+use objc2::AnyThread;
+use objc2_app_kit::{
+    NSAttributedStringNSStringDrawing, NSFont, NSFontAttributeName, NSFontDescriptor, NSFontDescriptorSymbolicTraits,
+    NSFontFamilyAttribute,
+};
+use objc2_foundation::{NSDictionary, NSMutableAttributedString, NSRange, NSString};
 use quire_core::marks::Mark;
 use quire_core::{RichText, Style};
 use unicode_segmentation::UnicodeSegmentation;
@@ -43,11 +48,22 @@ impl Face {
     fn of(&self, style: &Style) -> (Font, f32, u16) {
         let weight = if style.bold { self.weight.max(700) } else { self.weight };
         if style.code || style.math {
-            (look::font(quire_core::store::Typeface::Mono), self.size * 0.9, weight)
+            (look::font(quire_core::store::Typeface::Mono), self.size, weight)
         } else {
             (self.font, self.size, weight)
         }
     }
+}
+
+/// The icon of a page before a link to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    /// Where the link starts in the text.
+    pub at: usize,
+    /// The page's own icon, if it has one.
+    pub icon: Option<String>,
+    pub database: bool,
+    pub root: Rc<Path>,
 }
 
 /// Text that is drawn as one.
@@ -59,9 +75,23 @@ struct Piece {
     style: Style,
     mark: bool,
     equation: Option<Drawn>,
+    badge: Option<Badge>,
     x: f32,
     width: f32,
 }
+
+impl Piece {
+    /// Whether there is something else than text, which a caret can only be before or behind.
+    fn is_picture(&self) -> bool {
+        self.equation.is_some() || self.badge.is_some()
+    }
+}
+
+/// How large an icon is beside text, in parts of that.
+const BADGE: f32 = 1.15;
+
+/// How far text stands above the middle of its line, in the same.
+const RISE: f32 = 0.37;
 
 #[derive(Clone, Debug, Default)]
 struct Line {
@@ -77,14 +107,15 @@ pub struct Flow {
     lines: Vec<Line>,
     face: Face,
     pub height: f32,
+    width: f32,
     length: usize,
 }
 
 /// How wide a piece of text is, with the space at its end, which Coffee does not count.
 fn advance(shown: &str, face: &Face, style: &Style) -> f32 {
     let (font, size, weight) = face.of(style);
-    if style.italic {
-        return italic(shown, size, weight);
+    if style.italic || style.math {
+        return italic(shown, font, size, weight);
     }
     let measure = |shown: &str| text_advance(shown, size, weight, font);
     if shown.ends_with(char::is_whitespace) {
@@ -95,23 +126,31 @@ fn advance(shown: &str, face: &Face, style: &Style) -> f32 {
 }
 
 /// The same for slanted letters, which Coffee can draw but does not measure.
-fn italic(shown: &str, size: f32, weight: u16) -> f32 {
+fn italic(shown: &str, font: Font, size: f32, weight: u16) -> f32 {
     thread_local! {
-        static KNOWN: RefCell<HashMap<(String, u32, u16), f32>> = RefCell::default();
+        static KNOWN: RefCell<HashMap<(String, Option<String>, u32, u16), f32>> = RefCell::default();
     }
-    let key = (shown.to_owned(), size.to_bits(), weight);
+    let family = look::family(font);
+    let key = (shown.to_owned(), family.clone(), size.to_bits(), weight);
     if let Some(known) = KNOWN.with_borrow(|known| known.get(&key).copied()) {
         return known;
     }
-    let Some(main) = MainThreadMarker::new() else {
-        return 0.;
-    };
     let plain = match weight {
         600.. => NSFont::boldSystemFontOfSize(size.into()),
         _ => NSFont::systemFontOfSize(size.into()),
     };
-    let slanted = NSFontManager::sharedFontManager(main)
-        .convertFont_toHaveTrait(&plain, NSFontTraitMask::ItalicFontMask);
+    let own = family.map(|family| {
+        let family = NSString::from_str(&family);
+        // SAFETY: The value is what the attribute is for, here and below.
+        let named = NSDictionary::from_slices(&[unsafe { NSFontFamilyAttribute }], &[family.as_ref()]);
+        unsafe { NSFontDescriptor::fontDescriptorWithFontAttributes(Some(&named)) }
+    });
+    let mut traits = NSFontDescriptorSymbolicTraits::TraitItalic;
+    if weight >= 600 {
+        traits |= NSFontDescriptorSymbolicTraits::TraitBold;
+    }
+    let slanted = own.unwrap_or_else(|| plain.fontDescriptor()).fontDescriptorWithSymbolicTraits(traits);
+    let slanted = NSFont::fontWithDescriptor_size(&slanted, size.into()).unwrap_or(plain);
     let text = NSString::from_str(shown);
     let styled = NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &text);
     // SAFETY: The value is what the attribute is for.
@@ -149,24 +188,63 @@ fn words(text: &str) -> Vec<&str> {
     out
 }
 
+/// The dots that macOS has under a word that is wrong.
+const DOT: f32 = 2.5;
+const STEP: f32 = 4.;
+
 impl Flow {
     /// Lays a text out. `open` is where the caret is, if it is in there: an equation is shown as it is
     /// written then.
-    pub fn new(rich: &RichText, marks: &[Mark], face: Face, width: f32, open: Option<usize>, cx: &mut Cx) -> Self {
-        let mut flow = Self { lines: Vec::new(), face, height: 0., length: rich.len() };
+    pub fn new(
+        rich: &RichText,
+        marks: &[Mark],
+        badges: &[Badge],
+        face: Face,
+        width: f32,
+        open: Option<usize>,
+        cx: &mut Cx,
+    ) -> Self {
+        let mut flow = Self { lines: Vec::new(), face, height: 0., width, length: rich.len() };
         let mut line = Line { height: face.line, ..Line::default() };
         let mut marks = marks.iter().peekable();
         for (range, style) in rich.ranges() {
             let source = &rich.as_str()[range.clone()];
+            if let Some(badge) = badges.iter().find(|badge| badge.at == range.start) {
+                while let Some(mark) = marks.next_if(|mark| mark.at <= range.start) {
+                    flow.put(sign(mark, &face), &mut line, width);
+                }
+                let piece = Piece {
+                    range: badge.at..badge.at,
+                    shown: String::new(),
+                    style: style.clone(),
+                    mark: false,
+                    equation: None,
+                    badge: Some(badge.clone()),
+                    x: 0.,
+                    // With some room between it and the title.
+                    width: face.size * (BADGE + 0.16),
+                };
+                // It goes with the title, never to the end of the line before that.
+                let first = words(source).into_iter().next().map_or(0., |word| advance(word.trim_end(), &face, style));
+                if line.width + piece.width + first > width && !line.pieces.is_empty() {
+                    flow.close(&mut line, range.start);
+                }
+                flow.put(piece, &mut line, width);
+            }
             let shut = open.is_none_or(|at| at < range.start || at > range.end);
             if style.math && shut && let Some(drawn) = tex::drawn(source, false, cx) {
+                let drawn = drawn.beside(face.size);
+                // One that is wider than the page is drawn smaller.
+                let most = (width - 8.).max(1.);
+                let drawn = if drawn.width > most { drawn.scaled(most / drawn.width) } else { drawn };
                 let piece = Piece {
                     range,
                     shown: String::new(),
                     style: style.clone(),
                     mark: false,
-                    width: drawn.width + 2.,
+                    width: drawn.width + 1.,
                     equation: Some(drawn),
+                    badge: None,
                     x: 0.,
                 };
                 flow.put(piece, &mut line, width);
@@ -204,6 +282,7 @@ impl Flow {
                     style: style.clone(),
                     mark: false,
                     equation: None,
+                    badge: None,
                     x: 0.,
                     width,
                 };
@@ -234,16 +313,13 @@ impl Flow {
             let at = piece.range.start;
             self.close(line, at);
         }
-        if let Some(drawn) = &piece.equation {
-            line.height = line.height.max(drawn.height + drawn.depth + 6.);
-        }
         line.range.end = piece.range.end.max(line.range.end);
         if let Some(last) = line.pieces.last_mut()
             && last.style == piece.style
             && !last.mark
             && !piece.mark
-            && last.equation.is_none()
-            && piece.equation.is_none()
+            && !last.is_picture()
+            && !piece.is_picture()
         {
             last.shown.push_str(&piece.shown);
             last.range.end = piece.range.end;
@@ -272,13 +348,14 @@ impl Flow {
     }
 
     fn x_in(&self, line: &Line, at: usize) -> f32 {
-        let piece = line.pieces.iter().find(|piece| !piece.mark && piece.range.contains(&at));
+        let here = |piece: &&Piece| piece.range.contains(&at) || (piece.badge.is_some() && piece.range.start == at);
+        let piece = line.pieces.iter().find(|piece| !piece.mark && here(piece));
         let Some(piece) = piece else {
             // Behind all of it, but before the marks that close there.
             let before = line.pieces.iter().rev().find(|piece| !piece.mark && piece.range.end <= at);
             return before.map_or(0., |piece| piece.x + piece.width);
         };
-        if piece.equation.is_some() || at == piece.range.start {
+        if piece.is_picture() || at == piece.range.start {
             return piece.x;
         }
         let part = piece.shown.get(..at - piece.range.start).unwrap_or(&piece.shown);
@@ -309,7 +386,7 @@ impl Flow {
             if point.x >= piece.x + piece.width {
                 continue;
             }
-            if piece.equation.is_some() {
+            if piece.is_picture() {
                 let half = point.x < piece.x + piece.width / 2.;
                 return if half { piece.range.start } else { piece.range.end };
             }
@@ -348,7 +425,7 @@ impl Flow {
         self.hit(pt(x, if top { 1. } else { self.height - 1. }))
     }
 
-    fn boxes(&self, range: &Range<usize>) -> Vec<Rect> {
+    pub fn boxes(&self, range: &Range<usize>) -> Vec<Rect> {
         let mut out = Vec::new();
         for line in &self.lines {
             let (start, end) = (range.start.max(line.range.start), range.end.min(line.range.end));
@@ -357,7 +434,12 @@ impl Flow {
                 continue;
             }
             let left = self.x_in(line, start);
-            let right = if goes_on { line.width.max(left) + 5. } else { self.x_in(line, end) };
+            let right = match goes_on {
+                // As far as the text has room, where it goes on in the next line.
+                true if line.range.end < self.length => self.width.max(left),
+                true => line.width.max(left) + 5.,
+                false => self.x_in(line, end),
+            };
             out.push(Rect::new(left, line.top, (right - left).max(0.), line.height));
         }
         out
@@ -382,10 +464,8 @@ impl Flow {
                     _ => None,
                 };
                 if let Some(fill) = fill.filter(|_| !piece.mark) {
-                    let top = line.top + (line.height - self.face.size * 1.35) / 2.;
-                    let height = self.face.size * 1.35;
-                    let around = Rect::new(piece.x - 2., top, piece.width + 4., height);
-                    all = all.child(place(around).rounded(4).bg(fill));
+                    let around = Rect::new(piece.x, line.top, piece.width, line.height);
+                    all = all.child(place(around).bg(fill));
                 }
             }
         }
@@ -399,12 +479,15 @@ impl Flow {
         }
         for range in wrong {
             for rect in self.boxes(range) {
-                let y = rect.y + rect.h / 2. + self.face.size * 0.62;
-                let dots = (rect.w / 4.) as usize;
+                let y = rect.y + rect.h / 2. + self.face.size * RISE + 2.;
+                let count = (rect.w / STEP).round().max(1.);
+                // All of them in the middle of the word, and none beside it.
+                let left = (rect.w - (count * STEP - (STEP - DOT))) / 2.;
                 let color = look.alarm();
                 let paint = move |c: &mut Canvas, bounds: Rect| {
-                    for dot in 0..dots.max(1) {
-                        c.circle(pt(bounds.x + 2. + dot as f32 * 4., bounds.y + 1.5), 1.1, color);
+                    for dot in 0..count as usize {
+                        let x = bounds.x + left + dot as f32 * STEP + DOT / 2.;
+                        c.circle(pt(x, bounds.y + DOT / 2.), DOT / 2., color);
                     }
                 };
                 all = all.child(canvas(paint).absolute().left(rect.x).top(y).w(rect.w).h(3));
@@ -415,21 +498,31 @@ impl Flow {
 
     fn draw_piece(&self, piece: &Piece, line: &Line, look: Look, ink: Color) -> Vec<Node> {
         let style = &piece.style;
-        let color = match (style.color, style.link.is_some(), style.code) {
+        let link = style.link.as_deref();
+        let begins = |kinds: &[&str]| link.is_some_and(|link| kinds.iter().any(|kind| link.starts_with(kind)));
+        let color = match style.color {
             _ if piece.mark => look.tertiary(),
-            (Some(color), ..) => look.ink(color),
-            (None, true, _) => look.accent,
-            (None, false, true) => look.code().unwrap_or(ink),
-            _ => ink,
+            Some(color) => look.ink(color),
+            // There is no such page yet.
+            None if begins(&["wiki:"]) => look.secondary(),
+            None if link.is_some() && !begins(&["page:", "date:"]) => look.accent,
+            None if style.code => look.code().unwrap_or(ink),
+            None => ink,
         };
+        if let Some(badge) = &piece.badge {
+            let side = self.face.size * BADGE;
+            let shape = look::small_icon(badge.icon.as_deref(), badge.database, &badge.root, side, look);
+            return vec![shape.absolute().left(piece.x).top(line.top + (line.height - side) / 2.)];
+        }
         if let Some(drawn) = &piece.equation {
-            let top = line.top + (line.height - drawn.height - drawn.depth) / 2.;
-            let shape = image(drawn.file.as_path()).tint(color).contain();
-            return vec![shape.absolute().left(piece.x + 1.).top(top).w(drawn.width).h(drawn.height + drawn.depth)];
+            let baseline = line.top + line.height / 2. + self.face.size * RISE;
+            let (w, h) = drawn.frame();
+            let shape = image(drawn.file.as_path()).tint(color).contain().absolute().w(w).h(h);
+            return vec![shape.left(piece.x - drawn.margin).top(baseline - drawn.height - drawn.margin)];
         }
         let (font, size, weight) = self.face.of(style);
         let mut shape = text(&piece.shown).size(size).weight(weight).font(font).color(color);
-        if style.italic {
+        if style.italic || style.math {
             shape = shape.italic();
         }
         // Text is in the middle of its line, whatever its size, so that all of it stands level.
@@ -437,29 +530,41 @@ impl Flow {
         let own = row().absolute().left(piece.x).top(line.top).h(line.height).items_center().child(shape);
         let mut out = vec![own];
         let middle = line.top + line.height / 2.;
-        let mut rule = |y: f32| {
+        let mut rule = |y: f32, color: Color| {
             let end = if piece.shown.ends_with(' ') { advance(piece.shown.trim_end(), &self.face, style) } else { piece.width };
             out.push(col().absolute().left(piece.x).top(y).w(end).h(1).bg(color));
         };
-        if style.underline || (style.link.is_some() && !piece.mark) {
-            rule(middle + size * 0.5);
+        if style.underline {
+            rule(middle + size * 0.5, color);
+        } else if link.is_some() && !piece.mark {
+            rule(middle + size * 0.5, look::faint(color, 0.35));
         }
         if style.strike || self.face.struck {
-            rule(middle + size * 0.04);
+            rule(middle + size * 0.04, color);
+        }
+        if style.math && tex::problem(&piece.shown, false).is_some() {
+            out.push(wave(piece, middle + size * 0.5, look.alarm()));
         }
         out
     }
 }
 
+/// The line under an equation that LaTeX does not understand.
+fn wave(piece: &Piece, top: f32, color: Color) -> Node {
+    let width = piece.width;
+    let paint = move |c: &mut Canvas, bounds: Rect| {
+        let steps = (width / 0.5) as usize;
+        let height = |x: f32| bounds.y + 1.5 + (x * std::f32::consts::TAU / 6.).sin();
+        let points: Vec<Point> = (0..=steps).map(|step| step as f32 * 0.5).map(|x| pt(bounds.x + x, height(x))).collect();
+        c.polyline(&points, 1., color);
+    };
+    canvas(paint).absolute().left(piece.x).top(top - 1.).w(width).h(4)
+}
+
 fn sign(mark: &Mark, face: &Face) -> Piece {
     let shown = mark.text().to_owned();
     let width = advance(&shown, face, &Style::default());
-    Piece { range: mark.at..mark.at, shown, style: Style::default(), mark: true, equation: None, x: 0., width }
-}
-
-/// A text by itself, for where it is only to be read.
-pub fn plain(rich: &RichText, face: Face, width: f32, look: Look, cx: &mut Cx) -> Node {
-    Flow::new(rich, &[], face, width, None, cx).draw(look, None, &[], face.color)
+    Piece { range: mark.at..mark.at, shown, style: Style::default(), mark: true, equation: None, badge: None, x: 0., width }
 }
 
 #[cfg(test)]

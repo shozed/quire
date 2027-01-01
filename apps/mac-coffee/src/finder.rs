@@ -1,158 +1,223 @@
-//! Quick Open: finds pages by their titles and by what is in them, and what the app can do by its name.
+//! Quick Open: finds pages by their titles and by what is in them. The same list asks where a page is to
+//! go, and which template a new one is made from.
+
+use std::path::Path;
 
 use coffee::*;
-use quire_core::keybinds;
-use quire_core::store::Workspace;
+use quire_core::store::{Node as Item, Workspace};
 use quire_core::tabs::Place;
 
+use crate::editor::matches;
 use crate::library::Library;
 use crate::look::{self, Look};
-use crate::shell::{self, SYSTEM};
 use crate::prefs;
+use crate::shell;
 
 const WIDTH: f32 = 620.;
-const ROW: f32 = 40.;
-/// How many rows are seen at once.
-const ROWS: usize = 9;
+/// The sizes of Spotlight's, as the list beside the caret has those of a menu.
+const ROW: f32 = 38.;
+/// A row with a second line.
+const TALL: f32 = 52.;
+const HEAD: f32 = 56.;
+const INSET: f32 = 10.;
+const MOST: f32 = 470.;
+/// From the top of the window, and what stays free below.
+pub const TOP: f32 = 96.;
+const BOTTOM: f32 = 16.;
 
-enum Aim {
-    Go(Place),
-    Do(&'static str),
-    New,
+/// What a page is looked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Aim {
+    Open,
+    /// To move this page into it.
+    Move(String),
+    Template,
+}
+
+enum Pick {
+    Page(String),
+    TopLevel,
+    Create(String),
 }
 
 struct Found {
-    aim: Aim,
+    pick: Pick,
     title: String,
-    detail: String,
+    /// The pages it is in.
+    path: String,
+    excerpt: String,
     /// An icon of its own, or the name of a symbol.
-    icon: Result<String, String>,
+    icon: Result<String, &'static str>,
+}
+
+impl Found {
+    fn height(&self) -> f32 {
+        if self.excerpt.is_empty() { ROW } else { TALL }
+    }
 }
 
 pub struct Finder {
     library: Entity<Library>,
-    visits: Vec<(String, i64)>,
+    pub aim: Aim,
     typed: String,
     at: usize,
     found: Vec<Found>,
+    /// Where the pointer was when this came up under it. A row is only chosen by moving to it.
+    rested: Option<Point>,
 }
 
-fn of_page(workspace: &Workspace, id: &str, detail: String) -> Option<Found> {
+fn of_page(workspace: &Workspace, id: &str, excerpt: String) -> Option<Found> {
     let node = workspace.node(id)?;
-    let inside = || {
-        let above = workspace.ancestors(id).into_iter().map(|node| node.title());
-        above.collect::<Vec<_>>().join(" / ")
-    };
-    let sign = if node.is_database() { "tablecells" } else { "doc.text" };
+    let above: Vec<_> = workspace.ancestors(id).into_iter().map(Item::title).collect();
     Some(Found {
-        aim: Aim::Go(Place::Page(id.to_owned())),
+        pick: Pick::Page(id.to_owned()),
         title: node.title().to_owned(),
-        detail: if detail.is_empty() { inside() } else { detail },
-        icon: node.look.icon.clone().ok_or(sign.to_owned()),
+        path: above.join(" › "),
+        excerpt,
+        icon: node.look.icon.clone().ok_or(if node.is_database() { "tablecells" } else { "doc.text" }),
     })
 }
 
-/// What cannot be done from here, or is done by what is typed.
-const HIDDEN: [&str; 14] = [
-    "QuickOpen", "Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll", "ToggleSplit", "CheckForUpdates", "CloseTab",
-    "FindNext", "FindPrevious", "PastePlain", "ToggleDone",
-];
-
 impl Finder {
-    pub fn open(library: Entity<Library>, visits: Vec<(String, i64)>, cx: &mut Cx) -> Entity<Finder> {
-        cx.new(Finder { library, visits, typed: String::new(), at: 0, found: Vec::new() })
+    pub fn open(library: Entity<Library>, aim: Aim, cx: &mut Cx) -> Entity<Finder> {
+        cx.new(Finder { library, aim, typed: String::new(), at: 0, found: Vec::new(), rested: None })
     }
 
     fn look(&mut self, cx: &mut Cx) {
         let workspace = &self.library.read(cx).workspace;
-        let typed = self.typed.trim();
-        if typed.is_empty() {
-            let last = self.visits.iter().filter_map(|(id, _)| of_page(workspace, id, String::new()));
-            self.found = last.take(ROWS).collect();
-            return;
+        let query = self.typed.trim();
+        let page = |node: &Item| of_page(workspace, &node.row.id, String::new());
+        self.found = match &self.aim {
+            Aim::Template => {
+                let templates = workspace.templates(None).into_iter();
+                templates.filter(|node| matches(node.title(), query).is_some()).filter_map(page).collect()
+            }
+            Aim::Move(moving) => {
+                let database = workspace.node(moving).is_some_and(Item::is_database);
+                let fitting = workspace
+                    .nodes()
+                    .filter(|node| !workspace.is_inside(&node.row.id, moving))
+                    .filter(|node| !(database && node.is_database()));
+                let mut fitting: Vec<(usize, &Item)> =
+                    fitting.filter_map(|node| Some((matches(node.title(), query)?, node))).collect();
+                fitting.sort_by_key(|(score, node)| (*score, node.title().to_lowercase()));
+                let top = matches("Top Level", query).map(|_| Found {
+                    pick: Pick::TopLevel,
+                    title: "Top Level".into(),
+                    path: String::new(),
+                    excerpt: String::new(),
+                    icon: Err("tray"),
+                });
+                let pages = fitting.into_iter().take(50).filter_map(|(_, node)| page(node));
+                top.into_iter().chain(pages).collect()
+            }
+            Aim::Open if query.is_empty() => {
+                let mut recent: Vec<&Item> = workspace.nodes().collect();
+                recent.sort_by_key(|node| std::cmp::Reverse(node.row.edited));
+                recent.into_iter().take(20).filter_map(page).collect()
+            }
+            Aim::Open => {
+                let hits = workspace.search(query).into_iter().take(50);
+                let create = Found {
+                    pick: Pick::Create(query.to_owned()),
+                    title: format!("New page “{query}”"),
+                    path: String::new(),
+                    excerpt: String::new(),
+                    icon: Err("plus"),
+                };
+                hits.filter_map(|hit| of_page(workspace, &hit.id, hit.excerpt)).chain([create]).collect()
+            }
+        };
+    }
+
+    /// What it says without any rows.
+    fn nothing(&self, cx: &mut Cx) -> String {
+        let workspace = &self.library.read(cx).workspace;
+        if self.aim == Aim::Template && workspace.templates(None).is_empty() {
+            return "No templates yet. Open a page and choose Page ▸ Use as Template.".into();
         }
-        let hits = workspace.search(typed).into_iter();
-        self.found = hits.filter_map(|hit| of_page(workspace, &hit.id, hit.excerpt)).take(60).collect();
-        let lower = typed.to_lowercase();
-        let commands = keybinds::commands(SYSTEM).filter(|command| {
-            let known = !HIDDEN.contains(&command.id) && !command.id.starts_with("ShowTab");
-            known && command.title(SYSTEM).to_lowercase().contains(&lower)
-        });
-        let keys = &prefs::get().keybinds;
-        self.found.extend(commands.take(8).map(|command| Found {
-            aim: Aim::Do(command.id),
-            title: command.title(SYSTEM).to_owned(),
-            detail: keys.shown(command.id).unwrap_or_default(),
-            icon: Err("command".into()),
-        }));
-        self.found.push(Found {
-            aim: Aim::New,
-            title: format!("New Page “{typed}”"),
-            detail: String::new(),
-            icon: Err("plus".into()),
-        });
+        if workspace.nodes().next().is_some() {
+            return "Nothing found".into();
+        }
+        match prefs::get().keybinds.shown("NewPage") {
+            Some(keys) => format!("No pages yet. Press {keys} for a new one."),
+            None => "No pages yet.".into(),
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Cx) {
-        let count = self.found.len().max(1) as isize;
-        self.at = (self.at as isize + by).rem_euclid(count) as usize;
-        let from = (self.at as f32 * ROW - ROW * (ROWS as f32 - 2.)).max(0.);
-        cx.scroll_to("found", pt(0., from), false);
-    }
-
-    fn go(&mut self, index: usize, _: &mut Cx) {
-        let Some(found) = self.found.get(index) else {
-            return;
-        };
-        let typed = self.typed.trim().to_owned();
-        match &found.aim {
-            Aim::Go(place) => {
-                let place = place.clone();
-                shell::later(move |shell, cx| {
-                    shell.close_finder(cx);
-                    shell.go(place, cx);
-                });
-            }
-            Aim::Do(id) => {
-                let id = *id;
-                shell::later(move |shell, cx| {
-                    shell.close_finder(cx);
-                    shell.act(id, cx);
-                });
-            }
-            Aim::New => shell::later(move |shell, cx| {
-                shell.close_finder(cx);
-                shell.make_called(&typed, cx);
-            }),
+        let last = self.found.len().saturating_sub(1);
+        self.at = self.at.saturating_add_signed(by).min(last);
+        // No further than it takes to see all of the row.
+        let above: f32 = self.found.iter().take(self.at).map(Found::height).sum();
+        let high = self.found.get(self.at).map_or(0., Found::height);
+        let scroll = cx.scroll("found");
+        let (from, seen) = (scroll.offset.y, scroll.viewport.h);
+        if above < from {
+            cx.scroll_to("found", pt(0., above), false);
+        } else if seen > 0. && above + high + 2. * INSET > from + seen {
+            cx.scroll_to("found", pt(0., above + high + 2. * INSET - seen), false);
         }
     }
 
-    fn draw(&self, index: usize, look: Look, root: &std::path::Path) -> Node {
+    /// Takes back what was typed, as in a field to search in.
+    pub fn clear(&mut self) {
+        self.typed.clear();
+        self.at = 0;
+    }
+
+    fn go(&mut self, index: usize) {
         let Some(found) = self.found.get(index) else {
-            return col();
+            return;
         };
-        let here = index == self.at;
-        let (ink, faint) = if here { (Color::WHITE, rgba(0xffffffcc)) } else { (look.label(), look.secondary()) };
+        let to = match &found.pick {
+            Pick::Page(id) => Some(id.clone()),
+            Pick::TopLevel => None,
+            Pick::Create(title) => {
+                let title = title.clone();
+                return shell::later(move |shell, cx| {
+                    shell.close_finder(cx);
+                    shell.make_called(&title, cx);
+                });
+            }
+        };
+        let aim = self.aim.clone();
+        shell::later(move |shell, cx| {
+            shell.close_finder(cx);
+            match (aim, to) {
+                (Aim::Move(page), to) => shell.move_into(&page, to.as_deref(), cx),
+                (Aim::Template, Some(id)) => shell.make_from(&id, cx),
+                (Aim::Open, Some(id)) => shell.go(Place::Page(id), cx),
+                _ => {}
+            }
+        });
+    }
+
+    fn draw(&self, index: usize, found: &Found, root: &Path, look: Look) -> Node {
         let icon = match &found.icon {
             Ok(icon) => look::icon(icon, root, 20., look),
-            Err(sign) => look::sign(sign, 19., faint),
+            Err(sign) => look::sign(sign, 20., look.label()),
         };
+        let below = (!found.excerpt.is_empty())
+            .then(|| text(&found.excerpt).size(12).color(look.secondary()).truncate());
         row()
-            .h(ROW)
-            .px(10)
-            .gap(10)
-            .rounded(10)
+            .key(format!("found-{index}"))
+            .h(found.height())
+            .shrink(0.)
+            .px(12)
+            .gap(12)
+            .rounded(14)
             .items_center()
-            .when(here, |node| node.bg(look.accent))
+            .when(index == self.at, |node| node.bg(look.pressed()))
             .child(icon)
-            .child(text(&found.title).size(14).color(ink).lines(1).shrink(0.))
-            .child(text(&found.detail).size(12.5).color(faint).truncate())
+            .child(col().grow().gap(1).child(text(&found.title).size(15).color(look.label()).truncate()).child(below))
+            .child(text(&found.path).size(12).color(look.secondary()).lines(1).max_w(240).truncate())
             .on_hover(move |this: &mut Finder, e, _| {
-                if e.value > 0. {
+                if e.value > 0. && *this.rested.get_or_insert(e.window_pos) != e.window_pos {
                     this.at = index;
                 }
             })
-            .on_click(move |this: &mut Finder, _, cx| this.go(index, cx))
+            .on_click(move |this: &mut Finder, _, _| this.go(index))
     }
 }
 
@@ -162,22 +227,31 @@ impl View for Finder {
         self.look(cx);
         self.at = self.at.min(self.found.len().saturating_sub(1));
         let root = self.library.read(cx).workspace.root().to_owned();
-        let shown = self.found.len().min(ROWS) as f32 * ROW;
-        let height = 54. + if shown > 0. { shown + 12. } else { 0. };
+        let window = cx.window_size();
+        let rows: f32 = self.found.iter().map(Found::height).sum();
+        let rows = if self.found.is_empty() { ROW } else { rows };
+        let height = (HEAD + rows + 2. * INSET).min(MOST).min(window.h - TOP - BOTTOM);
+        let wide = WIDTH.min(window.w - shell::left() - 32.);
+        let (sign, hint) = match self.aim {
+            Aim::Open => ("magnifyingglass", "Search or open a page…"),
+            Aim::Move(_) => ("arrow.turn.down.right", "Move to…"),
+            Aim::Template => ("doc.on.doc", "New page from…"),
+        };
         let typed = row()
-            .h(54)
-            .px(16)
-            .gap(10)
+            .h(HEAD - 1.)
+            .shrink(0.)
+            .px(INSET + 12.)
+            .gap(12)
             .items_center()
-            .child(look::sign("magnifyingglass", 21., look.secondary()))
+            .child(look::sign(sign, 20., look.secondary()))
             .child(
                 input(&self.typed)
                     .key("quick")
-                    .placeholder("Find pages, words in them, or something to do")
-                    .size(18)
+                    .placeholder(hint)
+                    .size(20)
                     .color(look.label())
                     .grow()
-                    .h(30)
+                    .h(32)
                     .py(4)
                     .on_change(|this: &mut Finder, e, cx| {
                         this.typed = e.text.to_owned();
@@ -186,19 +260,19 @@ impl View for Finder {
                     })
                     .on_key("down", |this: &mut Finder, _, cx| this.step(1, cx))
                     .on_key("up", |this: &mut Finder, _, cx| this.step(-1, cx))
-                    .on_key("enter", |this: &mut Finder, _, cx| this.go(this.at, cx))
-                    .on_key("escape", |_: &mut Finder, _, _| shell::later(|shell, cx| shell.close_finder(cx))),
+                    // Tab has nowhere to go from here, and is taken for it to stay.
+                    .on_key("tab", |_: &mut Finder, _, _| {})
+                    .on_key("enter", |this: &mut Finder, _, _| this.go(this.at))
+                    .on_key("escape", |_: &mut Finder, _, _| shell::later(|shell, cx| shell.leave_finder(true, cx))),
             );
-        let rows = (shown > 0.).then(|| {
-            list(self.found.len())
-                .key("found")
-                .item_height(ROW)
-                .w(WIDTH - 12.)
-                .h(shown)
-                .ml(6)
-                .indicators()
-                .item(move |this: &Finder, index| this.draw(index, look, &root))
-        });
-        look::floating(WIDTH, height, col().child(typed).child(rows)).on_press(|_: &mut Finder, _, _| {})
+        let list = if self.found.is_empty() {
+            let says = self.nothing(cx);
+            row().h(ROW + 2. * INSET).px(INSET + 12.).items_center().child(text(&says).size(15).color(look.secondary()))
+        } else {
+            let rows = self.found.iter().enumerate().map(|(index, found)| self.draw(index, found, &root, look));
+            col().key("found").w(wide).h(height - HEAD).scroll_y().p(INSET).children(rows.collect::<Vec<_>>())
+        };
+        let line = col().h(1).shrink(0.).mx(INSET + 12.).bg(look.line());
+        look::floating(26., wide, height, col().child(typed).child(line).child(list)).on_press(|_: &mut Finder, _, _| {})
     }
 }

@@ -12,6 +12,8 @@ use quire_core::home;
 use quire_core::icon::Symbol;
 use quire_core::store::{Node, Overview, PageQuery, Todo, Workspace};
 
+use crate::tiles::Next;
+
 const COLORS: [Color; 8] = [
     Color::Blue,
     Color::Orange,
@@ -251,38 +253,6 @@ pub fn tasks<'a>(workspace: &'a Workspace, sources: &[Source<'a>], today: NaiveD
     all.collect()
 }
 
-/// How many rows there are today, or how many there still are to do.
-pub fn count(workspace: &Workspace, overview: Overview) -> usize {
-    let today = Stamp::today().date;
-    // This is asked after every change, so what is not chosen is not looked at.
-    let (lists, queries) = match overview {
-        Overview::Calendar => Default::default(),
-        Overview::Tasks => (workspace.chosen_lists(), workspace.chosen_queries()),
-    };
-    let queries = queries.into_iter().filter_map(|query| Some((workspace.node(&query.page)?, Some(query))));
-    let nodes = workspace.chosen(overview).into_iter().chain(lists).map(|node| (node, None));
-    let sources = nodes.chain(queries).map(|(node, query)| Source {
-        node,
-        query,
-        data: node.database.as_ref(),
-        day: day_of(workspace, overview, node),
-        color: COLORS[0],
-        chosen: true,
-    });
-    let sources: Vec<Source> = sources.collect();
-    let is_today = |date: DateRange| date.start.date <= today && today <= date.last_day();
-    match overview {
-        Overview::Calendar => {
-            let items = sources.iter().flat_map(|source| items(workspace, *source, today));
-            items.filter(|item| item.date.is_some_and(is_today)).count()
-        }
-        Overview::Tasks => {
-            let all = tasks(workspace, &sources, today).into_iter();
-            all.filter(|task| task.due(today) != Due::Done).count()
-        }
-    }
-}
-
 /// Whether a row can be moved to another day, or its day only follows from others.
 pub fn editable(day: Option<&Property>) -> bool {
     day.is_some_and(|day| day.kind == PropertyKind::Date)
@@ -313,4 +283,34 @@ pub fn coming<'a>(
         (*day, *date, title_of(item.row).to_lowercase())
     });
     coming
+}
+
+/// The first of what comes up, for the large button of Home.
+pub fn next(workspace: &Workspace) -> Option<Next> {
+    let now = Stamp::now();
+    let sources = sources(workspace, Overview::Calendar);
+    let coming = coming(workspace, &sources, now).into_iter();
+    // What lasts all day, or for several, would else hide what is at a time on it.
+    let (_, date, item) = coming.min_by_key(|(day, date, _)| {
+        let start = date.start;
+        (*day, start.time.is_none() || start.date < now.date)
+    })?;
+    Some(Next { when: home::when(date, now), title: title_of(item.row).replace('\n', " ") })
+}
+
+/// How many rows there are today, or how many there still are to do.
+pub fn count(workspace: &Workspace, overview: Overview) -> usize {
+    let today = Stamp::today().date;
+    let sources: Vec<Source> = sources(workspace, overview).into_iter().filter(|source| source.chosen).collect();
+    let is_today = |date: DateRange| date.start.date <= today && today <= date.last_day();
+    match overview {
+        Overview::Calendar => {
+            let items = sources.iter().flat_map(|source| items(workspace, *source, today));
+            items.filter(|item| item.date.is_some_and(is_today)).count()
+        }
+        Overview::Tasks => {
+            let all = tasks(workspace, &sources, today).into_iter();
+            all.filter(|task| task.due(today) != Due::Done).count()
+        }
+    }
 }

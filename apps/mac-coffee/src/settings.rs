@@ -16,7 +16,7 @@ use quire_core::keybinds::{self, Chooser, IMPORTS, Key};
 use quire_core::kitty::Scheme;
 use quire_core::unused::Unused;
 
-use crate::prefs::{self, Fill, Prefs};
+use crate::prefs::{self, Fill, Prefs, TileStyle};
 use crate::shell::{self, SYSTEM};
 
 #[derive(Default)]
@@ -90,16 +90,42 @@ fn general() -> Vec<Section<State>> {
 }
 
 fn sidebar() -> Vec<Section<State>> {
-    let prefs = prefs::get();
+    let tiles = prefs::get().tiles;
+    let styles = TileStyle::ALL.map(TileStyle::label);
+    let style = TileStyle::ALL.iter().position(|style| *style == tiles.style).unwrap_or(0);
     vec![
         Section::new()
             .footer("What is off here can still be opened with its shortcut or from the View menu.")
-            .row(Row::toggle("Home", prefs.home, flip(|prefs, on| prefs.home = on)).icon("house.fill", tint::ORANGE))
+            .row(Row::toggle("Home", tiles.home, flip(|prefs, on| prefs.tiles.home = on)).icon("house.fill", tint::ORANGE))
             .row(
-                Row::toggle("Calendar", prefs.calendar, flip(|prefs, on| prefs.calendar = on))
+                Row::toggle("Calendar", tiles.calendar, flip(|prefs, on| prefs.tiles.calendar = on))
                     .icon("calendar", tint::RED),
             )
-            .row(Row::toggle("Tasks", prefs.tasks, flip(|prefs, on| prefs.tasks = on)).icon("checklist", tint::BLUE)),
+            .row(
+                Row::toggle("Tasks", tiles.tasks, flip(|prefs, on| prefs.tiles.tasks = on))
+                    .icon("checklist", tint::BLUE),
+            ),
+        Section::new()
+            .title("Large Buttons")
+            .footer("Right-click a large button to change its colour.")
+            .row(
+                Row::toggle(
+                    "Large Buttons for Home, Calendar and Tasks",
+                    tiles.has_large(),
+                    flip(|prefs, on| prefs.tiles.overviews = on),
+                )
+                .enabled(tiles.has_any()),
+            )
+            .row(Row::toggle("Large Buttons for Favourites", tiles.favorites, flip(|prefs, on| prefs.tiles.favorites = on)))
+            .row(Row::popup("Style of Large Buttons", &styles, style, set(|prefs, at| prefs.tiles.style = TileStyle::ALL[at])))
+            .row(
+                Row::toggle("Numbers on Large Buttons", tiles.counts, flip(|prefs, on| prefs.tiles.counts = on))
+                    .enabled(tiles.has_large() || tiles.favorites),
+            )
+            .row(
+                Row::toggle("Next Event on the Home Button", tiles.next, flip(|prefs, on| prefs.tiles.next = on))
+                    .enabled(tiles.has_large() && tiles.home),
+            ),
     ]
 }
 
@@ -151,7 +177,7 @@ fn looks() -> Vec<Section<State>> {
         })));
     let mut sections = vec![fonts, code];
     for (dark, title) in [(false, "Colours in Light"), (true, "Colours in Dark")] {
-        let look = crate::look::Look { dark, accent: rgb(0x007aff) };
+        let look = crate::look::Look { dark, accent: rgb(0x007aff), key: true };
         let mut section = Section::new().title(title);
         for (index, color) in Ink::ALL.into_iter().enumerate() {
             let well = native::color_well(look.ink(color)).key(format!("{dark}-{index}")).w(44).h(24).on_change(

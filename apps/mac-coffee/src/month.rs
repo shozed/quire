@@ -34,7 +34,7 @@ pub fn first_of(day: NaiveDate) -> NaiveDate {
 const LINE: f32 = 21.;
 const HEAD: f32 = 30.;
 /// The bar with the month's name, and the names of the days.
-pub const TOP: f32 = 66.;
+pub const TOP: f32 = 58.;
 
 /// The day that a point in the window is on.
 fn under(at: Point, month: NaiveDate, cx: &mut Cx) -> Option<NaiveDate> {
@@ -61,14 +61,14 @@ pub fn draw<V: View>(
     let back = month.checked_sub_months(Months::new(1)).unwrap_or(month);
     let onward = month.checked_add_months(Months::new(1)).unwrap_or(month);
     let bar = row()
-        .h(TOP - 24.)
+        .h(TOP - 28.)
         .gap(2)
         .items_center()
-        .child(text(month.format("%B %Y").to_string()).size(18).weight(700).color(look.label()))
+        .child(text(month.format("%B %Y").to_string()).size(15).weight(600).color(look.label()))
         .child(spacer())
         .child(step("chevron.left", "Previous Month", back))
         .child(
-            button(text("Today").size(12.5).color(look.label()))
+            button(text("Today").size(13).color(look.accent))
                 .px(9)
                 .h(24)
                 .rounded(6)
@@ -81,10 +81,14 @@ pub fn draw<V: View>(
     let wide = (width / 7.).floor();
     let tall = ((height - TOP) / weeks.len().max(1) as f32).floor().max(96.);
     let names = weeks.first().into_iter().flatten().map(|day| {
-        let name = text(day.format("%a").to_string()).size(11.5).weight(600).color(look.secondary());
-        row().w(wide).h(24).justify_center().child(name)
+        let name = text(day.format("%a").to_string()).size(11).color(look.secondary());
+        row().w(wide).h(28).items_center().justify_center().child(name)
     });
-    let mut grid = col().w(wide * 7.).border_t(1, look.line()).border_l(1, look.line());
+    let mut grid = col()
+        .w(wide * 7.)
+        .border_t(1, look.line())
+        .border_l(1, look.line())
+        .child(row().border_b(1, look.line()).border_r(1, look.line()).children(names));
     for week in &weeks {
         let mut line = row().h(tall);
         for day in week.iter().copied() {
@@ -105,7 +109,7 @@ pub fn draw<V: View>(
                 .items_center()
                 .justify_center()
                 .when(day == today, |node| node.bg(look.alarm()))
-                .child(text(day.day()).size(12.5).color(color));
+                .child(text(day.day()).size(12).weight(if day == today { 600 } else { 400 }).color(color));
             let mut cell = col()
                 .key(format!("day-{day}"))
                 .w(wide)
@@ -146,7 +150,7 @@ pub fn draw<V: View>(
         }
         grid = grid.child(line);
     }
-    col().w(wide * 7.).child(bar).child(row().children(names)).child(grid)
+    col().w(wide * 7.).child(bar).child(grid)
 }
 
 fn draw_entry<V: View>(entry: &Entry, day: NaiveDate, month: NaiveDate, look: Look, act: fn(&mut V, Act, &mut Cx)) -> Node {
@@ -156,13 +160,16 @@ fn draw_entry<V: View>(entry: &Entry, day: NaiveDate, month: NaiveDate, look: Lo
         .key(format!("entry-{}-{day}", entry.id))
         .h(LINE - 2.)
         .mb(2)
-        .px(5)
+        .px(6)
         .gap(5)
         .rounded(5)
         .items_center()
-        .bg(look.wash(entry.color))
+        .bg(look.ink(entry.color).alpha(0.16))
+        .hover({
+            let fill = look.ink(entry.color).alpha(0.26);
+            move |node| node.bg(fill)
+        })
         .cursor(Cursor::Pointer)
-        .child(col().w(3).h(12).rounded(2).shrink(0.).bg(look.ink(entry.color)))
         .child(
             text(&entry.title)
                 .size(12)

@@ -17,9 +17,8 @@ use crate::library::Library;
 use crate::look::{self, Look};
 use crate::menus::Ticked as _;
 use crate::month::{self, Act, Entry};
-use crate::shell;
+use crate::{scroll_bar, shell};
 
-pub use crate::agenda::count;
 
 /// How many of each there are on Home. The rest is a click away.
 const RECENTS: usize = 12;
@@ -68,7 +67,17 @@ impl Known {
 }
 
 fn dot(color: Ink, look: Look) -> Node {
-    col().w(9).h(9).shrink(0.).rounded_full().bg(look.ink(color))
+    col().w(8).h(8).shrink(0.).rounded_full().bg(look.ink(color))
+}
+
+impl Known {
+    fn sign(&self) -> &'static str {
+        match (self.query, self.data) {
+            (true, _) => "text.magnifyingglass",
+            (_, true) => "tablecells",
+            _ => "doc.text",
+        }
+    }
 }
 
 fn circle(done: bool, look: Look) -> Node {
@@ -307,17 +316,14 @@ impl Overview {
 
     fn draw_head(&self, title: &str, adds: bool, look: Look) -> Node {
         row()
-            .h(52)
+            .h(42)
+            .mt(16)
+            .mb(8)
             .items_center()
-            .child(text(title).size(30).weight(700).color(look.label()))
+            .child(text(title).size(34).weight(700).color(look.label()))
             .child(spacer())
             .child(adds.then(|| {
-                button(text("New").size(12.5).weight(600).color(Color::WHITE))
-                    .px(12)
-                    .h(26)
-                    .rounded_full()
-                    .items_center()
-                    .bg(look.accent)
+                look::new_button(look)
                     .on_click(|this: &mut Overview, _, cx| {
                         let day = (this.place == Place::Calendar).then(|| chrono::Local::now().date_naive());
                         this.add(day, cx);
@@ -329,15 +335,15 @@ impl Overview {
         let chips = known.iter().filter(|one| one.chosen).map(|one| {
             let (page, id) = (one.page.clone(), one.id.clone());
             row()
-                .h(24)
-                .px(9)
-                .gap(6)
+                .h(23)
+                .px(8)
+                .gap(5)
                 .rounded_full()
                 .items_center()
                 .bg(look.wash(one.color))
                 .cursor(Cursor::Pointer)
-                .child(dot(one.color, look))
-                .child(text(&one.name).size(12.5).color(look.label()).lines(1))
+                .child(look::sign(one.sign(), 14., look.secondary()))
+                .child(text(&one.name).size(12).color(look.label()).lines(1))
                 .on_click(move |_: &mut Overview, _, _| shell::open(page.clone()))
                 .on_right_click(move |this: &mut Overview, _, cx| this.source_menu(id.clone(), cx))
         });
@@ -346,14 +352,15 @@ impl Overview {
                 row()
                     .gap(4)
                     .items_center()
-                    .child(look::sign("plus", 13., look.secondary()))
-                    .child(text("Add").size(12.5).color(look.secondary())),
+                    .child(look::sign("plus", 12., look.label()))
+                    .child(text("Add").size(12).color(look.label())),
             )
             .key("add-source")
-            .h(24)
+            .h(23)
             .px(8)
             .rounded_full()
-            .hover(move |node| node.bg(look.hover()))
+            .bg(look.hover())
+            .hover(move |node| node.bg(look.pressed()))
             .on_click(|this: &mut Overview, _, cx| this.add_source(cx)),
         )
     }
@@ -377,7 +384,7 @@ impl Overview {
                 }
             }
         }
-        entries.sort_by(|a, b| (a.range, a.title.to_lowercase()).cmp(&(b.range, b.title.to_lowercase())));
+        entries.sort_by_key(|entry| (entry.range, entry.title.to_lowercase()));
         let known: Vec<Known> = sources.iter().map(Known::of).collect();
         let width = self.room.0 - 64.;
         let body = month::draw(
@@ -670,11 +677,15 @@ impl View for Overview {
             Place::Trash => self.draw_trash(cx, look),
             _ => self.draw_home(cx, look),
         };
-        col()
+        let content = col()
             .key("page")
             .size_full()
             .scroll_y()
-            .indicators()
-            .child(col().w_full().shrink(0.).items_center().child(content))
+            .on_scroll(|_: &mut Overview, _, cx| {
+                scroll_bar::follow_page(cx);
+                shell::scrolled(16., cx);
+            })
+            .child(col().w_full().shrink(0.).pt(shell::top()).items_center().child(content));
+        stack().size_full().child(content).child(scroll_bar::beside_page(cx))
     }
 }

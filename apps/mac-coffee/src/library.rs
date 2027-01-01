@@ -9,6 +9,8 @@ use quire_core::history::{History, Picture};
 use quire_core::store::Workspace;
 use quire_core::watch::{Change, Sight};
 
+use crate::reminders::Reminders;
+
 pub struct Library {
     pub workspace: Workspace,
     /// Goes up when pages changed on disk under the app, or for another reason than being typed in. Views
@@ -18,6 +20,7 @@ pub struct Library {
     pub trouble: Option<String>,
     sight: Option<Sight>,
     history: History,
+    pub reminders: Reminders,
     /// Looks at the folder now and then, for what other apps have changed.
     watch: Option<Timer>,
 }
@@ -30,7 +33,7 @@ impl Library {
         let trouble = workspace.unread().first().map(|(file, error)| {
             format!("“{}” could not be read and is not shown. {error}", file.display())
         });
-        Self { workspace, round: 0, trouble, sight: None, history: History::default(), watch: None }
+        Self { workspace, round: 0, trouble, sight: None, history: History::default(), reminders: Reminders::default(), watch: None }
     }
 
     /// Looks at the folder now and then, off the main thread.
@@ -39,6 +42,7 @@ impl Library {
             let root = library.workspace.root().to_owned();
             let before = library.sight.clone();
             let this = cx.entity::<Library>();
+            library.update_reminders(this);
             cx.spawn(&this, move || look_at(root, before), |library: &mut Library, (sight, change), _| {
                 library.sight = Some(sight);
                 if let Some(change) = change
@@ -68,6 +72,21 @@ impl Library {
                 None
             }
         }
+    }
+
+    /// As above, but `again` says that it failed before and that this has been told.
+    pub fn attempt_again<T>(
+        &mut self,
+        again: bool,
+        what: &str,
+        act: impl FnOnce(&mut Workspace) -> io::Result<T>,
+    ) -> Option<T> {
+        let trouble = self.trouble.clone();
+        let done = self.attempt(what, act);
+        if again {
+            self.trouble = trouble;
+        }
+        done
     }
 
     /// Does something to a database that can be undone.
