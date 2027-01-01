@@ -10,7 +10,8 @@ use gpui::{
 };
 use quire_core::store::{Node, Workspace};
 
-use crate::controls::scroll_bar;
+use crate::agenda::{self, Note};
+use crate::controls::{hinted, scroll_bar};
 use crate::ink::{icon_of, Icon};
 use crate::library::Library;
 use crate::menu::{self, menu_on, Menu};
@@ -89,6 +90,8 @@ struct Line {
     open: Option<bool>,
     database: bool,
     favorite: bool,
+    /// What is at the end of it.
+    note: Option<Note>,
     /// Large buttons, which are there in place of rows.
     tiles: Vec<Tile>,
 }
@@ -107,6 +110,7 @@ impl Line {
             open: None,
             database: false,
             favorite: false,
+            note: None,
             tiles,
         }
     }
@@ -336,6 +340,7 @@ impl Pane {
                 open: None,
                 database: false,
                 favorite: false,
+                note: agenda::note(workspace, &place),
                 tiles: Vec::new(),
             })
         };
@@ -347,6 +352,7 @@ impl Pane {
             open: None,
             database: false,
             favorite: false,
+            note: None,
             tiles: Vec::new(),
         };
         let page = |node: &Node, prefix: &str, path, open| Line {
@@ -357,6 +363,7 @@ impl Pane {
             open,
             database: node.is_database(),
             favorite: workspace.is_favorite(&node.row.id),
+            note: None,
             tiles: Vec::new(),
         };
         let large = prefs::get().tiles;
@@ -382,9 +389,10 @@ impl Pane {
                 ));
             }
             for (index, node) in favorites.iter().enumerate() {
-                lines.extend(
-                    (!large.favorites).then(|| page(node, FAVORITE, vec![group, index], None)),
-                );
+                lines.extend((!large.favorites).then(|| Line {
+                    note: agenda::favorite_note(workspace, node),
+                    ..page(node, FAVORITE, vec![group, index], None)
+                }));
             }
             rows.push(Row::new(
                 "group:favorites",
@@ -821,12 +829,22 @@ impl Pane {
             icon: icon.clone(),
         };
         let movable = line.page().is_some() && !line.id.starts_with(FAVORITE);
+        let next = match &line.note {
+            Some(Note::Next(next)) => Some(next),
+            _ => None,
+        };
         let title = div()
-            .flex_1()
+            // What comes up next has the room beside it.
+            .map(|title| if next.is_some() { title.flex_none() } else { title.flex_1() })
             .min_w_0()
             .mr(px(6.))
             .truncate()
             .child(line.title.clone());
+        let spoken: SharedString = match &line.note {
+            Some(Note::Count(count)) => format!("{}, {count}", line.title).into(),
+            Some(Note::Next(next)) => format!("{}, {}", line.title, next.full()).into(),
+            None => line.title.clone(),
+        };
         let shape = div()
             .id(named("pane-row"))
             .relative()
@@ -837,7 +855,7 @@ impl Pane {
             .pl(px(left))
             .text_color(ink)
             .role(Role::TreeItem)
-            .aria_label(line.title.clone())
+            .aria_label(spoken)
             .aria_selected(chosen)
             .bg(fill)
             .hover(move |shape| shape.bg(over))
@@ -853,6 +871,7 @@ impl Pane {
                     .child(icon.draw(px(16.), ink)),
             )
             .child(title)
+            .children(line.note.as_ref().map(tiles::end_of))
             .children(chevron)
             .on_click(cx.listener(move |pane, _, window, cx| pane.pick(&id, window, cx)))
             .when(movable, |shape| {
@@ -876,7 +895,10 @@ impl Pane {
                 })
                 .into_any_element()
             }
-            None => shape.into_any_element(),
+            None => match next {
+                Some(next) => hinted(named("next"), next.full(), shape),
+                None => shape.into_any_element(),
+            },
         };
         div()
             .relative()

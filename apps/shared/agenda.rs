@@ -24,6 +24,7 @@ use crate::library::{Library, Reloaded};
 use crate::menu::{colors, menu_on, ContextMenu, Menu, MenuEntry};
 use crate::month;
 use crate::page::small_icon;
+use crate::prefs;
 use crate::records::{tag, title_of, DraggedRow};
 use crate::theme::{self, SystemColor};
 use crate::timing::{self, Timing};
@@ -332,6 +333,42 @@ fn tasks<'a>(workspace: &'a Workspace, sources: &[Source<'a>], today: NaiveDate)
         lines.map(Task::Line).collect()
     });
     all.collect()
+}
+
+/// What a plain row of the sidebar has at its end.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Note {
+    Count(usize),
+    Next(Next),
+}
+
+/// That of Home, the calendar or the tasks, if it is to have one.
+pub fn note(workspace: &Workspace, place: &Place) -> Option<Note> {
+    let tiles = prefs::get().tiles;
+    if !tiles.details || tiles.overviews {
+        return None;
+    }
+    let count = |overview| tiles.counts.then(|| Note::Count(count(workspace, overview)));
+    match place {
+        Place::Home if tiles.has_next() => next(workspace).map(Note::Next),
+        Place::Calendar => count(Overview::Calendar),
+        Place::Tasks => count(Overview::Tasks),
+        _ => None,
+    }
+}
+
+/// That of a favourite.
+pub fn favorite_note(workspace: &Workspace, node: &Node) -> Option<Note> {
+    let tiles = prefs::get().tiles;
+    let shown = tiles.details && !tiles.favorites && tiles.counts;
+    left(workspace, node).filter(|_| shown).map(Note::Count)
+}
+
+/// How many rows a database has. Those that are done do not count, where there is such a thing.
+pub fn left(workspace: &Workspace, node: &Node) -> Option<usize> {
+    let database = node.database.as_ref()?;
+    let rows = workspace.rows(&node.row.id);
+    Some(rows.filter(|row| !database.is_done(row)).count())
 }
 
 /// How many rows there are today, or how many there still are to do.

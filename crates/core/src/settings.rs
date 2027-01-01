@@ -143,13 +143,18 @@ fn settings(system: System) -> Vec<Setting> {
         ),
         (
             Sidebar,
-            "Numbers on Buttons",
-            "large big tiles counts badges",
+            "Details without Large Buttons",
+            "numbers counts badges next event upcoming plain small rows",
+        ),
+        (
+            Sidebar,
+            "Numbers",
+            "large big buttons tiles details counts badges",
         ),
         (
             Sidebar,
             "Next Event on Home",
-            "large big button tile upcoming",
+            "large big button tile details upcoming",
         ),
         (
             Fonts,
@@ -363,7 +368,7 @@ mod tests {
             ];
             assert_eq!(titles("font", system)[..4], fonts);
             assert_eq!(titles("Sidebar", system)[0], "Sidebar");
-            assert_eq!(titles("big num", system), ["Numbers on Buttons · Sidebar"]);
+            assert_eq!(titles("big num", system), ["Numbers · Sidebar"]);
         }
         let calendar = [
             "Calendar · Sidebar",
@@ -432,8 +437,9 @@ mod tests {
         let goal = |typed: &str, system| find_on(typed, true, system)[0].goal();
         for system in ALL {
             assert_eq!(goal("cards", system), Some((Page::Sidebar, Some(5))));
-            assert_eq!(goal("numbers", system), Some((Page::Sidebar, Some(6))));
-            assert_eq!(goal("next event", system), Some((Page::Sidebar, Some(7))));
+            assert_eq!(goal("details", system), Some((Page::Sidebar, Some(6))));
+            assert_eq!(goal("numbers", system), Some((Page::Sidebar, Some(7))));
+            assert_eq!(goal("next event", system), Some((Page::Sidebar, Some(8))));
             assert_eq!(goal("inline", system), Some((Page::Colors, Some(1))));
             assert_eq!(goal("startup", system), Some((Page::General, Some(2))));
             assert_eq!(goal("spellcheck", system), Some((Page::Pages, Some(2))));

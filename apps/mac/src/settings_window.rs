@@ -23,8 +23,8 @@ use objc2_app_kit::{
     NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::ns_string;
-use quire_core::date::DateFormat;
 use quire_core::Color;
+use quire_core::date::DateFormat;
 use quire_core::settings::Page;
 
 use crate::bounce::Bounce;
@@ -662,7 +662,11 @@ impl SettingsView {
             .text_size(px(12.))
             .text_color(theme::secondary())
             .child("Moves files that nothing uses to the Bin");
-        let words = div().flex_1().min_w_0().child("Unused Attachments").child(what);
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child("Unused Attachments")
+            .child(what);
         div()
             .flex()
             .items_center()
@@ -723,7 +727,7 @@ impl SettingsView {
         ]
     }
 
-    /// What the sidebar has large buttons for.
+    /// What the sidebar has large buttons for, and how they look.
     fn draw_tiles() -> Vec<AnyElement> {
         let tiles = prefs::get().tiles;
         let overviews = native_switch("large-overviews", tiles.has_large())
@@ -740,20 +744,31 @@ impl SettingsView {
                 let style = TileStyle::ALL.get(*index).copied().unwrap_or_default();
                 prefs::change(cx, |prefs| prefs.tiles.style = style);
             });
-        let counts = native_switch("large-counts", tiles.counts)
-            .control_size(ControlSize::Small)
-            .enabled(tiles.has_large() || tiles.favorites)
-            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.counts = *on));
-        let next = native_switch("large-next", tiles.next)
-            .control_size(ControlSize::Small)
-            .enabled(tiles.has_large() && tiles.home)
-            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.next = *on));
         vec![
             row("Large buttons for Home, Calendar and Tasks", overviews).into_any_element(),
             row("Large buttons for Favourites", favorites).into_any_element(),
             row("Style of large buttons", style).into_any_element(),
-            row("Numbers on large buttons", counts).into_any_element(),
-            row("Next event on the Home button", next).into_any_element(),
+        ]
+    }
+
+    /// What is said in the sidebar beside the names.
+    fn draw_details() -> Vec<AnyElement> {
+        let tiles = prefs::get().tiles;
+        let counts = native_switch("large-counts", tiles.counts)
+            .control_size(ControlSize::Small)
+            .enabled(tiles.has_large() || tiles.favorites || tiles.details)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.counts = *on));
+        let next = native_switch("large-next", tiles.next)
+            .control_size(ControlSize::Small)
+            .enabled(tiles.home && (tiles.has_large() || tiles.details))
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.next = *on));
+        let details = native_switch("row-details", tiles.details)
+            .control_size(ControlSize::Small)
+            .on_change(|on, _, cx| prefs::change(cx, |prefs| prefs.tiles.details = *on));
+        vec![
+            row("Show details without large buttons too", details).into_any_element(),
+            row("Numbers", counts).into_any_element(),
+            row("Next event on Home", next).into_any_element(),
         ]
     }
 
@@ -918,6 +933,7 @@ impl SettingsView {
             Page::Sidebar => vec![
                 section("Show in Sidebar", self.mark(0, Self::draw_places())).into_any_element(),
                 section("Large Buttons", self.mark(3, Self::draw_tiles())).into_any_element(),
+                section("Details", self.mark(6, Self::draw_details())).into_any_element(),
             ],
             Page::Fonts => {
                 let fonts =

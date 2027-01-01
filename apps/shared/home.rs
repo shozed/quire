@@ -93,6 +93,18 @@ pub struct Next {
     pub title: String,
 }
 
+impl Next {
+    /// When it is, for where there is little room. That it is today goes without saying.
+    pub fn brief(&self) -> &str {
+        self.when.strip_prefix("Today, ").unwrap_or(&self.when)
+    }
+
+    /// All of it, for where there is enough.
+    pub fn full(&self) -> String {
+        format!("{}: {}", self.when, self.title)
+    }
+}
+
 pub fn next(workspace: &Workspace) -> Option<Next> {
     let now = Stamp::now();
     let sources = sources(workspace, Overview::Calendar);

@@ -15,7 +15,7 @@ impl Shell {
         }
     }
 
-    /// Keeps up with the time, which large buttons tell of: the calendar's has the day, and that of Home what
+    /// Keeps up with the time, which the sidebar tells of: the calendar's large button has the day, and Home what
     /// comes up next.
     pub(super) fn keep_time(&mut self, cx: &mut Context<Self>) {
         self.clock = Some(cx.spawn(async move |shell, cx| {
@@ -23,7 +23,7 @@ impl Shell {
             loop {
                 cx.background_executor().timer(Duration::from_secs(60)).await;
                 let told = shell.update(cx, |shell, cx| {
-                    let library = shell.library.as_ref().filter(|_| shell.tiles.has_large())?;
+                    let library = shell.library.as_ref().filter(|_| shell.tiles.has_time())?;
                     let next = match shell.tiles.has_next() {
                         true => agenda::next(&library.read(cx).workspace),
                         false => None,
