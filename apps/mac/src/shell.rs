@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::{Datelike, NaiveDate};
+use futures::channel::mpsc;
 use gpui::{
     AnyElement, App, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
     FontWeight, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle,
@@ -88,48 +89,6 @@ const NARROW: Pixels = px(620.);
 /// How long the pointer rests on a tab before it says more about its page.
 const HINT_AFTER: Duration = Duration::from_millis(700);
 
-/// What a page's menu can do, in the sidebar and in the toolbar.
-#[derive(Clone, Debug, PartialEq)]
-enum Act {
-    NewTab,
-    /// Shows it beside what is shown.
-    Beside,
-    CloseBeside,
-    NewPage,
-    NewDatabase,
-    Favorite,
-    /// The colour of its large button in the sidebar.
-    Color(Option<Color>),
-    /// The view whose rows are counted for the number beside it there.
-    Count(Option<String>),
-    Duplicate,
-    Move,
-    CopyLink,
-    Reveal,
-    Trash,
-    Icon,
-    FullWidth,
-    Statistics,
-    SmallText,
-    Font(Typeface),
-    Template,
-    Markdown,
-    Html,
-    Pdf,
-}
-
-/// What the palette is open for.
-#[derive(Clone, Debug, PartialEq)]
-enum Aim {
-    Open,
-    /// To move this page into what is picked.
-    Move(String),
-    /// To make a page like the one that is picked.
-    Template,
-    /// To have what is picked beside what is shown.
-    Beside,
-}
-
 /// A page beside what the tab shows. It is the same whichever tab that is.
 struct Side {
     /// Where it has been, as a tab has it.
@@ -155,19 +114,16 @@ struct Palette {
     typed: String,
     index: usize,
     aim: Aim,
+    /// What was found last, and for what.
+    found: RefCell<Option<(String, Rc<Vec<Found>>)>>,
     /// Whether its field is to take the keys once it is there.
     asks: Cell<bool>,
 }
 
-#[derive(Clone)]
-enum Found {
-    Page {
-        id: String,
-        path: SharedString,
-        excerpt: SharedString,
-    },
-    TopLevel,
-    Create(String),
+impl Palette {
+    fn query(&self, _: &App) -> String {
+        self.typed.trim().to_owned()
+    }
 }
 
 pub struct Shell {
@@ -216,6 +172,8 @@ pub struct Shell {
     subscriptions: Vec<gpui::Subscription>,
     page_events: Option<gpui::Subscription>,
     watch: Option<gpui::Task<()>>,
+    /// Has it look at once.
+    wake: Option<mpsc::UnboundedSender<()>>,
     clock: Option<gpui::Task<()>>,
 }
 
@@ -414,6 +372,7 @@ impl Shell {
             subscriptions: Vec::new(),
             page_events: None,
             watch: None,
+            wake: None,
             clock: None,
             settings,
         };
@@ -432,157 +391,18 @@ impl Shell {
         shell
     }
 
-    fn open_folder(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush(cx);
-        let mut workspace = match Workspace::open(&folder) {
-            Ok(workspace) => workspace,
-            Err(error) => {
-                self.trouble = Some(Trouble::new(
-                    format!("Quire could not open {}.", folder.display()),
-                    error,
-                ));
-                return cx.notify();
-            }
-        };
-        if prefs::get().opening == Opening::Home {
-            self.settings.go_home();
-        }
-        let mut tabs = self.settings.tabs.clone();
-        let mut first = tabs
-            .get(self.settings.tab)
-            .cloned()
-            .or(self.settings.page.clone());
-        if workspace.nodes().next().is_none() {
-            match welcome::fill(&mut workspace, menus::settings()) {
-                Ok(id) => {
-                    tabs.clear();
-                    first = Some(id);
-                }
-                Err(error) => {
-                    self.trouble = Some(Trouble::new(
-                        format!("Quire could not write to {}.", folder.display()),
-                        error,
-                    ));
-                    return cx.notify();
-                }
-            }
-        }
-        let fleeting = self.settings.fleeting;
-        let library = cx.new(|cx| {
-            let mut library = Library::new(workspace);
-            library.spotlight = if fleeting { None } else { Spotlight::load() };
-            library.calendars_soon(cx);
-            library.reminders_soon(cx);
-            library.spotlight_soon(cx);
-            library
-        });
-        self.subscriptions = vec![
-            cx.observe(&library, |shell, _, cx| {
-                shell.stale = true;
-                cx.notify();
-            }),
-            cx.observe_window_activation(window, |shell, window, cx| {
-                if window.is_window_active() {
-                    shell.refresh(None, cx);
-                    if let Some(library) = &shell.library {
-                        library.update(cx, |library, cx| library.retry_reminders(cx));
-                    }
-                }
-            }),
-        ];
-        self.trouble = None;
-        self.palette = None;
-        self.page = None;
-        self.side = None;
-        self.hint = None;
-        self.settings.enter(folder.clone());
-        self.settings.save();
-        self.stale = true;
-        let (pages, shown) = {
-            let workspace = &library.read(cx).workspace;
-            let exists = |id: &String| match Place::of(id) {
-                Place::Page(id) => workspace.node(&id).is_some(),
-                _ => true,
-            };
-            tabs.retain(exists);
-            if tabs.is_empty() {
-                let first = first.clone().filter(exists).or_else(|| {
-                    workspace
-                        .children(None)
-                        .next()
-                        .map(|node| node.row.id.clone())
-                });
-                tabs.extend(first);
-            }
-            let shown = tabs.iter().position(|id| Some(id) == first.as_ref());
-            (tabs, shown.unwrap_or(0))
-        };
-        self.library = Some(library);
-        self.tabs = Tabs::new(pages.iter().map(|id| Place::of(id)), shown);
-        let beside = self.settings.beside.take();
-        self.load(window, cx);
-        if let Some(id) = beside.filter(|id| self.current().as_ref() != Some(id)) {
-            self.fill_side(Tab::new(Place::Page(id)), window, cx);
-        }
-        self.keep_time(cx);
-        // Other apps, and sync services, write to the folder too.
-        self.watch = Some(cx.spawn(async move |shell, cx| {
-            let mut before: Option<Sight> = None;
-            loop {
-                let (root, old) = (folder.clone(), before.take());
-                let look = cx.background_executor().spawn(async move {
-                    let now = Sight::of(&root);
-                    let change = old.and_then(|old| now.since(&old, &root));
-                    (now, change)
-                });
-                let (now, change) = look.await;
-                if let Some(change) = change
-                    && shell
-                        .update(cx, |shell, cx| shell.refresh(Some(&change), cx))
-                        .is_err()
-                {
-                    break;
-                }
-                before = Some(now);
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-            }
-        }));
-        cx.notify();
-    }
-
-    /// Follows what was done to the folder, which is `change` if that is known.
-    fn refresh(&mut self, change: Option<&Change>, cx: &mut Context<Self>) {
-        if let Some(library) = &self.library {
-            library.update(cx, |library, cx| library.refresh(change, cx));
-        }
-        let gone = match (&self.tabs.here().place, &self.library) {
-            (Place::Page(id), Some(library)) => library.read(cx).workspace.node(id).is_none(),
-            _ => false,
-        };
-        // Another day may have begun, which the calendar's large button shows, and numbers are for.
-        self.stale |= self.tiles.has_time() && self.day.get() != Stamp::today().date;
-        if gone {
-            self.page = None;
-            self.tabs.here_mut().place = Place::Nothing;
-            self.stale = true;
-        }
-        if let (Some(side), Some(library)) = (&self.side, &self.library)
-            && library
-                .read(cx)
-                .workspace
-                .node(&side.page.read(cx).id)
-                .is_none()
-        {
-            self.side = None;
-            self.stale = true;
+    /// Makes what an open folder needs besides its pages.
+    fn furnish(&mut self, library: &Entity<Library>, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings.fleeting {
+            library.update(cx, |library, cx| {
+                library.spotlight = Spotlight::load();
+                library.spotlight_soon(cx);
+            });
         }
     }
 
-    /// Follows a link that an event in Apple Calendar has.
-    pub fn open_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = crate::calendar::page_of(link) {
-            self.go(Place::Page(page), window, cx);
-        }
+    fn is_another_day(&self) -> bool {
+        self.day.get() != Stamp::today().date
     }
 
     fn ask_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1108,115 +928,6 @@ impl Shell {
 
     // ------------------------------------------------------------ what a page's menu does
 
-    fn act(&mut self, act: Act, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // What was just typed belongs in a copy, an export, or the trash too.
-        self.flush(cx);
-        let Some(library) = self.library.clone() else {
-            return;
-        };
-        match act {
-            Act::NewTab => self.open_behind(Place::of(id), cx),
-            Act::Beside => self.open_beside(id, window, cx),
-            Act::CloseBeside => self.close_beside(window, cx),
-            Act::NewPage => self.create(Some(id.to_owned()), "", false, window, cx),
-            Act::NewDatabase => self.create(Some(id.to_owned()), "", true, window, cx),
-            Act::Favorite => {
-                let on = !library.read(cx).workspace.is_favorite(id);
-                self.attempt("change the favourites", cx, |workspace| {
-                    workspace.set_favorite(id, on)
-                });
-            }
-            Act::Color(color) => {
-                self.attempt("change the colour", cx, |workspace| {
-                    workspace.set_tile_color(id, color)
-                });
-            }
-            Act::Count(view) => {
-                self.attempt("change the number", cx, |workspace| {
-                    workspace.set_counted_view(id, view.as_deref())
-                });
-            }
-            Act::Duplicate => {
-                let copy = self.attempt("copy the page", cx, |workspace| workspace.duplicate(id));
-                if let Some(copy) = copy {
-                    self.go(Place::Page(copy), window, cx);
-                }
-            }
-            Act::Move => self.open_palette(Aim::Move(id.to_owned()), window, cx),
-            Act::CopyLink => {
-                let workspace = &library.read(cx).workspace;
-                if let Some(node) = workspace.node(id) {
-                    let link = format!("[{}](page:{id})", node.title());
-                    let link = workspace.markdown_of(None, &link);
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-                }
-            }
-            Act::Reveal => {
-                if let Some(file) = library.read(cx).workspace.file(id) {
-                    cx.reveal_path(&file);
-                }
-            }
-            Act::Trash => {
-                let inside = self
-                    .current()
-                    .is_some_and(|open| library.read(cx).workspace.is_inside(&open, id));
-                let parent = library
-                    .read(cx)
-                    .workspace
-                    .node(id)
-                    .and_then(|node| node.parent.clone());
-                let side = self.side.as_ref().map(|side| side.page.read(cx).id.clone());
-                if side.is_some_and(|open| library.read(cx).workspace.is_inside(&open, id)) {
-                    self.close_beside(window, cx);
-                }
-                if inside {
-                    // Leaves first: an open page would write itself back.
-                    self.page = None;
-                    self.tabs.here_mut().place = Place::Nothing;
-                }
-                let done = self.attempt("move the page to the bin", cx, |workspace| {
-                    workspace.move_to_trash(id)
-                });
-                if inside {
-                    let place = match (done, parent) {
-                        (None, _) => Place::Page(id.to_owned()),
-                        (Some(()), Some(parent)) => Place::Page(parent),
-                        (Some(()), None) => self
-                            .library
-                            .as_ref()
-                            .and_then(|library| {
-                                let workspace = &library.read(cx).workspace;
-                                workspace
-                                    .children(None)
-                                    .next()
-                                    .map(|node| node.row.id.clone())
-                            })
-                            .map_or(Place::Nothing, Place::Page),
-                    };
-                    self.go(place, window, cx);
-                }
-            }
-            Act::Icon => {
-                if let Some(page) = self.pages().find(|page| page.read(cx).id == id) {
-                    page.update(cx, |page, cx| page.reveal_icons(window, cx));
-                }
-            }
-            Act::Statistics => self.tell_statistics(id, cx),
-            Act::FullWidth => self.look(id, cx, |look| look.full_width = !look.full_width),
-            Act::SmallText => self.look(id, cx, |look| look.small_text = !look.small_text),
-            Act::Font(font) => self.look(id, cx, |look| look.typeface = font),
-            Act::Template => {
-                let on = !library.read(cx).workspace.is_template(id);
-                self.attempt("remember the template", cx, |workspace| {
-                    workspace.set_template(id, on)
-                });
-            }
-            Act::Markdown | Act::Html => self.export(id, act == Act::Html, cx),
-            Act::Pdf => self.export_pdf(id, cx),
-        }
-        cx.notify();
-    }
-
     fn export(&mut self, id: &str, html: bool, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
@@ -1251,7 +962,7 @@ impl Shell {
         .detach();
     }
 
-    fn export_pdf(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn export_pdf(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
         };
@@ -1310,36 +1021,6 @@ impl Shell {
         .detach();
     }
 
-    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn_in(window, async move |shell, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else {
-                return;
-            };
-            shell
-                .update_in(cx, |shell, window, cx| {
-                    let mut last = None;
-                    for path in paths {
-                        last = shell
-                            .attempt("import a file", cx, |workspace| {
-                                trade::import(workspace, &path)
-                            })
-                            .or(last);
-                    }
-                    if let Some(id) = last {
-                        shell.go(Place::Page(id), window, cx);
-                    }
-                })
-                .ok();
-        })
-        .detach();
-    }
-
     // ------------------------------------------------------------ search
 
     fn open_palette(&mut self, aim: Aim, window: &mut Window, cx: &mut Context<Self>) {
@@ -1352,74 +1033,10 @@ impl Shell {
             typed: String::new(),
             index: 0,
             aim,
+            found: RefCell::default(),
             asks: Cell::new(true),
         });
         cx.notify();
-    }
-
-    fn found(&self, cx: &App) -> Vec<Found> {
-        let (Some(palette), Some(library)) = (&self.palette, &self.library) else {
-            return Vec::new();
-        };
-        let workspace = &library.read(cx).workspace;
-        let query = palette.typed.trim().to_owned();
-        let entry = |id: &str, excerpt: String| {
-            let path: Vec<&str> = workspace
-                .ancestors(id)
-                .into_iter()
-                .map(Node::title)
-                .collect();
-            Found::Page {
-                id: id.to_owned(),
-                path: path.join(" › ").into(),
-                excerpt: excerpt.into(),
-            }
-        };
-        if palette.aim == Aim::Template {
-            let templates = workspace.templates(None).into_iter();
-            let fitting = templates.filter(|node| matches(node.title(), &query).is_some());
-            return fitting
-                .map(|node| entry(&node.row.id, String::new()))
-                .collect();
-        }
-        if let Aim::Move(moving) = &palette.aim {
-            let database = workspace.node(moving).is_some_and(Node::is_database);
-            let mut list: Vec<(usize, &Node)> = workspace
-                .nodes()
-                .filter(|node| !workspace.is_inside(&node.row.id, moving))
-                .filter(|node| !(database && node.is_database()))
-                .filter_map(|node| Some((matches(node.title(), &query)?, node)))
-                .collect();
-            list.sort_by_key(|(score, node)| (*score, node.title().to_lowercase()));
-            let top = matches("Top Level", &query).map(|_| Found::TopLevel);
-            let pages = list.into_iter().take(50);
-            return top
-                .into_iter()
-                .chain(pages.map(|(_, node)| entry(&node.row.id, String::new())))
-                .collect();
-        }
-        // One cannot be beside itself.
-        let here = self.current().filter(|_| palette.aim == Aim::Beside);
-        let is_free = |id: &str| here.as_deref() != Some(id);
-        if query.is_empty() {
-            let mut recent: Vec<&Node> = workspace
-                .nodes()
-                .filter(|node| is_free(&node.row.id))
-                .collect();
-            recent.sort_by_key(|node| std::cmp::Reverse(node.row.edited));
-            return recent
-                .into_iter()
-                .take(20)
-                .map(|node| entry(&node.row.id, String::new()))
-                .collect();
-        }
-        let hits = workspace.search(&query);
-        hits.into_iter()
-            .filter(|hit| is_free(&hit.id))
-            .take(50)
-            .map(|hit| entry(&hit.id, hit.excerpt))
-            .chain([Found::Create(query)])
-            .collect()
     }
 
     fn draw_palette(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -1428,7 +1045,8 @@ impl Shell {
         let palette = self.palette.as_ref()?;
         let library = self.library.as_ref()?;
         let workspace = &library.read(cx).workspace;
-        let rows = self.found(cx).into_iter().map(|found| {
+        let rows = self.found(cx);
+        let rows = rows.iter().map(|found| {
             let row = |icon, title: String| pick_list::Row {
                 icon,
                 title,
@@ -1440,7 +1058,7 @@ impl Shell {
                 Found::Page { id, path, excerpt } => pick_list::Row {
                     detail: path.to_string(),
                     below: excerpt.to_string(),
-                    ..match workspace.node(&id) {
+                    ..match workspace.node(id) {
                         Some(node) => row(icon_of(node, workspace), node.title().to_owned()),
                         None => row(Icon::Symbol("doc.text"), String::new()),
                     }

@@ -21,6 +21,10 @@ use quire_core::Color;
 use crate::glyphs;
 use crate::prefs::{self, Fill};
 
+#[path = "../../shared/windows-linux/theme.rs"]
+mod paired;
+pub use paired::*;
+
 pub const BODY: Pixels = px(15.);
 /// What may not be as it was meant.
 pub const CAUTION: SystemColor = SystemColor::Caution;
@@ -403,15 +407,6 @@ pub fn overlay_corner() -> Pixels {
     look().overlay_corner
 }
 
-/// Whether the app is light or dark now, whatever that comes from.
-fn appearance() -> Appearance {
-    if is_dark() {
-        Appearance::Dark
-    } else {
-        Appearance::Light
-    }
-}
-
 pub fn system_color(color: SystemColor) -> Hsla {
     let look = look();
     match color {
@@ -568,15 +563,6 @@ pub fn selection() -> Hsla {
     accent().opacity(0.32)
 }
 
-/// Behind code within a line, if there is to be anything.
-pub fn code_fill() -> Option<Hsla> {
-    match prefs::get().code_fill {
-        Fill::Usual => Some(inset()),
-        Fill::Nothing => None,
-        Fill::Of(color) => Some(wash(color)),
-    }
-}
-
 /// Behind what the pointer is over.
 pub fn hover() -> Hsla {
     label().opacity(0.07)
@@ -614,17 +600,6 @@ pub fn inset() -> Hsla {
 
 pub fn alarm() -> Hsla {
     look().alarm
-}
-
-/// What a colour is unless another was chosen for it in the settings: near to those of GNOME, which in the
-/// dark are lighter.
-fn system(color: Color, appearance: Appearance) -> Hsla {
-    let (light, dark) = shades(color);
-    rgb(match appearance {
-        Appearance::Light => light,
-        Appearance::Dark => dark,
-    })
-    .into()
 }
 
 /// For what has white text on it. In the dark, the usual one would be too bright for that.
@@ -721,14 +696,6 @@ pub fn tick_box_inked(color: Color) -> AnyElement {
 /// What a task in a page has before it, and one in a list, which can be in a colour of its own.
 pub fn todo_tick(on: bool) -> AnyElement {
     tick_box(on)
-}
-
-pub fn task_tick(on: bool, color: Color) -> AnyElement {
-    if on {
-        tick_box_inked(color)
-    } else {
-        tick_box(false)
-    }
 }
 
 /// A box to tick. A table has too many for each to be a control of its own.

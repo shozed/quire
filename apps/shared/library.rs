@@ -154,6 +154,18 @@ impl Library {
         done
     }
 
+    /// To be called when the person comes back to the window. What was changed meanwhile is found out without
+    /// this, but not what can be read again now and could not before.
+    pub fn come_back(&mut self, cx: &mut Context<Self>) {
+        if self.lost || !self.workspace.unread().is_empty() {
+            return self.refresh(None, cx);
+        }
+        self.attempt("read the folder", cx, |workspace| {
+            workspace.ask_again();
+            Ok(())
+        });
+    }
+
     /// Reads the folder again, unless `change` was made from here.
     pub fn refresh(&mut self, change: Option<&Change>, cx: &mut Context<Self>) {
         if !self.lost && change.is_some_and(|change| self.workspace.knows(change)) {

@@ -39,6 +39,14 @@ use crate::theme::Appearance;
 use crate::theme::SystemColor;
 use crate::{controls, prefs, theme, themes, updates};
 
+#[path = "../../shared/settings_window.rs"]
+mod alike;
+use alike::*;
+
+#[path = "../../shared/windows-linux/settings_window.rs"]
+mod paired;
+use paired::*;
+
 const WIDTH: f32 = 840.;
 /// Enough for all pages but Shortcuts and About, which scroll. On a small screen the window is lower.
 const HEIGHT: f32 = 800.;
@@ -109,59 +117,12 @@ const TESTERS: [Person; 4] = [
     ),
 ];
 
-/// The pictures of those named here, round. What is behind one is for where it has no background of its own.
-fn portraits() -> impl Iterator<Item = AnyElement> {
-    static PICTURES: LazyLock<Vec<Arc<Image>>> = LazyLock::new(|| {
-        let people = std::iter::once(MAKER).chain(TESTERS);
-        people
-            .map(|person| Arc::new(Image::from_bytes(ImageFormat::Png, person.3.to_vec())))
-            .collect()
-    });
-    PICTURES.iter().map(|picture| {
-        let picture = img(picture.clone()).size_full().rounded_full();
-        let round = div()
-            .flex_none()
-            .size(px(PORTRAIT))
-            .rounded_full()
-            .bg(theme::label().opacity(0.08));
-        round.child(picture).into_any_element()
-    })
-}
-
-/// What the entries of the menu for it stand for: two, a line, and then the colours.
-fn fill_at(index: usize) -> Fill {
-    match index {
-        0 => Fill::Usual,
-        1 => Fill::Nothing,
-        _ => index
-            .checked_sub(3)
-            .and_then(|index| Color::ALL.get(index).copied())
-            .map_or(Fill::Usual, Fill::Of),
-    }
-}
-
 /// What is new, and gets an icon.
 #[derive(Clone, Copy)]
 enum New {
     Page,
     /// Of a database.
     Entry,
-}
-
-impl New {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Page => "New Pages",
-            Self::Entry => "New Database Entries",
-        }
-    }
-
-    fn icon(self, prefs: &mut Prefs) -> &mut Option<String> {
-        match self {
-            Self::Page => &mut prefs.icon,
-            Self::Entry => &mut prefs.row_icon,
-        }
-    }
 }
 
 /// Where there are more than enough themes.
@@ -348,16 +309,6 @@ fn section(title: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
         .gap(px(6.))
         .child(strong(title).px(px(2.)))
         .child(group(rows))
-}
-
-fn row(title: &'static str, control: impl IntoElement) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .min_h(px(56.))
-        .child(div().flex_1().min_w_0().child(title))
-        .child(control)
 }
 
 /// One that is on or off, which it says beside the switch, as in Windows' own settings.
@@ -642,21 +593,6 @@ impl SettingsView {
         rows.into_iter().enumerate().map(mark).collect()
     }
 
-    /// Brings the row into sight that this is in. How far down it is, is only known once it is drawn.
-    fn seeker(&self) -> impl IntoElement + use<> {
-        let (seeks, scroll) = (self.seeks.clone(), self.scroll.clone());
-        let seek = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-            let sight = scroll.bounds();
-            if !seeks.replace(false) || bounds.bottom() <= sight.bottom() {
-                return;
-            }
-            let down = bounds.center().y - sight.center().y;
-            scroll.set_offset(scroll.offset() - point(px(0.), down));
-            window.on_next_frame(|window, _| window.refresh());
-        };
-        canvas(seek, |_, _, _, _| ()).absolute().inset_0()
-    }
-
     fn draw_font(&self, face: Face) -> AnyElement {
         let (title, id, usual, all) = match face {
             Face::System => ("System", "font", face.usual(), &self.families),
@@ -833,35 +769,6 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn toggle_icons(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
-        if self.icons.take().is_some() {
-            return;
-        }
-        let current = new.icon(&mut (*prefs::get()).clone()).clone();
-        let view = cx.weak_entity();
-        let place = self.icon_places[new as usize].clone();
-        let tell = move |event: &IconEvent, _: &mut Window, cx: &mut App| {
-            let icon = match event {
-                IconEvent::Picked { icon, .. } => Some(Some(icon.clone())),
-                IconEvent::Removed => Some(None),
-                _ => None,
-            };
-            if let Some(icon) = icon {
-                prefs::change(cx, |prefs| *new.icon(prefs) = icon);
-            }
-            let done = !matches!(event, IconEvent::Picked { done: false, .. });
-            view.update(cx, |view, cx| {
-                if done {
-                    view.icons = None;
-                }
-                cx.notify();
-            })
-            .ok();
-        };
-        self.icons = icon_picker::open(&place, current, Kinds::Signs, window, cx, tell);
-        cx.notify();
-    }
-
     fn draw_code_fill(&self) -> AnyElement {
         let own = prefs::get().code_fill;
         let entries = move |_: &App| {
@@ -889,76 +796,6 @@ impl SettingsView {
             act,
         );
         row("Background", div().w(px(CHOICE)).child(popup)).into_any_element()
-    }
-
-    fn draw_themes(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        let browse = button("themes-browse", "Browse…").on_click(|_, _, cx| cx.open_url(THEMES));
-        let import = button("themes-import", "Import…")
-            .on_click(cx.listener(|view, _, _, cx| view.import(cx)));
-        let what: SharedString = match &self.trouble {
-            Some(trouble) => trouble.clone(),
-            None => "Colours for light or dark, from a .conf file".into(),
-        };
-        let what = div()
-            .text_size(px(12.))
-            .text_color(theme::secondary())
-            .child(what);
-        let words = div().flex_1().min_w_0().child("Kitty Themes").child(what);
-        let row = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .py(px(6.))
-            .child(words)
-            .child(browse)
-            .child(import);
-        vec![row.into_any_element()]
-    }
-
-    fn import(&mut self, cx: &mut Context<Self>) {
-        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else {
-                return;
-            };
-            let trouble = themes::import(paths, cx).await;
-            view.update(cx, |view, cx| {
-                view.trouble = trouble.map(Into::into);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn draw_icon(&self, new: New, cx: &Context<Self>) -> AnyElement {
-        let own = new.icon(&mut (*prefs::get()).clone()).clone();
-        let shown = match &own {
-            // Only a picture would need the folder, and that cannot be chosen here.
-            Some(own) => icon(own, Path::new(""), px(20.)),
-            None => theme::symbol("doc.text", px(16.), SystemColor::SecondaryLabel),
-        };
-        let button = button(
-            new.title(),
-            if own.is_some() {
-                "Change…"
-            } else {
-                "Choose…"
-            },
-        )
-        .on_click(cx.listener(move |view, _, window, cx| view.toggle_icons(new, window, cx)));
-        let control = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(shown)
-            .child(anchor(&self.icon_places[new as usize], button));
-        row(new.title(), control).into_any_element()
     }
 
     fn draw_about(&self) -> AnyElement {

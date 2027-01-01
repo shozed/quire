@@ -492,7 +492,13 @@ pub struct Hit {
     pub id: String,
     /// The text around what was found in the body; empty when it was the title that matched.
     pub excerpt: String,
-    score: u32,
+}
+
+/// Where Obsidian keeps the types of properties, if the folder is in a vault of it.
+pub(crate) fn types_file(root: &Path) -> Option<PathBuf> {
+    let mut folders = root.ancestors().take(8);
+    let vault = folders.find(|folder| folder.join(".obsidian").is_dir())?;
+    Some(vault.join(".obsidian/types.json"))
 }
 
 fn missing(id: &str) -> io::Error {
@@ -930,13 +936,7 @@ impl Workspace {
     }
 
     fn read_types(&self) -> BTreeMap<String, String> {
-        let vault = self
-            .root
-            .ancestors()
-            .take(8)
-            .find(|folder| folder.join(".obsidian").is_dir());
-        let text =
-            vault.and_then(|vault| fs::read_to_string(vault.join(".obsidian/types.json")).ok());
+        let text = types_file(&self.root).and_then(|file| fs::read_to_string(file).ok());
         let json: Json = text
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
@@ -1240,6 +1240,11 @@ impl Workspace {
     fn outdate(&mut self) {
         self.linked = OnceLock::new();
         self.listed = OnceLock::new();
+        self.ask_again();
+    }
+
+    /// Has queries asked anew once they are next shown, as what they find can depend on the time.
+    pub fn ask_again(&mut self) {
         self.queries = OnceLock::new();
         for asked in self.asked.values_mut() {
             asked.found = OnceLock::new();
@@ -2327,14 +2332,15 @@ impl Workspace {
         found
     }
 
-    /// Pages with every word of `query` in them, those with it in their title first.
-    pub fn search(&self, query: &str) -> Vec<Hit> {
+    /// Pages with every word of `query` in them, those with it in their title first, and no more than
+    /// `most` of them.
+    pub fn search(&self, query: &str, most: usize) -> Vec<Hit> {
         let query = query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         if words.is_empty() {
             return Vec::new();
         }
-        let mut hits: Vec<(&Node, Hit)> = self
+        let mut hits: Vec<(u32, bool, &Node)> = self
             .nodes
             .values()
             .filter_map(|node| {
@@ -2342,7 +2348,7 @@ impl Workspace {
                 let values = node.row.values.values().map(Value::plain);
                 let values = values.collect::<Vec<_>>().join(" ").to_lowercase();
                 let body = node.body.to_lowercase();
-                let mut score = 0;
+                let mut score: u32 = 0;
                 for word in &words {
                     score += if title.starts_with(word) {
                         8
@@ -2359,19 +2365,23 @@ impl Workspace {
                 if title.contains(query.trim()) {
                     score += 10;
                 }
-                let excerpt = if words.iter().all(|word| title.contains(word)) {
-                    String::new()
-                } else {
-                    excerpt(&node.body, &words)
-                };
-                let id = node.row.id.clone();
-                Some((node, Hit { id, excerpt, score }))
+                let titled = words.iter().all(|word| title.contains(word));
+                Some((score, titled, node))
             })
             .collect();
-        hits.sort_by(|(a, a_hit), (b, b_hit)| {
-            (b_hit.score, b.row.edited, &a.row.id).cmp(&(a_hit.score, a.row.edited, &b.row.id))
+        hits.sort_by(|(a_score, _, a), (b_score, _, b)| {
+            (b_score, b.row.edited, &a.row.id).cmp(&(a_score, a.row.edited, &b.row.id))
         });
-        hits.into_iter().map(|(_, hit)| hit).collect()
+        // Finding the place in a page takes longer than finding the page.
+        let hits = hits.into_iter().take(most);
+        hits.map(|(_, titled, node)| Hit {
+            id: node.row.id.clone(),
+            excerpt: match titled {
+                true => String::new(),
+                false => excerpt(&node.body, &words),
+            },
+        })
+        .collect()
     }
 
     // ------------------------------------------------------------ writing
@@ -4725,12 +4735,13 @@ mod tests {
         let text = Block::paragraph("İstanbul first, then the trip to ROME by train");
         workspace.save_blocks(&body, &[text]).unwrap();
         workspace.add_page(None, "Rome").unwrap();
-        let hits = workspace.search("trip rome");
+        let hits = workspace.search("trip rome", 50);
         let ids: Vec<_> = hits.iter().map(|hit| hit.id.clone()).collect();
         assert_eq!(ids, [title, body]);
         assert_eq!(hits[0].excerpt, "");
         assert!(hits[1].excerpt.contains("trip to ROME"));
-        assert!(workspace.search("  ").is_empty());
+        assert_eq!(workspace.search("trip rome", 1).len(), 1);
+        assert!(workspace.search("  ", 50).is_empty());
     }
 
     #[test]
@@ -5062,6 +5073,12 @@ mod tests {
         assert!(matches!(&own, Change::Pages(pages) if pages.len() == 1));
         assert!(workspace.knows(&own));
         assert!(!workspace.refresh().unwrap());
+
+        // What Obsidian says of properties counts too, although it is in a hidden folder.
+        fs::create_dir(folder.0.join(".obsidian")).unwrap();
+        write(&folder, ".obsidian/types.json", "{}");
+        assert_eq!(change(), Some(Change::More));
+        assert_eq!(change(), None);
 
         // Written elsewhere, also when that is a page that was just written from here.
         write(&folder, "Two.md", "---\nstatus: open\n---\nfrom Obsidian\n");

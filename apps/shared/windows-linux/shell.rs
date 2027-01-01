@@ -2,39 +2,24 @@
 
 use super::*;
 
+impl Palette {
+    pub(super) fn query(&self, cx: &App) -> String {
+        self.field.read(cx).text().trim().to_owned()
+    }
+}
+
 impl Shell {
-    /// Follows what was done to the folder, which is `change` if that is known.
-    pub(super) fn refresh(&mut self, change: Option<&Change>, cx: &mut Context<Self>) {
-        if let Some(library) = &self.library {
-            library.update(cx, |library, cx| library.refresh(change, cx));
-        }
-        let gone = match (&self.tabs.here().place, &self.library) {
-            (Place::Page(id), Some(library)) => library.read(cx).workspace.node(id).is_none(),
-            _ => false,
-        };
-        // Another day may have begun, which the calendar's large button shows, and numbers are for.
-        if self.tiles.has_time() && self.day != tiles::today() {
-            self.stale = true;
-            cx.notify();
-        }
-        if gone {
-            self.page = None;
-            self.tabs.here_mut().place = Place::Nothing;
-            self.stale = true;
-        }
-        if let (Some(side), Some(library)) = (&self.side, &self.library)
-            && library.read(cx).workspace.node(&side.page.read(cx).id).is_none()
-        {
-            self.side = None;
-            self.stale = true;
-        }
+    /// Makes what an open folder needs besides its pages.
+    pub(super) fn furnish(&mut self, _: &Entity<Library>, window: &mut Window, cx: &mut Context<Self>) {
+        let (unfolded, width) = (self.settings.expanded.clone(), self.settings.pane);
+        let open = !self.settings.hidden;
+        let pane = cx.new(|cx| Pane::new(unfolded, width, open, cx));
+        self.subscriptions.push(cx.subscribe_in(&pane, window, Self::pane_event));
+        self.pane = Some(pane);
     }
 
-    /// Follows a link that a reminder or an event in a calendar has.
-    pub fn open_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = crate::calendar::page_of(link) {
-            self.go(Place::Page(page), window, cx);
-        }
+    pub(super) fn is_another_day(&self) -> bool {
+        self.day != tiles::today()
     }
 
     /// Before the window goes.
@@ -374,6 +359,19 @@ impl Shell {
         }
     }
 
+    /// What is to have the keys again after a menu or the palette: what had them last, if that is still there.
+    pub(super) fn back(&self, window: &Window) -> FocusHandle {
+        let last = self.last.clone().filter(|last| self.inside.contains(last, window));
+        last.unwrap_or_else(|| self.focus.clone())
+    }
+
+    pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        let back = self.back(window);
+        window.focus(&back, cx);
+        cx.notify();
+    }
+
     pub(super) fn open_palette(
         &mut self,
         aim: Aim,
@@ -396,7 +394,7 @@ impl Shell {
         });
         // What the page has selected is not to be cut or styled from here.
         window.focus(&field.focus_handle(cx), cx);
-        self.palette = Some(Palette { field, index: 0, aim, _typed: typed });
+        self.palette = Some(Palette { field, index: 0, aim, found: RefCell::default(), _typed: typed });
         cx.notify();
     }
 
@@ -419,66 +417,6 @@ impl Shell {
             // Tab has nowhere to go from here.
             FieldEvent::Tabbed(_) | FieldEvent::Blurred => {}
         }
-    }
-
-    pub(super) fn found(&self, cx: &App) -> Vec<Found> {
-        let (Some(palette), Some(library)) = (&self.palette, &self.library) else {
-            return Vec::new();
-        };
-        let workspace = &library.read(cx).workspace;
-        let query = palette.field.read(cx).text().trim().to_owned();
-        let entry = |id: &str, excerpt: String| {
-            let path: Vec<&str> = workspace
-                .ancestors(id)
-                .into_iter()
-                .map(Node::title)
-                .collect();
-            Found::Page {
-                id: id.to_owned(),
-                path: path.join(" › ").into(),
-                excerpt: excerpt.into(),
-            }
-        };
-        if palette.aim == Aim::Template {
-            let templates = workspace.templates(None).into_iter();
-            let fitting = templates.filter(|node| matches(node.title(), &query).is_some());
-            return fitting.map(|node| entry(&node.row.id, String::new())).collect();
-        }
-        if let Aim::Move(moving) = &palette.aim {
-            let database = workspace.node(moving).is_some_and(Node::is_database);
-            let mut list: Vec<(usize, &Node)> = workspace
-                .nodes()
-                .filter(|node| !workspace.is_inside(&node.row.id, moving))
-                .filter(|node| !(database && node.is_database()))
-                .filter_map(|node| Some((matches(node.title(), &query)?, node)))
-                .collect();
-            list.sort_by_key(|(score, node)| (*score, node.title().to_lowercase()));
-            let top = matches("Top Level", &query).map(|_| Found::TopLevel);
-            let pages = list.into_iter().take(50);
-            return top
-                .into_iter()
-                .chain(pages.map(|(_, node)| entry(&node.row.id, String::new())))
-                .collect();
-        }
-        // One cannot be beside itself.
-        let here = self.current().filter(|_| palette.aim == Aim::Beside);
-        let is_free = |id: &str| here.as_deref() != Some(id);
-        if query.is_empty() {
-            let mut recent: Vec<&Node> = workspace.nodes().filter(|node| is_free(&node.row.id)).collect();
-            recent.sort_by_key(|node| std::cmp::Reverse(node.row.edited));
-            return recent
-                .into_iter()
-                .take(20)
-                .map(|node| entry(&node.row.id, String::new()))
-                .collect();
-        }
-        let hits = workspace.search(&query);
-        hits.into_iter()
-            .filter(|hit| is_free(&hit.id))
-            .take(50)
-            .map(|hit| entry(&hit.id, hit.excerpt))
-            .chain([Found::Create(query)])
-            .collect()
     }
 
     pub(super) fn pane_event(

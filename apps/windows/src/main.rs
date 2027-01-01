@@ -104,6 +104,10 @@ use quire_core::settings::Page;
 use crate::shell::Shell;
 use win as system;
 
+#[path = "../../shared/windows-linux/main.rs"]
+mod paired;
+use paired::*;
+
 /// The window with the notes. That of the settings can be there without it.
 struct Main {
     window: AnyWindowHandle,
@@ -128,26 +132,6 @@ pub fn window_options(title: &'static str, bounds: WindowBounds) -> WindowOption
             ..Default::default()
         }),
         ..Default::default()
-    }
-}
-
-/// Where the window was the last time, if a screen is still there.
-fn frame(settings: &Session, cx: &App) -> WindowBounds {
-    let (sides, whole) = settings.frame.unwrap_or_default();
-    let [left, top, width, height] = sides.map(px);
-    let bounds = Bounds::new(point(left, top), size(width, height));
-    // The part to take hold of it by.
-    let bar = Bounds::new(bounds.origin, size(width, px(48.)));
-    let seen = |bar: &Bounds<Pixels>| {
-        cx.displays().iter().any(|screen| {
-            let part = screen.bounds().intersect(bar);
-            part.size.width > px(100.) && part.size.height > px(20.)
-        })
-    };
-    match () {
-        _ if !seen(&bar) => WindowBounds::Windowed(Bounds::centered(None, size(px(1180.), px(780.)), cx)),
-        _ if whole => WindowBounds::Maximized(bounds),
-        _ => WindowBounds::Windowed(bounds),
     }
 }
 
@@ -193,26 +177,6 @@ fn open_window(links: Vec<String>, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Opens the pages that links from other apps and from reminders lead to.
-fn follow_links(links: Vec<String>, cx: &mut App) {
-    let main = cx.try_global::<Main>().map(|main| (main.window, main.shell.clone()));
-    let shown = main.is_some_and(|(window, shell)| {
-        let follow = window.update(cx, |_, window, cx| {
-            shell.update(cx, |shell, cx| {
-                for link in &links {
-                    shell.open_link(link, window, cx);
-                }
-            });
-            window.activate_window();
-        });
-        follow.is_ok()
-    });
-    if !shown {
-        open_window(links, cx);
-    }
-    cx.activate(true);
 }
 
 fn is_link(argument: &String) -> bool {

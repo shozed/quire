@@ -39,6 +39,10 @@ use crate::shell::Shell;
 use crate::shortcuts::{self, Shortcuts};
 use crate::{prefs, theme, themes, updates};
 
+#[path = "../../shared/settings_window.rs"]
+mod alike;
+use alike::*;
+
 const WIDTH: f32 = 725.;
 /// Enough for all pages but Shortcuts and About, which scroll. On a small screen the window is lower.
 const HEIGHT: f32 = 723.;
@@ -110,38 +114,8 @@ const TESTERS: [Person; 4] = [
     ),
 ];
 
-/// The pictures of those named here, round. What is behind one is for where it has no background of its own.
-fn portraits() -> impl Iterator<Item = AnyElement> {
-    static PICTURES: LazyLock<Vec<Arc<Image>>> = LazyLock::new(|| {
-        let people = std::iter::once(MAKER).chain(TESTERS);
-        people
-            .map(|person| Arc::new(Image::from_bytes(ImageFormat::Png, person.3.to_vec())))
-            .collect()
-    });
-    PICTURES.iter().map(|picture| {
-        let picture = img(picture.clone()).size_full().rounded_full();
-        let round = div()
-            .flex_none()
-            .size(px(PORTRAIT))
-            .rounded_full()
-            .bg(theme::label().opacity(0.08));
-        round.child(picture).into_any_element()
-    })
-}
 /// Tells the app's icon apart from the other native views of the window.
 const ICON: u64 = u64::from_be_bytes(*b"quireapp");
-
-/// What the entries of the menu for it stand for: two, a line, and then the colours.
-fn fill_at(index: usize) -> Fill {
-    match index {
-        0 => Fill::Usual,
-        1 => Fill::Nothing,
-        _ => index
-            .checked_sub(3)
-            .and_then(|index| Color::ALL.get(index).copied())
-            .map_or(Fill::Usual, Fill::Of),
-    }
-}
 
 /// What is new, and gets an icon.
 #[derive(Clone, Copy)]
@@ -149,22 +123,6 @@ enum New {
     Page,
     /// Of a database.
     Entry,
-}
-
-impl New {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Page => "New Pages",
-            Self::Entry => "New Database Entries",
-        }
-    }
-
-    fn icon(self, prefs: &mut Prefs) -> &mut Option<String> {
-        match self {
-            Self::Page => &mut prefs.icon,
-            Self::Entry => &mut prefs.row_icon,
-        }
-    }
 }
 
 /// Where there are more than enough themes.
@@ -603,27 +561,6 @@ impl SettingsView {
         vec![row.into_any_element()]
     }
 
-    fn import(&mut self, cx: &mut Context<Self>) {
-        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else {
-                return;
-            };
-            let trouble = themes::import(paths, cx).await;
-            view.update(cx, |view, cx| {
-                view.trouble = trouble.map(Into::into);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn draw_icon(&self, new: New, cx: &Context<Self>) -> AnyElement {
         let own = new.icon(&mut (*prefs::get()).clone()).clone();
         let shown = match &own {
@@ -832,21 +769,6 @@ impl SettingsView {
                 .into_any_element()
         };
         rows.into_iter().enumerate().map(mark).collect()
-    }
-
-    /// Brings the row into sight that this is in. How far down it is, is only known once it is drawn.
-    fn seeker(&self) -> impl IntoElement + use<> {
-        let (seeks, scroll) = (self.seeks.clone(), self.scroll.clone());
-        let seek = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-            let sight = scroll.bounds();
-            if !seeks.replace(false) || bounds.bottom() <= sight.bottom() {
-                return;
-            }
-            let down = bounds.center().y - sight.center().y;
-            scroll.set_offset(scroll.offset() - point(px(0.), down));
-            window.on_next_frame(|window, _| window.refresh());
-        };
-        canvas(seek, |_, _, _, _| ()).absolute().inset_0()
     }
 
     fn draw_about(&self) -> AnyElement {
