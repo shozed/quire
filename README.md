@@ -6,6 +6,7 @@ each system, made with the controls of that system:
 | | |
 | --- | --- |
 | [`apps/mac`](apps/mac) | For macOS |
+| [`apps/mac-coffee`](apps/mac-coffee) | For macOS, made in [Coffee](https://instant.coffee/) |
 | [`apps/windows`](apps/windows) | For Windows |
 | [`apps/linux`](apps/linux) | For Linux, with packages for Arch, Fedora, Debian and Ubuntu |
 | [`apps/shared`](apps/shared) | The screens that are the same in all of them, or in those for Windows and Linux |
