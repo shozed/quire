@@ -39,7 +39,7 @@ use quire_core::trade;
 use quire_core::watch::{Change, Sight};
 use quire_core::welcome;
 
-use crate::agenda::{self, Agenda, AgendaEvent, Note};
+use crate::agenda::{self, Agenda, AgendaEvent, Counting, Note};
 use crate::ask::{self, Trouble};
 use crate::bounce::Bounce;
 use crate::editor::{matches, panel};
@@ -100,6 +100,8 @@ enum Act {
     Favorite,
     /// The colour of its large button in the sidebar.
     Color(Option<Color>),
+    /// The view whose rows are counted for the number beside it there.
+    Count(Option<String>),
     Duplicate,
     Move,
     CopyLink,
@@ -184,6 +186,8 @@ pub struct Shell {
     databases: Rc<RefCell<Vec<String>>>,
     /// And the colours that were chosen for large buttons.
     tints: Rc<RefCell<HashMap<String, Color>>>,
+    /// And what the numbers beside favourites can be those of.
+    countings: Rc<RefCell<HashMap<String, Counting>>>,
     page: Option<Entity<PageView>>,
     side: Option<Side>,
     /// Whether the line between the two is being dragged.
@@ -249,8 +253,14 @@ fn greeting(symbol: &'static str, title: &'static str, text: &'static str) -> gp
         )
 }
 
-/// `whole` for the toolbar's menu, which has what is about the page itself too. `colors` are for that of
-/// its large button in the sidebar, if it has one.
+/// What the number beside a favourite is that of, for its menu.
+fn count_menu(counting: Option<&Counting>) -> Menu<Act> {
+    let inner = counting.map(|counting| counting.menu(Act::Count));
+    Menu::new().submenu("Count", "number", inner.unwrap_or_default())
+}
+
+/// `whole` for the toolbar's menu, which has what is about the page itself too. `own` is what
+/// is only for where it was opened, such as the colour of a large button.
 fn page_menu(
     node: Option<&Node>,
     database: bool,
@@ -258,7 +268,7 @@ fn page_menu(
     template: bool,
     whole: bool,
     split: bool,
-    colors: Menu<Act>,
+    own: Menu<Act>,
 ) -> Menu<Act> {
     let look = node.map(|node| node.look.clone()).unwrap_or_default();
     let star = if favorite {
@@ -306,7 +316,7 @@ fn page_menu(
                 .separator()
         })
         .item(star.0, star.1, Act::Favorite)
-        .submenu("Colour", "paintpalette", colors)
+        .then(own)
         .when(whole, |menu| {
             menu.when(!database, |menu| {
                 let small = MenuEntry::item("Small Text")
@@ -382,6 +392,7 @@ impl Shell {
             picked: RefCell::default(),
             databases: Rc::default(),
             tints: Rc::default(),
+            countings: Rc::default(),
             page: None,
             side: None,
             parting: false,
@@ -1120,6 +1131,11 @@ impl Shell {
                     workspace.set_tile_color(id, color)
                 });
             }
+            Act::Count(view) => {
+                self.attempt("change the number", cx, |workspace| {
+                    workspace.set_counted_view(id, view.as_deref())
+                });
+            }
             Act::Duplicate => {
                 let copy = self.attempt("copy the page", cx, |workspace| workspace.duplicate(id));
                 if let Some(copy) = copy {
@@ -1571,14 +1587,18 @@ impl Shell {
             shell.follow_from(id.as_deref().unwrap_or_default(), place, window, cx);
         }));
         let (favorites, databases) = (self.favorites.clone(), self.databases.clone());
+        let countings = self.countings.clone();
         let menu = move |id: &str| {
+            let countings = countings.borrow();
+            // Further down, it has no number.
+            let counting = id.strip_prefix(FAVORITE).and_then(|id| countings.get(id));
             let id = id.strip_prefix(FAVORITE).unwrap_or(id);
             if id.contains(':') {
                 return Menu::new();
             }
             let favorite = favorites.borrow().iter().any(|favorite| favorite == id);
             let database = databases.borrow().iter().any(|database| database == id);
-            page_menu(None, database, favorite, false, false, false, Menu::new())
+            page_menu(None, database, favorite, false, false, false, count_menu(counting))
         };
         let shown = menu.clone();
         let entity = cx.entity();
@@ -1678,14 +1698,15 @@ impl Shell {
             return;
         };
         let (favorites, databases) = (self.favorites.clone(), self.databases.clone());
-        let tints = self.tints.clone();
+        let (tints, countings) = (self.tints.clone(), self.countings.clone());
         let menu = Rc::new(move |id: &str| {
             let colors = menu::colors(tints.borrow().get(id).copied(), Act::Color);
+            let own = Menu::new().submenu("Colour", "paintpalette", colors);
             if Place::of(id).label().is_some() {
                 return Menu::new()
                     .item("Open in New Tab", "macwindow.badge.plus", Act::NewTab)
                     .separator()
-                    .submenu("Colour", "paintpalette", colors);
+                    .then(own);
             }
             let is_in = |ids: &RefCell<Vec<String>>| ids.borrow().iter().any(|other| other == id);
             page_menu(
@@ -1695,7 +1716,7 @@ impl Shell {
                 false,
                 false,
                 false,
-                colors,
+                own.then(count_menu(countings.borrow().get(id))),
             )
         });
         let shell = cx.weak_entity();
@@ -1897,6 +1918,8 @@ impl Shell {
         let databases = workspace.nodes().filter(|node| node.is_database());
         *self.databases.borrow_mut() = databases.map(|node| node.row.id.clone()).collect();
         *self.favorites.borrow_mut() = favorites.iter().map(|node| node.row.id.clone()).collect();
+        let counting = |node: &&Node| Some((node.row.id.clone(), Counting::of(workspace, node)?));
+        *self.countings.borrow_mut() = favorites.iter().filter_map(counting).collect();
         let place = |place: &Place| {
             let (name, symbol) = place.label()?;
             let item = sidebar_item(place.id()?.to_owned(), name).symbol(symbol);

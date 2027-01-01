@@ -10,13 +10,13 @@ use gpui::{
 };
 use quire_core::store::{Node, Workspace};
 
-use crate::agenda::{self, Note};
+use crate::agenda::{self, Counting, Note};
 use crate::controls::{hinted, scroll_bar};
 use crate::ink::{icon_of, Icon};
 use crate::library::Library;
 use crate::menu::{self, menu_on, Menu};
 use crate::nesting::{Answer, Row, Sidebar};
-use crate::shell::{page_menu, Act};
+use crate::shell::{count_menu, page_menu, Act};
 use crate::tiles::{self, Tile};
 use crate::{prefs, theme};
 use quire_core::tabs::Place;
@@ -92,6 +92,8 @@ struct Line {
     favorite: bool,
     /// What is at the end of it.
     note: Option<Note>,
+    /// What that can be the number of.
+    counting: Option<Counting>,
     /// Large buttons, which are there in place of rows.
     tiles: Vec<Tile>,
 }
@@ -111,6 +113,7 @@ impl Line {
             database: false,
             favorite: false,
             note: None,
+            counting: None,
             tiles,
         }
     }
@@ -341,6 +344,7 @@ impl Pane {
                 database: false,
                 favorite: false,
                 note: agenda::note(workspace, &place),
+                counting: None,
                 tiles: Vec::new(),
             })
         };
@@ -353,6 +357,7 @@ impl Pane {
             database: false,
             favorite: false,
             note: None,
+            counting: None,
             tiles: Vec::new(),
         };
         let page = |node: &Node, prefix: &str, path, open| Line {
@@ -364,6 +369,7 @@ impl Pane {
             database: node.is_database(),
             favorite: workspace.is_favorite(&node.row.id),
             note: None,
+            counting: None,
             tiles: Vec::new(),
         };
         let large = prefs::get().tiles;
@@ -391,6 +397,7 @@ impl Pane {
             for (index, node) in favorites.iter().enumerate() {
                 lines.extend((!large.favorites).then(|| Line {
                     note: agenda::favorite_note(workspace, node),
+                    counting: Counting::of(workspace, node),
                     ..page(node, FAVORITE, vec![group, index], None)
                 }));
             }
@@ -708,15 +715,18 @@ impl Pane {
                 pane.update(cx, |pane, cx| pane.pick(&picked, window, cx));
             });
             let (own, database) = (tile.own, tile.database);
+            let counting = tile.counting.clone();
             let build = move |_: &gpui::App| {
                 let colors = menu::colors(own, Act::Color);
+                let own = Menu::new().submenu("Colour", "paintpalette", colors);
                 if overview {
                     return Menu::new()
                         .item("Open in New Tab", "macwindow.badge.plus", Act::NewTab)
                         .separator()
-                        .submenu("Colour", "paintpalette", colors);
+                        .then(own);
                 }
-                page_menu(None, database, true, false, false, false, colors)
+                let own = own.then(count_menu(counting.as_ref()));
+                page_menu(None, database, true, false, false, false, own)
             };
             let (pane, id) = (cx.entity(), tile.id.clone());
             menu_on(
@@ -884,9 +894,11 @@ impl Pane {
         let shape = match line.page().map(str::to_owned) {
             Some(page) => {
                 let (database, favorite) = (line.database, line.favorite);
+                let counting = line.counting.clone();
                 let pane = cx.entity();
                 let build = move |_: &gpui::App| {
-                    page_menu(None, database, favorite, false, false, false, Menu::new())
+                    let own = count_menu(counting.as_ref());
+                    page_menu(None, database, favorite, false, false, false, own)
                 };
                 menu_on(named("pane-menu"), shape, build, move |act, _, cx| {
                     pane.update(cx, |_, cx| {

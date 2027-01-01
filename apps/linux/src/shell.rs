@@ -22,7 +22,7 @@ use quire_core::trade;
 use quire_core::watch::{Change, Sight};
 use quire_core::welcome;
 
-use crate::agenda::{self, Agenda, AgendaEvent};
+use crate::agenda::{self, Agenda, AgendaEvent, Counting};
 use crate::ask::{self, Trouble};
 use crate::controls::{self, Bar, button, scroll_bar, tool};
 use crate::editor::matches;
@@ -78,6 +78,8 @@ pub enum Act {
     Favorite,
     /// The colour of its large button in the pane.
     Color(Option<Color>),
+    /// The view whose rows are counted for the number beside it there.
+    Count(Option<String>),
     Duplicate,
     Move,
     CopyLink,
@@ -230,8 +232,14 @@ fn greeting(picture: AnyElement, title: &'static str, text: &'static str) -> gpu
         )
 }
 
-/// `whole` for the menu above the page, which has what is about the page itself too. `colors` are for that
-/// of its large button in the pane, if it has one. `split` is whether there is a page beside another.
+/// What the number beside a favourite is that of, for its menu.
+pub fn count_menu(counting: Option<&Counting>) -> Menu<Act> {
+    let inner = counting.map(|counting| counting.menu(Act::Count));
+    Menu::new().submenu("Count", "number", inner.unwrap_or_default())
+}
+
+/// `whole` for the menu above the page, which has what is about the page itself too. `own` is what is
+/// only for where it was opened, such as the colour of a large button. `split` is whether there is a page beside another.
 #[allow(clippy::too_many_arguments)]
 pub fn page_menu(
     node: Option<&Node>,
@@ -240,7 +248,7 @@ pub fn page_menu(
     template: bool,
     whole: bool,
     split: bool,
-    colors: Menu<Act>,
+    own: Menu<Act>,
 ) -> Menu<Act> {
     let look = node.map(|node| node.look.clone()).unwrap_or_default();
     // The keys are about the page that is open, and so are not for a menu on another.
@@ -292,7 +300,7 @@ pub fn page_menu(
                 .separator()
         })
         .item(star.0, star.1, Act::Favorite)
-        .submenu("Colour", "paintpalette", colors)
+        .then(own)
         .when(whole, |menu| {
             menu.when(!database, |menu| {
                 let small = MenuEntry::item("Small Text")
@@ -613,6 +621,11 @@ impl Shell {
             }
             Act::Color(color) => {
                 self.attempt("change the colour", cx, |workspace| workspace.set_tile_color(id, color));
+            }
+            Act::Count(view) => {
+                self.attempt("change the number", cx, |workspace| {
+                    workspace.set_counted_view(id, view.as_deref())
+                });
             }
             Act::Duplicate => {
                 let copy = self.attempt("copy the page", cx, |workspace| workspace.duplicate(id));

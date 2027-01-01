@@ -364,11 +364,51 @@ pub fn favorite_note(workspace: &Workspace, node: &Node) -> Option<Note> {
     left(workspace, node).filter(|_| shown).map(Note::Count)
 }
 
-/// How many rows a database has. Those that are done do not count, where there is such a thing.
+/// How many rows a database has, or a view of it, if one was chosen for this. Else those that are done do
+/// not count, where there is such a thing.
 pub fn left(workspace: &Workspace, node: &Node) -> Option<usize> {
     let database = node.database.as_ref()?;
     let rows = workspace.rows(&node.row.id);
-    Some(rows.filter(|row| !database.is_done(row)).count())
+    let Some(view) = workspace.counted_view(&node.row.id) else {
+        return Some(rows.filter(|row| !database.is_done(row)).count());
+    };
+    // In which order they are makes no difference.
+    let view = View { sorts: Vec::new(), ..view.clone() };
+    Some(database.arrange(workspace, &view, rows, Stamp::today().date).len())
+}
+
+/// Which rows of a favourite can count, for its menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Counting {
+    /// Whether some of its rows can be done.
+    ends: bool,
+    /// The ids and names of its views.
+    views: Vec<(String, String)>,
+    chosen: Option<String>,
+}
+
+impl Counting {
+    /// `None` if no number is shown, or there is none.
+    pub fn of(workspace: &Workspace, node: &Node) -> Option<Self> {
+        let tiles = prefs::get().tiles;
+        let database = node.database.as_ref()?;
+        let views = database.views.iter();
+        (tiles.counts && (tiles.favorites || tiles.details)).then(|| Self {
+            ends: database.done_property().is_some(),
+            views: views.map(|view| (view.id.clone(), view.name.clone())).collect(),
+            chosen: workspace.counted_view(&node.row.id).map(|view| view.id.clone()),
+        })
+    }
+
+    pub fn menu<T>(&self, act: impl Fn(Option<String>) -> T) -> Menu<T> {
+        let all = if self.ends { "Everything Not Done" } else { "Everything" };
+        let all = MenuEntry::item(all).checked(self.chosen.is_none());
+        let menu = Menu::new().entry(all, act(None)).separator();
+        menu.each(&self.views, |menu, (id, name)| {
+            let entry = MenuEntry::item(name.clone()).checked(self.chosen.as_ref() == Some(id));
+            menu.entry(entry, act(Some(id.clone())))
+        })
+    }
 }
 
 /// How many rows there are today, or how many there still are to do.

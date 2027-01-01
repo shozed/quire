@@ -24,7 +24,9 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::base::{self, Scene, end_key};
 use crate::block::{self, Block, BlockKind};
-use crate::database::{Database, Filter, Library, Property, PropertyKind, Row, Value, natural};
+use crate::database::{
+    Database, Filter, Library, Property, PropertyKind, Row, Value, View, natural,
+};
 use crate::date::{DateRange, Remind, Repeat, Stamp};
 use crate::facts::{self, Facts, FileField};
 use crate::front::Front;
@@ -246,6 +248,8 @@ struct State {
     days: BTreeMap<String, String>,
     /// The colours of large buttons in the sidebar, by what they open, where one was chosen.
     tiles: BTreeMap<String, Color>,
+    /// The view whose rows are those that count in a database, where one was chosen.
+    counted: BTreeMap<String, String>,
     trash: Vec<Trashed>,
     /// Ids of files that do not say their own, by path.
     ids: BTreeMap<String, String>,
@@ -3323,6 +3327,19 @@ impl Workspace {
         self.save_state()
     }
 
+    /// The view that says how many rows a database has in the sidebar, if one was chosen and is still there.
+    pub fn counted_view(&self, id: &str) -> Option<&View> {
+        self.database(id)?.view(self.state.counted.get(id)?)
+    }
+
+    pub fn set_counted_view(&mut self, id: &str, view: Option<&str>) -> io::Result<()> {
+        match view {
+            Some(view) => self.state.counted.insert(id.to_owned(), view.to_owned()),
+            None => self.state.counted.remove(id),
+        };
+        self.save_state()
+    }
+
     // ------------------------------------------------------------ databases
 
     /// Changes a database's properties or views. Rows follow when a property gets a new name.
@@ -3700,6 +3717,7 @@ impl Workspace {
         self.state.colors.retain(|other, _| !own(other));
         self.state.days.remove(id);
         self.state.tiles.remove(id);
+        self.state.counted.remove(id);
         self.save_state()
     }
 
@@ -6120,6 +6138,37 @@ views:
         assert_eq!(workspace.tile_color("place:tasks"), Some(Color::Green));
         workspace.set_tile_color("place:tasks", None).unwrap();
         assert_eq!(folder.open().tile_color("place:tasks"), None);
+    }
+
+    #[test]
+    fn a_view_can_say_how_many_rows_count() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let bugs = workspace.add_database(None, "Bugs").unwrap();
+        let open = View::new("Open", crate::database::Layout::Table);
+        let id = open.id.clone();
+        workspace
+            .update_database(&bugs, |database| database.views.push(open))
+            .unwrap();
+        let name = |workspace: &Workspace| Some(workspace.counted_view(&bugs)?.name.clone());
+        assert_eq!(name(&workspace), None);
+        workspace.set_counted_view(&bugs, Some(&id)).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(name(&workspace).as_deref(), Some("Open"));
+        let rename = |database: &mut Database| database.views[1].name = "To Fix".into();
+        workspace.update_database(&bugs, rename).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(name(&workspace).as_deref(), Some("To Fix"));
+        // Without the view, all rows count again.
+        workspace
+            .update_database(&bugs, |database| database.views.retain(|view| view.id != id))
+            .unwrap();
+        assert_eq!(name(&workspace), None);
+        let first = workspace.database(&bugs).unwrap().views[0].id.clone();
+        workspace.set_counted_view(&bugs, Some(&first)).unwrap();
+        assert!(name(&workspace).is_some());
+        workspace.set_counted_view(&bugs, None).unwrap();
+        assert_eq!(name(&folder.open()), None);
     }
 
     #[test]
