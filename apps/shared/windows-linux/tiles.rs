@@ -9,7 +9,7 @@ use quire_core::date::Stamp;
 use quire_core::store::{Node, Overview, Workspace};
 use quire_core::Color;
 
-use crate::agenda::{Next, Note};
+use crate::agenda::{Counting, Next, Note};
 use crate::controls::hinted_below;
 use crate::ink::{icon_of, Icon};
 use crate::prefs::TileStyle;
@@ -62,6 +62,8 @@ pub struct Tile {
     /// The colour that was chosen for it, if one was.
     pub own: Option<Color>,
     count: Option<usize>,
+    /// What that can be the number of.
+    pub counting: Option<Counting>,
     pub database: bool,
     /// Whether it is across all of the pane, above the others.
     wide: bool,
@@ -96,6 +98,7 @@ pub fn overviews(workspace: &Workspace) -> Vec<Tile> {
             count: overview
                 .filter(|_| shown.counts)
                 .map(|overview| agenda::count(workspace, overview)),
+            counting: None,
             database: false,
             wide: place == Place::Home,
             next: match place {
@@ -125,6 +128,7 @@ pub fn favorites(workspace: &Workspace) -> Vec<Tile> {
             color: own.or(inked).or(workspace.color(id)).unwrap_or(turn),
             own,
             count: agenda::left(workspace, node).filter(|_| prefs::get().tiles.counts),
+            counting: Counting::of(workspace, node),
             database: node.is_database(),
             wide: false,
             next: None,
@@ -433,6 +437,7 @@ mod tests {
             color: Color::Red,
             own: None,
             count: None,
+            counting: None,
             database: false,
             wide: wide && index == 0,
             next: None,

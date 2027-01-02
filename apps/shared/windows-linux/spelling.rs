@@ -80,3 +80,22 @@ impl Mend {
         cx.refresh_windows();
     }
 }
+
+/// The rows that a menu starts with on a word that is wrong.
+pub fn menu<T>(text: &RichText, word: Range<usize>, pick: impl Fn(Mend) -> T) -> Menu<T> {
+    let all = text.as_str();
+    let own = all[word.clone()].to_owned();
+    let guesses = guesses(all, &own);
+    let none = guesses.is_empty();
+    guesses
+        .into_iter()
+        .fold(Menu::new(), |menu, guess| {
+            let entry = MenuEntry::item(guess.clone());
+            menu.entry(entry, pick(Mend::Replace(word.clone(), guess)))
+        })
+        .when(none, |menu| menu.note("No Suggestions"))
+        .separator()
+        .item("Ignore", "", pick(Mend::Ignore(own.clone())))
+        .item("Add to Dictionary", "", pick(Mend::Learn(own)))
+        .separator()
+}

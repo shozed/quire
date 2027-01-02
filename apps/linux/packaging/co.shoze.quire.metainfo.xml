@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What apps such as GNOME Software and Discover tell about Quire. scripts/stage.sh fills in what is between
+  two @. -->
+<component type="desktop-application">
+  <id>co.shoze.quire</id>
+  <name>Quire</name>
+  <summary>Pages and databases in a folder of your own</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <developer id="co.shoze">
+    <name>ben</name>
+  </developer>
+  <description>
+    <p>Quire keeps notes, tasks and databases as Markdown files in a folder of your own. They stay yours, and other apps, such as Obsidian, can open them too.</p>
+    <ul>
+      <li>Pages within pages, with headings, lists, tables, pictures, code and equations</li>
+      <li>Databases with several views of the same entries, filters, formulas and reminders</li>
+      <li>A calendar and a list of tasks from all the databases you choose</li>
+      <li>Search through all pages, tabs and a split view</li>
+      <li>Export as Markdown, HTML and PDF</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">co.shoze.quire.desktop</launchable>
+  <icon type="stock">co.shoze.quire</icon>
+  <categories>
+    <category>Office</category>
+  </categories>
+  <url type="homepage">https://github.com/shozed/quire</url>
+  <url type="bugtracker">https://github.com/shozed/quire/issues</url>
+  <url type="help">https://github.com/shozed/quire/wiki/About-Quire</url>
+  <url type="vcs-browser">https://github.com/shozed/quire</url>
+  <provides>
+    <binary>quire</binary>
+  </provides>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@">
+      <url type="details">https://github.com/shozed/quire/releases/tag/@TAG@</url>
+      <description>
+        <p>What is new is told where Quire is released: github.com/shozed/quire/releases</p>
+      </description>
+    </release>
+  </releases>
+</component>

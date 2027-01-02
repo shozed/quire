@@ -1,12 +1,13 @@
 //! The window: the tabs and the menus, the pane with all pages, and the page that is open.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use futures::channel::mpsc;
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
     FontWeight, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle,
@@ -22,7 +23,7 @@ use quire_core::trade;
 use quire_core::watch::{Change, Sight};
 use quire_core::welcome;
 
-use crate::agenda::{self, Agenda, AgendaEvent};
+use crate::agenda::{self, Agenda, AgendaEvent, Counting};
 use crate::ask::{self, Trouble};
 use crate::controls::{button, pane_button, scroll_bar, tool};
 use crate::editor::matches;
@@ -50,6 +51,7 @@ use crate::updates;
 
 #[path = "../../shared/shell.rs"]
 mod alike;
+pub use alike::Act;
 use alike::*;
 
 #[path = "../../shared/windows-linux/shell.rs"]
@@ -66,46 +68,6 @@ const NARROW: Pixels = px(620.);
 
 /// How long the pointer rests on a tab before it says more about its page.
 const HINT_AFTER: Duration = Duration::from_millis(700);
-
-/// What a page's menu can do, in the pane and above the page.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Act {
-    NewTab,
-    /// Shows it beside what is shown.
-    Beside,
-    CloseBeside,
-    NewPage,
-    NewDatabase,
-    Favorite,
-    /// The colour of its large button in the pane.
-    Color(Option<Color>),
-    Duplicate,
-    Move,
-    CopyLink,
-    Reveal,
-    Trash,
-    Icon,
-    FullWidth,
-    Statistics,
-    SmallText,
-    Font(Typeface),
-    Template,
-    Markdown,
-    Html,
-    Pdf,
-}
-
-/// What the palette is open for.
-#[derive(Clone, Debug, PartialEq)]
-enum Aim {
-    Open,
-    /// To move this page into what is picked.
-    Move(String),
-    /// To make a page like the one that is picked.
-    Template,
-    /// To have what is picked beside what is shown.
-    Beside,
-}
 
 /// A page beside what the tab shows. It is the same whichever tab that is.
 struct Side {
@@ -132,18 +94,9 @@ struct Palette {
     field: Entity<Field>,
     index: usize,
     aim: Aim,
+    /// What was found last, and for what.
+    found: RefCell<Option<(String, Rc<Vec<Found>>)>>,
     _typed: Subscription,
-}
-
-#[derive(Clone)]
-enum Found {
-    Page {
-        id: String,
-        path: SharedString,
-        excerpt: SharedString,
-    },
-    TopLevel,
-    Create(String),
 }
 
 pub struct Shell {
@@ -183,6 +136,8 @@ pub struct Shell {
     page_events: Option<gpui::Subscription>,
     _bounds: Subscription,
     watch: Option<gpui::Task<()>>,
+    /// Has it look at once.
+    wake: Option<mpsc::UnboundedSender<()>>,
     clock: Option<gpui::Task<()>>,
 }
 
@@ -220,8 +175,14 @@ fn greeting(symbol: &'static str, title: &'static str, text: &'static str) -> gp
         )
 }
 
-/// `whole` for the menu above the page, which has what is about the page itself too. `colors` are for that
-/// of its large button in the pane, if it has one. `split` is whether there is a page beside another.
+/// What the number beside a favourite is that of, for its menu.
+pub fn count_menu(counting: Option<&Counting>) -> Menu<Act> {
+    let inner = counting.map(|counting| counting.menu(Act::Count));
+    Menu::new().submenu("Count", "number", inner.unwrap_or_default())
+}
+
+/// `whole` for the menu above the page, which has what is about the page itself too. `own` is what is
+/// only for where it was opened, such as the colour of a large button. `split` is whether there is a page beside another.
 #[allow(clippy::too_many_arguments)]
 pub fn page_menu(
     node: Option<&Node>,
@@ -230,7 +191,7 @@ pub fn page_menu(
     template: bool,
     whole: bool,
     split: bool,
-    colors: Menu<Act>,
+    own: Menu<Act>,
 ) -> Menu<Act> {
     let look = node.map(|node| node.look.clone()).unwrap_or_default();
     // The keys are about the page that is open, and so are not for a menu on another.
@@ -285,7 +246,7 @@ pub fn page_menu(
                 .separator()
         })
         .item(star.0, star.1, Act::Favorite)
-        .submenu("Colour", "paintpalette", colors)
+        .then(own)
         .when(whole, |menu| {
             menu.when(!database, |menu| {
                 let small = MenuEntry::item("Small Text")
@@ -373,6 +334,7 @@ impl Shell {
             page_events: None,
             _bounds: bounds,
             watch: None,
+            wake: None,
             clock: None,
             settings,
         };
@@ -389,127 +351,6 @@ impl Shell {
         }
         window.focus(&shell.focus, cx);
         shell
-    }
-
-    fn open_folder(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.flush(cx);
-        let mut workspace = match Workspace::open(&folder) {
-            Ok(workspace) => workspace,
-            Err(error) => {
-                self.trouble = Some(Trouble::new(
-                    format!("Quire could not open {}.", folder.display()),
-                    error,
-                ));
-                return cx.notify();
-            }
-        };
-        if prefs::get().opening == Opening::Home {
-            self.settings.go_home();
-        }
-        let mut tabs = self.settings.tabs.clone();
-        let mut first = tabs
-            .get(self.settings.tab)
-            .cloned()
-            .or(self.settings.page.clone());
-        if workspace.nodes().next().is_none() {
-            match welcome::fill(&mut workspace, menus::settings()) {
-                Ok(id) => {
-                    tabs.clear();
-                    first = Some(id);
-                }
-                Err(error) => {
-                    self.trouble = Some(Trouble::new(
-                        format!("Quire could not write to {}.", folder.display()),
-                        error,
-                    ));
-                    return cx.notify();
-                }
-            }
-        }
-        let library = cx.new(|cx| {
-            let mut library = Library::new(workspace);
-            library.calendars_soon(cx);
-            library.reminders_soon(cx);
-            library
-        });
-        self.subscriptions = vec![
-            cx.observe(&library, |shell, _, cx| {
-                shell.stale = true;
-                cx.notify();
-            }),
-            cx.observe_window_activation(window, |shell, window, cx| {
-                if window.is_window_active() {
-                    shell.refresh(None, cx);
-                    if let Some(library) = &shell.library {
-                        library.update(cx, |library, cx| library.retry_reminders(cx));
-                    }
-                }
-            }),
-        ];
-        self.trouble = None;
-        self.palette = None;
-        self.page = None;
-        self.side = None;
-        self.hint = None;
-        self.settings.enter(folder.clone());
-        self.settings.save();
-        self.stale = true;
-        let (pages, shown) = {
-            let workspace = &library.read(cx).workspace;
-            let exists = |id: &String| match Place::of(id) {
-                Place::Page(id) => workspace.node(&id).is_some(),
-                _ => true,
-            };
-            tabs.retain(exists);
-            if tabs.is_empty() {
-                let first = first.clone().filter(exists).or_else(|| {
-                    workspace
-                        .children(None)
-                        .next()
-                        .map(|node| node.row.id.clone())
-                });
-                tabs.extend(first);
-            }
-            let shown = tabs.iter().position(|id| Some(id) == first.as_ref());
-            (tabs, shown.unwrap_or(0))
-        };
-        let (unfolded, width) = (self.settings.expanded.clone(), self.settings.pane);
-        let open = !self.settings.hidden;
-        let pane = cx.new(|cx| Pane::new(unfolded, width, open, cx));
-        self.subscriptions
-            .push(cx.subscribe_in(&pane, window, Self::pane_event));
-        self.pane = Some(pane);
-        self.library = Some(library);
-        self.tabs = Tabs::new(pages.iter().map(|id| Place::of(id)), shown);
-        let beside = self.settings.beside.take();
-        self.load(window, cx);
-        if let Some(id) = beside.filter(|id| self.current().as_ref() != Some(id)) {
-            self.fill_side(Tab::new(Place::Page(id)), window, cx);
-        }
-        self.keep_time(cx);
-        // Other apps, and sync services, write to the folder too.
-        self.watch = Some(cx.spawn(async move |shell, cx| {
-            let mut before: Option<Sight> = None;
-            loop {
-                let (root, old) = (folder.clone(), before.take());
-                let look = cx.background_executor().spawn(async move {
-                    let now = Sight::of(&root);
-                    let change = old.and_then(|old| now.since(&old, &root));
-                    (now, change)
-                });
-                let (now, change) = look.await;
-                if let Some(change) = change
-                    && shell
-                        .update(cx, |shell, cx| shell.refresh(Some(&change), cx))
-                        .is_err()
-                {
-                    break;
-                }
-                before = Some(now);
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-            }
-        }));
-        cx.notify();
     }
 
     fn ask_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -624,110 +465,6 @@ impl Shell {
 
     // ------------------------------------------------------------ what a page's menu does
 
-    fn act(&mut self, act: Act, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // What was just typed belongs in a copy, an export, or the trash too.
-        self.flush(cx);
-        let Some(library) = self.library.clone() else {
-            return;
-        };
-        match act {
-            Act::NewTab => self.open_behind(Place::of(id), cx),
-            Act::Beside => self.open_beside(id, window, cx),
-            Act::CloseBeside => self.close_beside(window, cx),
-            Act::NewPage => self.create(Some(id.to_owned()), "", false, window, cx),
-            Act::NewDatabase => self.create(Some(id.to_owned()), "", true, window, cx),
-            Act::Favorite => {
-                let on = !library.read(cx).workspace.is_favorite(id);
-                self.attempt("change the favourites", cx, |workspace| {
-                    workspace.set_favorite(id, on)
-                });
-            }
-            Act::Color(color) => {
-                self.attempt("change the colour", cx, |workspace| {
-                    workspace.set_tile_color(id, color)
-                });
-            }
-            Act::Duplicate => {
-                let copy = self.attempt("copy the page", cx, |workspace| workspace.duplicate(id));
-                if let Some(copy) = copy {
-                    self.go(Place::Page(copy), window, cx);
-                }
-            }
-            Act::Move => self.open_palette(Aim::Move(id.to_owned()), window, cx),
-            Act::CopyLink => {
-                let workspace = &library.read(cx).workspace;
-                if let Some(node) = workspace.node(id) {
-                    let link = format!("[{}](page:{id})", node.title());
-                    let link = workspace.markdown_of(None, &link);
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-                }
-            }
-            Act::Reveal => {
-                if let Some(file) = library.read(cx).workspace.file(id) {
-                    cx.reveal_path(&file);
-                }
-            }
-            Act::Trash => {
-                let inside = self
-                    .current()
-                    .is_some_and(|open| library.read(cx).workspace.is_inside(&open, id));
-                let parent = library
-                    .read(cx)
-                    .workspace
-                    .node(id)
-                    .and_then(|node| node.parent.clone());
-                let side = self.side.as_ref().map(|side| side.page.read(cx).id.clone());
-                if side.is_some_and(|open| library.read(cx).workspace.is_inside(&open, id)) {
-                    self.close_beside(window, cx);
-                }
-                if inside {
-                    // Leaves first: an open page would write itself back.
-                    self.page = None;
-                    self.tabs.here_mut().place = Place::Nothing;
-                }
-                let done = self.attempt("move the page to the bin", cx, |workspace| {
-                    workspace.move_to_trash(id)
-                });
-                if inside {
-                    let place = match (done, parent) {
-                        (None, _) => Place::Page(id.to_owned()),
-                        (Some(()), Some(parent)) => Place::Page(parent),
-                        (Some(()), None) => self
-                            .library
-                            .as_ref()
-                            .and_then(|library| {
-                                let workspace = &library.read(cx).workspace;
-                                workspace
-                                    .children(None)
-                                    .next()
-                                    .map(|node| node.row.id.clone())
-                            })
-                            .map_or(Place::Nothing, Place::Page),
-                    };
-                    self.go(place, window, cx);
-                }
-            }
-            Act::Icon => {
-                if let Some(page) = self.pages().find(|page| page.read(cx).id == id) {
-                    page.update(cx, |page, cx| page.reveal_icons(window, cx));
-                }
-            }
-            Act::Statistics => self.tell_statistics(id, cx),
-            Act::FullWidth => self.look(id, cx, |look| look.full_width = !look.full_width),
-            Act::SmallText => self.look(id, cx, |look| look.small_text = !look.small_text),
-            Act::Font(font) => self.look(id, cx, |look| look.typeface = font),
-            Act::Template => {
-                let on = !library.read(cx).workspace.is_template(id);
-                self.attempt("remember the template", cx, |workspace| {
-                    workspace.set_template(id, on)
-                });
-            }
-            Act::Markdown | Act::Html => self.export(id, act == Act::Html, cx),
-            Act::Pdf => self.export_pdf(id, cx),
-        }
-        cx.notify();
-    }
-
     fn export(&mut self, id: &str, html: bool, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
@@ -762,7 +499,7 @@ impl Shell {
         .detach();
     }
 
-    fn export_pdf(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn export_pdf(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
         };
@@ -824,48 +561,7 @@ impl Shell {
         .detach();
     }
 
-    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let asked = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn_in(window, async move |shell, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else {
-                return;
-            };
-            shell
-                .update_in(cx, |shell, window, cx| {
-                    let mut last = None;
-                    for path in paths {
-                        last = shell
-                            .attempt("import a file", cx, |workspace| {
-                                trade::import(workspace, &path)
-                            })
-                            .or(last);
-                    }
-                    if let Some(id) = last {
-                        shell.go(Place::Page(id), window, cx);
-                    }
-                })
-                .ok();
-        })
-        .detach();
-    }
-
     // ------------------------------------------------------------ search
-
-    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette = None;
-        let last = self
-            .last
-            .clone()
-            .filter(|last| self.inside.contains(last, window));
-        let back = last.unwrap_or_else(|| self.focus.clone());
-        window.focus(&back, cx);
-        cx.notify();
-    }
 
     fn draw_palette(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         const TOP: Pixels = px(32.);
@@ -873,7 +569,8 @@ impl Shell {
         let palette = self.palette.as_ref()?;
         let library = self.library.as_ref()?;
         let workspace = &library.read(cx).workspace;
-        let rows = self.found(cx).into_iter().map(|found| {
+        let rows = self.found(cx);
+        let rows = rows.iter().map(|found| {
             let row = |icon, title: String| pick_list::Row {
                 icon,
                 title,
@@ -885,7 +582,7 @@ impl Shell {
                 Found::Page { id, path, excerpt } => pick_list::Row {
                     detail: path.to_string(),
                     below: excerpt.to_string(),
-                    ..match workspace.node(&id) {
+                    ..match workspace.node(id) {
                         Some(node) => row(icon_of(node, workspace), node.title().to_owned()),
                         None => row(Icon::Symbol("doc.text"), String::new()),
                     }
@@ -1205,7 +902,8 @@ impl Render for Shell {
             // Menu commands go to what has the focus, so something always must.
             window.focus(&self.focus, cx);
         }
-        if self.inside.contains_focused(window, cx) {
+        // The field of the palette goes with it, and could not be given them back.
+        if self.palette.is_none() && self.inside.contains_focused(window, cx) {
             self.last = window.focused(cx);
         }
         // A tab with nothing in it always asks what to open.

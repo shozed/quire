@@ -201,7 +201,8 @@ Settings can leave the numbers out, and the next event on Home's. They are all i
 behind the icon only, and all in it while they are open. Home is above
 the others and as wide as two of them, and says what comes up next in the calendar, and when. Right-click
 one to give it another colour. The plain rows can show the same numbers and the next event at their end, if
-Settings says so.
+Settings says so. Count in the menu of a favourite database has its number go by one of its views, and so by
+the filters of that.
 
 Tasks also shows the to-do lists of pages and what `TASK` queries on them find, once Add there has added
 them. What is on them has no date.
@@ -326,6 +327,7 @@ What was there before is kept in `.quire/before Obsidian …`.
 - `src`: the app. `linux.rs` has what it asks of the desktop: reminders, `quire:` links, and the programs for PDFs.
   `theme.rs` has the look of the desktop, and `glyphs.rs` finds an icon for each of the symbols that pages from a
   Mac can have. `dictionaries.rs` reads those of Hunspell, and `updates.rs` brings new versions.
-- `packaging`: what makes packages for Arch Linux and Fedora, and the desktop file, by which `quire:` links open. Those for
-  Debian and Ubuntu are made by `scripts/debian.sh`.
+- `packaging`: what makes packages for Arch Linux and Fedora, and the desktop file, by which `quire:` links open.
+  `co.shoze.quire.metainfo.xml` is what apps such as GNOME Software tell about Quire. The packages
+  for Debian and Ubuntu are made by `scripts/debian.sh`.
 - `vendor/gpui-pre-wgpu`: the part of GPUI that draws, changed so that variable fonts can be bold.

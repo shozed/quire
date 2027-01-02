@@ -24,7 +24,9 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::base::{self, Scene, end_key};
 use crate::block::{self, Block, BlockKind};
-use crate::database::{Database, Filter, Library, Property, PropertyKind, Row, Value, natural};
+use crate::database::{
+    Database, Filter, Library, Property, PropertyKind, Row, Value, View, natural,
+};
 use crate::date::{DateRange, Remind, Repeat, Stamp};
 use crate::facts::{self, Facts, FileField};
 use crate::front::Front;
@@ -246,6 +248,8 @@ struct State {
     days: BTreeMap<String, String>,
     /// The colours of large buttons in the sidebar, by what they open, where one was chosen.
     tiles: BTreeMap<String, Color>,
+    /// The view whose rows are those that count in a database, where one was chosen.
+    counted: BTreeMap<String, String>,
     trash: Vec<Trashed>,
     /// Ids of files that do not say their own, by path.
     ids: BTreeMap<String, String>,
@@ -488,7 +492,13 @@ pub struct Hit {
     pub id: String,
     /// The text around what was found in the body; empty when it was the title that matched.
     pub excerpt: String,
-    score: u32,
+}
+
+/// Where Obsidian keeps the types of properties, if the folder is in a vault of it.
+pub(crate) fn types_file(root: &Path) -> Option<PathBuf> {
+    let mut folders = root.ancestors().take(8);
+    let vault = folders.find(|folder| folder.join(".obsidian").is_dir())?;
+    Some(vault.join(".obsidian/types.json"))
 }
 
 fn missing(id: &str) -> io::Error {
@@ -926,13 +936,7 @@ impl Workspace {
     }
 
     fn read_types(&self) -> BTreeMap<String, String> {
-        let vault = self
-            .root
-            .ancestors()
-            .take(8)
-            .find(|folder| folder.join(".obsidian").is_dir());
-        let text =
-            vault.and_then(|vault| fs::read_to_string(vault.join(".obsidian/types.json")).ok());
+        let text = types_file(&self.root).and_then(|file| fs::read_to_string(file).ok());
         let json: Json = text
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
@@ -1236,6 +1240,11 @@ impl Workspace {
     fn outdate(&mut self) {
         self.linked = OnceLock::new();
         self.listed = OnceLock::new();
+        self.ask_again();
+    }
+
+    /// Has queries asked anew once they are next shown, as what they find can depend on the time.
+    pub fn ask_again(&mut self) {
         self.queries = OnceLock::new();
         for asked in self.asked.values_mut() {
             asked.found = OnceLock::new();
@@ -2323,14 +2332,15 @@ impl Workspace {
         found
     }
 
-    /// Pages with every word of `query` in them, those with it in their title first.
-    pub fn search(&self, query: &str) -> Vec<Hit> {
+    /// Pages with every word of `query` in them, those with it in their title first, and no more than
+    /// `most` of them.
+    pub fn search(&self, query: &str, most: usize) -> Vec<Hit> {
         let query = query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         if words.is_empty() {
             return Vec::new();
         }
-        let mut hits: Vec<(&Node, Hit)> = self
+        let mut hits: Vec<(u32, bool, &Node)> = self
             .nodes
             .values()
             .filter_map(|node| {
@@ -2338,7 +2348,7 @@ impl Workspace {
                 let values = node.row.values.values().map(Value::plain);
                 let values = values.collect::<Vec<_>>().join(" ").to_lowercase();
                 let body = node.body.to_lowercase();
-                let mut score = 0;
+                let mut score: u32 = 0;
                 for word in &words {
                     score += if title.starts_with(word) {
                         8
@@ -2355,19 +2365,23 @@ impl Workspace {
                 if title.contains(query.trim()) {
                     score += 10;
                 }
-                let excerpt = if words.iter().all(|word| title.contains(word)) {
-                    String::new()
-                } else {
-                    excerpt(&node.body, &words)
-                };
-                let id = node.row.id.clone();
-                Some((node, Hit { id, excerpt, score }))
+                let titled = words.iter().all(|word| title.contains(word));
+                Some((score, titled, node))
             })
             .collect();
-        hits.sort_by(|(a, a_hit), (b, b_hit)| {
-            (b_hit.score, b.row.edited, &a.row.id).cmp(&(a_hit.score, a.row.edited, &b.row.id))
+        hits.sort_by(|(a_score, _, a), (b_score, _, b)| {
+            (b_score, b.row.edited, &a.row.id).cmp(&(a_score, a.row.edited, &b.row.id))
         });
-        hits.into_iter().map(|(_, hit)| hit).collect()
+        // Finding the place in a page takes longer than finding the page.
+        let hits = hits.into_iter().take(most);
+        hits.map(|(_, titled, node)| Hit {
+            id: node.row.id.clone(),
+            excerpt: match titled {
+                true => String::new(),
+                false => excerpt(&node.body, &words),
+            },
+        })
+        .collect()
     }
 
     // ------------------------------------------------------------ writing
@@ -3323,6 +3337,19 @@ impl Workspace {
         self.save_state()
     }
 
+    /// The view that says how many rows a database has in the sidebar, if one was chosen and is still there.
+    pub fn counted_view(&self, id: &str) -> Option<&View> {
+        self.database(id)?.view(self.state.counted.get(id)?)
+    }
+
+    pub fn set_counted_view(&mut self, id: &str, view: Option<&str>) -> io::Result<()> {
+        match view {
+            Some(view) => self.state.counted.insert(id.to_owned(), view.to_owned()),
+            None => self.state.counted.remove(id),
+        };
+        self.save_state()
+    }
+
     // ------------------------------------------------------------ databases
 
     /// Changes a database's properties or views. Rows follow when a property gets a new name.
@@ -3700,6 +3727,7 @@ impl Workspace {
         self.state.colors.retain(|other, _| !own(other));
         self.state.days.remove(id);
         self.state.tiles.remove(id);
+        self.state.counted.remove(id);
         self.save_state()
     }
 
@@ -4707,12 +4735,13 @@ mod tests {
         let text = Block::paragraph("İstanbul first, then the trip to ROME by train");
         workspace.save_blocks(&body, &[text]).unwrap();
         workspace.add_page(None, "Rome").unwrap();
-        let hits = workspace.search("trip rome");
+        let hits = workspace.search("trip rome", 50);
         let ids: Vec<_> = hits.iter().map(|hit| hit.id.clone()).collect();
         assert_eq!(ids, [title, body]);
         assert_eq!(hits[0].excerpt, "");
         assert!(hits[1].excerpt.contains("trip to ROME"));
-        assert!(workspace.search("  ").is_empty());
+        assert_eq!(workspace.search("trip rome", 1).len(), 1);
+        assert!(workspace.search("  ", 50).is_empty());
     }
 
     #[test]
@@ -5044,6 +5073,12 @@ mod tests {
         assert!(matches!(&own, Change::Pages(pages) if pages.len() == 1));
         assert!(workspace.knows(&own));
         assert!(!workspace.refresh().unwrap());
+
+        // What Obsidian says of properties counts too, although it is in a hidden folder.
+        fs::create_dir(folder.0.join(".obsidian")).unwrap();
+        write(&folder, ".obsidian/types.json", "{}");
+        assert_eq!(change(), Some(Change::More));
+        assert_eq!(change(), None);
 
         // Written elsewhere, also when that is a page that was just written from here.
         write(&folder, "Two.md", "---\nstatus: open\n---\nfrom Obsidian\n");
@@ -6120,6 +6155,37 @@ views:
         assert_eq!(workspace.tile_color("place:tasks"), Some(Color::Green));
         workspace.set_tile_color("place:tasks", None).unwrap();
         assert_eq!(folder.open().tile_color("place:tasks"), None);
+    }
+
+    #[test]
+    fn a_view_can_say_how_many_rows_count() {
+        let folder = Folder::new();
+        let mut workspace = folder.open();
+        let bugs = workspace.add_database(None, "Bugs").unwrap();
+        let open = View::new("Open", crate::database::Layout::Table);
+        let id = open.id.clone();
+        workspace
+            .update_database(&bugs, |database| database.views.push(open))
+            .unwrap();
+        let name = |workspace: &Workspace| Some(workspace.counted_view(&bugs)?.name.clone());
+        assert_eq!(name(&workspace), None);
+        workspace.set_counted_view(&bugs, Some(&id)).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(name(&workspace).as_deref(), Some("Open"));
+        let rename = |database: &mut Database| database.views[1].name = "To Fix".into();
+        workspace.update_database(&bugs, rename).unwrap();
+        let mut workspace = folder.open();
+        assert_eq!(name(&workspace).as_deref(), Some("To Fix"));
+        // Without the view, all rows count again.
+        workspace
+            .update_database(&bugs, |database| database.views.retain(|view| view.id != id))
+            .unwrap();
+        assert_eq!(name(&workspace), None);
+        let first = workspace.database(&bugs).unwrap().views[0].id.clone();
+        workspace.set_counted_view(&bugs, Some(&first)).unwrap();
+        assert!(name(&workspace).is_some());
+        workspace.set_counted_view(&bugs, None).unwrap();
+        assert_eq!(name(&folder.open()), None);
     }
 
     #[test]

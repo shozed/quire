@@ -333,7 +333,7 @@ pub struct TextLine {
     passed: Option<(usize, usize)>,
     /// Words that are spelt wrong.
     wrong: Vec<Range<usize>>,
-    /// Whether a click on a link to a page goes there.
+    /// Whether a click on a link follows it.
     leads: bool,
     single: bool,
     /// How far a text that never wraps is scrolled, and what of it has to be in sight.
@@ -408,7 +408,7 @@ impl TextLine {
         self
     }
 
-    /// Has the pointer be a hand over links to pages, for a text in which a click follows those.
+    /// Has the pointer be a hand over links, for a text in which a click follows them.
     pub fn leading(mut self) -> Self {
         self.leads = true;
         self
@@ -699,7 +699,7 @@ pub struct Shaping {
 
 impl Element for TextLine {
     type RequestLayoutState = Shaping;
-    /// Where links to pages are.
+    /// Where links are.
     type PrepaintState = Vec<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
@@ -793,11 +793,13 @@ impl Element for TextLine {
         if !self.leads {
             return Vec::new();
         }
-        let is_page = |link: &String| link.starts_with("page:") || link.starts_with("wiki:");
+        let leads = |link: &String| {
+            link.starts_with("page:") || link.starts_with("wiki:") || quire_core::links::is_outside(link)
+        };
         let links = self
             .text
             .ranges()
-            .filter(|(_, style)| style.link.as_ref().is_some_and(is_page));
+            .filter(|(_, style)| style.link.as_ref().is_some_and(leads));
         let boxes = links.flat_map(|(range, _)| laid.boxes(range));
         boxes
             .map(|place| window.insert_hitbox(place, HitboxBehavior::Normal))

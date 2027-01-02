@@ -25,6 +25,7 @@ use crate::icon_picker::{self, IconEvent, IconPicker, Kinds};
 use crate::library::{Library, Reloaded};
 use crate::line::{Face, Look};
 use crate::menu::{Menu, MenuEntry, menu_on};
+use crate::pictures;
 use crate::records::{Records, RecordsEvent};
 use crate::spelling::Mend;
 use crate::theme::{self, SystemColor};
@@ -98,7 +99,7 @@ pub fn face(typeface: Typeface) -> Face {
 /// An icon as its page has it: an emoji, a symbol, or a picture in the folder.
 pub fn icon(icon: &str, root: &Path, size: Pixels) -> AnyElement {
     if icon.contains('/') {
-        img(root.join(icon))
+        pictures::picture(root.join(icon))
             .size(size)
             .rounded(size * 0.18)
             .object_fit(ObjectFit::Cover)
@@ -159,10 +160,12 @@ impl PageView {
                 "Untitled"
             })
         });
+        let shown_in = window.window_handle().window_id();
         let mut subscriptions = vec![
             cx.subscribe_in(&field, window, Self::title_event),
             cx.observe(&library, |page, _, cx| page.look_again(cx)),
             cx.subscribe(&library, |page, _, _: &Reloaded, cx| page.reload(cx)),
+            cx.on_release(move |_, cx| pictures::leave(shown_in, cx)),
         ];
         let mut editor = None;
         let mut records = None;

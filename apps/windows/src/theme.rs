@@ -18,6 +18,10 @@ use quire_core::icon::Symbol;
 use crate::glyphs as symbols;
 use crate::prefs::{self, Fill};
 
+#[path = "../../shared/windows-linux/theme.rs"]
+mod paired;
+pub use paired::*;
+
 pub const BODY: Pixels = px(15.);
 
 /// What may not be as it was meant.
@@ -115,15 +119,6 @@ pub fn key(key: ResourceKey) -> Hsla {
 
 pub fn is_dark() -> bool {
     label().l > 0.5
-}
-
-/// Whether the app is light or dark now, whatever that comes from.
-fn appearance() -> Appearance {
-    if is_dark() {
-        Appearance::Dark
-    } else {
-        Appearance::Light
-    }
 }
 
 pub fn system_color(color: SystemColor) -> Hsla {
@@ -235,29 +230,9 @@ pub fn inset() -> Hsla {
     label().opacity(0.05)
 }
 
-/// Behind code within a line, if there is to be anything.
-pub fn code_fill() -> Option<Hsla> {
-    match prefs::get().code_fill {
-        Fill::Usual => Some(inset()),
-        Fill::Nothing => None,
-        Fill::Of(color) => Some(wash(color)),
-    }
-}
-
 /// What went wrong, is late, or is today. It stays red, whatever people have for red.
 pub fn alarm() -> Hsla {
     system_color(SystemColor::Alarm)
-}
-
-/// What a colour is unless another was chosen for it in the settings: that of Fluent, which in the dark
-/// is lighter.
-fn system(color: Color, appearance: Appearance) -> Hsla {
-    let (light, dark) = shades(color);
-    rgb(match appearance {
-        Appearance::Light => light,
-        Appearance::Dark => dark,
-    })
-    .into()
 }
 
 /// For what has white text on it. In the dark, the system's own would be too bright for that.
@@ -358,14 +333,6 @@ pub fn tick_box_inked(color: Color) -> AnyElement {
 /// What a task in a page has before it, and one in a list, which can be in a colour of its own.
 pub fn todo_tick(on: bool) -> AnyElement {
     tick_box(on)
-}
-
-pub fn task_tick(on: bool, color: Color) -> AnyElement {
-    if on {
-        tick_box_inked(color)
-    } else {
-        tick_box(false)
-    }
 }
 
 /// How large a box to tick is.

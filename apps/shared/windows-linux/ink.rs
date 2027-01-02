@@ -4,13 +4,14 @@ use std::path::PathBuf;
 
 use chrono::Datelike;
 use gpui::{
-    div, img, px, AnyElement, FontWeight, Hsla, IntoElement, ObjectFit, ParentElement, Pixels,
+    div, px, AnyElement, FontWeight, Hsla, IntoElement, ObjectFit, ParentElement, Pixels,
     Styled, StyledImage,
 };
 use quire_core::icon::Symbol;
 use quire_core::store::{Node, Workspace};
 use quire_core::Color;
 
+use crate::pictures;
 use crate::theme;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,7 +112,7 @@ impl Icon {
                 square.child(div().size(side * 0.75).rounded_full().bg(theme::ink(*own)))
             }
             Self::Picture(path) => square.child(
-                img(path.clone())
+                pictures::picture(path.clone())
                     .size(side)
                     .rounded(side * 0.19)
                     .object_fit(ObjectFit::Cover),

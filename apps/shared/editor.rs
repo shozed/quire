@@ -35,6 +35,7 @@ use crate::line::{Badge, Face, Laid, Look, Math, TextLine, text_line};
 use crate::menu::{Menu, MenuEntry, colors, menu_on, plain_menu_on};
 use crate::page::small_icon;
 use crate::pick_list::{Dress, List, ListEvent, Row, pick_list};
+use crate::pictures;
 use crate::prefs;
 use crate::raster;
 use crate::records::{Records, RecordsEvent};
@@ -47,6 +48,8 @@ use crate::theme::{self, SystemColor};
 /// How far a block's handle hangs out into the margin.
 const GRIP: Pixels = px(46.);
 const INDENT: f32 = 26.;
+/// How far the pointer moves with the button held before something is being spanned. Less is only an unsteady click.
+const STEADY: Pixels = px(4.);
 /// Tasks that a query found and that are drawn before one asks for more.
 const TASKS: usize = 100;
 /// How long after the last change a page is written.
@@ -225,6 +228,9 @@ pub struct Editor {
     pub laid: Rc<RefCell<HashMap<BlockId, Laid>>>,
     rows: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     selecting: bool,
+    /// The link out of the app that was pressed, and where. It opens as the button is let go, unless text has been
+    /// selected from there until then.
+    opening: Option<(Point<Pixels>, String)>,
     /// What is being spanned from outside the text, which selects whole blocks.
     band: Option<Band>,
     /// Where the first of a row of clicks went. The marks it brings up move the text under the next.
@@ -414,6 +420,7 @@ impl Editor {
             laid: Rc::default(),
             rows: Rc::default(),
             selecting: false,
+            opening: None,
             band: None,
             pressed: Pos::default(),
             marks: None,
@@ -603,6 +610,7 @@ impl Editor {
         self.link = None;
         self.leave_cell();
         self.goal = None;
+        self.opening = None;
         let mut pos = self.pos_at(event.position);
         if event.click_count > 1 {
             pos = self.pressed;
@@ -648,6 +656,9 @@ impl Editor {
                 });
             if within && (system::is_command(&event.modifiers, cx) || is_mention(&link)) {
                 return self.follow(&link, cx);
+            }
+            if within {
+                self.opening = Some((event.position, link));
             }
         }
         match event.click_count {
@@ -702,10 +713,8 @@ impl Editor {
 
     /// Selects the blocks that the band is over, as far as `to`.
     fn span(&mut self, mut band: Band, to: Point<Pixels>) {
-        /// Less is only an unsteady click.
-        const LEAST: Pixels = px(4.);
         let from = band.start(self.scroll.offset());
-        if band.to.is_none() && (to.y - from.y).abs().max((to.x - from.x).abs()) < LEAST {
+        if band.to.is_none() && (to.y - from.y).abs().max((to.x - from.x).abs()) < STEADY {
             return;
         }
         band.to = Some(to);
@@ -726,6 +735,7 @@ impl Editor {
     }
 
     pub fn released(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let opening = self.opening.take();
         if !self.selecting {
             return;
         }
@@ -738,6 +748,9 @@ impl Editor {
             Some(Band { to: None, .. }) => self.unpick(),
             _ => {}
         }
+        if let Some((_, link)) = opening {
+            self.follow(&link, cx);
+        }
         cx.notify();
     }
 
@@ -746,7 +759,14 @@ impl Editor {
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
+            self.opening = None;
             return self.released(window, cx);
+        }
+        if let Some((from, _)) = self.opening {
+            if (event.position.y - from.y).abs().max((event.position.x - from.x).abs()) < STEADY {
+                return;
+            }
+            self.opening = None;
         }
         match self.band {
             Some(band) => self.span(band, event.position),
@@ -808,11 +828,7 @@ impl Editor {
         } else if let Some(id) = quire_core::links::page_of(link) {
             self.save_now(cx);
             cx.emit(EditorEvent::Open(id.to_owned()));
-        } else if ["https://", "http://", "mailto:"]
-            .iter()
-            .any(|scheme| link.starts_with(scheme))
-        {
-            // Only these: a link in a file from elsewhere must not start other things.
+        } else if quire_core::links::is_outside(link) {
             cx.open_url(link);
         }
     }
@@ -2177,10 +2193,12 @@ impl Editor {
         self.link = None;
         let (at, link) = self.place_in_cell(cell, event.position);
         let single = event.click_count == 1 && !event.modifiers.shift;
-        if let Some(Linked { link, .. }) = link.filter(|_| single)
-            && (is_mention(&link) || system::is_command(&event.modifiers, cx))
-        {
-            return self.follow(&link, cx);
+        self.opening = None;
+        if let Some(Linked { link, .. }) = link.filter(|_| single) {
+            if is_mention(&link) || system::is_command(&event.modifiers, cx) {
+                return self.follow(&link, cx);
+            }
+            self.opening = Some((event.position, link));
         }
         // The box of something to do is ticked, and not written in.
         let text = self.table(block).and_then(|table| table.rows.get(row)?.get(column));
@@ -2256,6 +2274,7 @@ impl Editor {
             .badges(badges)
             .marks(marks, passed)
             .wrong(wrong)
+            .leading()
             .selected((!range.is_empty()).then_some(range))
             .caret((focused && self.caret_on && selection.is_caret()).then_some(head))
             .marked(self.marked.clone())
@@ -2984,7 +3003,7 @@ impl Editor {
                 } else {
                     let path = self.library.read(cx).workspace.root().join(&source);
                     let own = self.size_of(&path);
-                    (img(path), own)
+                    (pictures::picture(path), own)
                 };
                 // As large as it is, but not so tall that hardly anything else is to be seen, unless
                 // it was asked to be. The frame is only ever as wide as the picture.
@@ -3249,6 +3268,7 @@ impl Editor {
                                     .math(math)
                                     .badges(badges)
                                     .wrong(wrong)
+                                    .leading()
                                     .report(move |laid| {
                                         cells.borrow_mut().insert((id, row, column), laid);
                                     })

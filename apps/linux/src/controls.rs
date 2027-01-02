@@ -17,6 +17,10 @@ use crate::line::Look;
 use crate::menu::MenuEntry;
 use crate::theme::{self, SystemColor};
 
+#[path = "../../shared/windows-linux/controls.rs"]
+mod paired;
+pub use paired::*;
+
 /// What text in controls is set in: as GNOME has it, 11 points.
 pub fn text() -> Pixels {
     if theme::adwaita() {
@@ -216,14 +220,6 @@ pub fn hint(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> 
             return cx.new(|_| Tip(text.clone())).into();
         }
         Tooltip::new(text.clone()).build(window, cx)
-    }
-}
-
-/// The look of what is typed into a text box.
-pub fn field_look() -> Look {
-    Look {
-        line_height: px(20.),
-        ..Look::new(text())
     }
 }
 
@@ -681,16 +677,6 @@ pub fn strong(title: impl Into<SharedString>) -> gpui::Div {
         .child(title.into())
 }
 
-/// What a page is made with, in the accent colour.
-pub fn new_button(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
-    new_frame()
-        .id(id)
-        .px(px(12.))
-        .py(px(5.))
-        .hover(|style| style.opacity(0.9))
-        .child(title)
-}
-
 /// The same for a button of two halves.
 pub fn new_frame() -> gpui::Div {
     div()
@@ -703,28 +689,6 @@ pub fn new_frame() -> gpui::Div {
         .when(theme::adwaita(), |button| {
             button.font_weight(FontWeight::BOLD)
         })
-}
-
-/// The left half, or the right one, or all of it if it is both.
-pub fn new_half(id: &'static str, left: bool, right: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        // Given to both, as what the menu puts around its half does not pass on that of the whole.
-        .h(px(30.))
-        .hover(|style| style.bg(theme::on_accent().opacity(0.1)))
-        // Each half has its own corners, as those of the whole do not cut it off.
-        .when(left, |half| half.rounded_l(theme::corner()))
-        .when(right, |half| half.rounded_r(theme::corner()))
-}
-
-/// Between the halves, and in the right one.
-pub fn new_line() -> gpui::Div {
-    div()
-        .w(px(1.))
-        .my(px(6.))
-        .bg(theme::on_accent().opacity(0.3))
 }
 
 pub fn new_arrow() -> gpui::Div {

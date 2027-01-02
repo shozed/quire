@@ -136,3 +136,33 @@ pub fn wrong_under(text: &RichText, laid: &Laid, place: Point<Pixels>) -> Option
         .any(|row| row.contains(&place))
         .then_some(word)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_away_from_a_change_stay_wrong() {
+        let old = "teh cat sta on teh mat";
+        let words = [0..3, 8..11, 15..18];
+        // Typed in the middle, and all after it moves along.
+        assert_eq!(
+            carry(old, &words, "teh cat stay on teh mat"),
+            [0..3, 16..19]
+        );
+        assert_eq!(carry(old, &words, "teh cat sta on teh mat now"), words);
+        assert_eq!(carry(old, &words, "cat sta on teh mat"), [4..7, 11..14]);
+        assert!(carry(old, &words, "").is_empty());
+        assert!(carry("aa", &[0..2], "aaa").is_empty());
+        // Of letters that take several bytes, too.
+        assert_eq!(carry("é teh", &[3..6], "éé teh"), [5..8]);
+    }
+
+    #[test]
+    fn addresses_and_code_are_not_words() {
+        let text = RichText::from("see https://exmple.com/teh or me@exmple.com for teh");
+        assert!(is_exempt(&text, &(12..18)));
+        assert!(is_exempt(&text, &(32..38)));
+        assert!(!is_exempt(&text, &(47..50)));
+    }
+}

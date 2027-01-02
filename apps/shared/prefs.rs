@@ -195,7 +195,9 @@ impl Tiles {
 
     /// Whether anything in the sidebar changes with the time.
     pub fn has_time(self) -> bool {
-        self.has_large() || (self.details && self.has_any())
+        // The filters of a view that counts can be about today.
+        let favorites = self.counts && (self.favorites || self.details);
+        self.has_large() || favorites || (self.details && self.has_any())
     }
 
     /// Whether there are large buttons for Home, the calendar and the tasks, or for one of them.

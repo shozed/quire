@@ -2,100 +2,6 @@
 
 use super::*;
 
-/// Reads a day or a range as people type them.
-pub fn read(text: &str) -> Option<DateRange> {
-    let today = Stamp::today().date;
-    let relative = |text: &str| {
-        let text = text.trim().to_lowercase();
-        // “Tomorrow 18:00” has a time as other days may.
-        let with_time = || {
-            let (day, time) = text.rsplit_once(' ')?;
-            let time = NaiveTime::parse_from_str(time, "%H:%M").ok()?;
-            Some(Stamp {
-                time: Some(time),
-                ..Stamp::parse_relative(day, today)?
-            })
-        };
-        Stamp::parse_relative(&text, today).or_else(with_time)
-    };
-    let stamp = |text: &str| relative(text).or_else(|| Stamp::parse_typed(text));
-    if let Some(day) = stamp(text) {
-        return Some(DateRange::on(day));
-    }
-    // A slash may also be within a day, so each is tried as what is between two.
-    let (start, end) = ["→", " to ", "/"].into_iter().find_map(|between| {
-        text.match_indices(between)
-            .find_map(|(at, _)| Some((stamp(&text[..at])?, stamp(&text[at + between.len()..])?)))
-    })?;
-    (end >= start).then_some(DateRange {
-        start,
-        end: Some(end),
-    })
-}
-
-/// Gives both ends of a range a time, or takes it away from them if the first has one.
-pub(super) fn time_toggled(range: DateRange) -> DateRange {
-    let time = match range.start.time {
-        Some(_) => None,
-        None => NaiveTime::from_hms_opt(9, 0, 0),
-    };
-    DateRange {
-        start: Stamp {
-            time,
-            ..range.start
-        },
-        end: range.end.map(|end| Stamp { time, ..end }),
-    }
-}
-
-/// Gives it an end on the day after, or takes that away.
-pub(super) fn end_toggled(range: DateRange) -> DateRange {
-    let end = match range.end {
-        Some(_) => None,
-        None => Some(Stamp {
-            date: range.start.date + Days::new(1),
-            ..range.start
-        }),
-    };
-    DateRange { end, ..range }
-}
-
-/// What a click on a day makes of a range. If it has an end, a click no earlier than its start
-/// moves that.
-pub(super) fn day_picked(range: Option<DateRange>, date: NaiveDate) -> DateRange {
-    match range {
-        Some(DateRange {
-            start,
-            end: Some(end),
-        }) if date >= start.date => DateRange {
-            start,
-            end: Some(Stamp { date, ..end }.max(start)),
-        },
-        Some(DateRange { start, end }) => DateRange {
-            start: Stamp { date, ..start },
-            end,
-        },
-        None => DateRange::on(Stamp::day(date)),
-    }
-}
-
-/// With another time at its start or its end. Within one day, neither may pass the other.
-pub(super) fn timed(range: DateRange, time: NaiveTime, at_end: bool) -> DateRange {
-    let set = |stamp: Stamp| Stamp {
-        time: Some(time),
-        ..stamp
-    };
-    let mut range = range;
-    if at_end {
-        range.end = range.end.map(set);
-        range.start = range.end.map_or(range.start, |end| range.start.min(end));
-    } else {
-        range.start = set(range.start);
-        range.end = range.end.map(|end| end.max(range.start));
-    }
-    range
-}
-
 /// Reads a time as people type it: `18:00`, `18.00`, `1800`, `18` or `6 pm`.
 pub(super) fn read_time(text: &str) -> Option<NaiveTime> {
     let text = text.trim().to_lowercase();
@@ -472,5 +378,49 @@ impl Picker {
             },
         );
         Self::line(name, div().w(px(172.)).child(control))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(text: &str) -> NaiveDate {
+        read(text).unwrap().start.date
+    }
+
+    #[test]
+    fn a_click_moves_the_end_or_the_start() {
+        let picked = |range: &str, date: &str| DateRange::as_typed(day_picked(read(range), day(date)));
+        assert_eq!(picked("", "05/03/2026"), "05/03/2026");
+        assert_eq!(picked("01/03/2026 18:00", "05/03/2026"), "05/03/2026 18:00");
+        let range = "02/03/2026 → 04/03/2026";
+        assert_eq!(picked(range, "09/03/2026"), "02/03/2026 → 09/03/2026");
+        assert_eq!(picked(range, "02/03/2026"), "02/03/2026 → 02/03/2026");
+        assert_eq!(picked(range, "01/03/2026"), "01/03/2026 → 04/03/2026");
+    }
+
+    #[test]
+    fn times_are_read_as_people_type_them() {
+        let at = |hour, minute| NaiveTime::from_hms_opt(hour, minute, 0);
+        for text in ["18:00", "18.00", "1800", "18", "6 pm", "6:00PM"] {
+            assert_eq!(read_time(text), at(18, 0), "{text}");
+        }
+        assert_eq!(read_time("930"), at(9, 30));
+        assert_eq!(read_time("12 am"), at(0, 0));
+        for text in ["", "25", "18:0", "18:75", "13 pm", "six"] {
+            assert_eq!(read_time(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn arrows_go_from_quarter_to_quarter() {
+        let at = |hour, minute| NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
+        assert_eq!(quarter(at(9, 0), true), at(9, 15));
+        assert_eq!(quarter(at(9, 7), true), at(9, 15));
+        assert_eq!(quarter(at(9, 7), false), at(9, 0));
+        assert_eq!(quarter(at(9, 0), false), at(8, 45));
+        assert_eq!(quarter(at(23, 50), true), at(0, 0));
+        assert_eq!(quarter(at(0, 0), false), at(23, 45));
     }
 }

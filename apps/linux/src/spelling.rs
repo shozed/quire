@@ -123,25 +123,6 @@ pub enum Mend {
 
 impl Mend {}
 
-/// The rows that a menu starts with on a word that is wrong.
-pub fn menu<T>(text: &RichText, word: Range<usize>, pick: impl Fn(Mend) -> T) -> Menu<T> {
-    let all = text.as_str();
-    let own = all[word.clone()].to_owned();
-    let guesses = guesses(all, &own);
-    let none = guesses.is_empty();
-    guesses
-        .into_iter()
-        .fold(Menu::new(), |menu, guess| {
-            let entry = MenuEntry::item(guess.clone());
-            menu.entry(entry, pick(Mend::Replace(word.clone(), guess)))
-        })
-        .when(none, |menu| menu.note("No Suggestions"))
-        .separator()
-        .item("Ignore", "", pick(Mend::Ignore(own.clone())))
-        .item("Add to Dictionary", "", pick(Mend::Learn(own)))
-        .separator()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,30 +141,5 @@ mod tests {
         assert_eq!(judge("Satz teh", &[vec![0..4, 5..8], vec![5..8]]).1, [5..8]);
         assert!(judge("Satz the", &[vec![0..4], vec![5..8]]).1.is_empty());
         assert_eq!(judge("teh", &[]), (0, Vec::new()));
-    }
-
-    #[test]
-    fn words_away_from_a_change_stay_wrong() {
-        let old = "teh cat sta on teh mat";
-        let words = [0..3, 8..11, 15..18];
-        // Typed in the middle, and all after it moves along.
-        assert_eq!(
-            carry(old, &words, "teh cat stay on teh mat"),
-            [0..3, 16..19]
-        );
-        assert_eq!(carry(old, &words, "teh cat sta on teh mat now"), words);
-        assert_eq!(carry(old, &words, "cat sta on teh mat"), [4..7, 11..14]);
-        assert!(carry(old, &words, "").is_empty());
-        assert!(carry("aa", &[0..2], "aaa").is_empty());
-        // Of letters that take several bytes, too.
-        assert_eq!(carry("é teh", &[3..6], "éé teh"), [5..8]);
-    }
-
-    #[test]
-    fn addresses_and_code_are_not_words() {
-        let text = RichText::from("see https://exmple.com/teh or me@exmple.com for teh");
-        assert!(is_exempt(&text, &(12..18)));
-        assert!(is_exempt(&text, &(32..38)));
-        assert!(!is_exempt(&text, &(47..50)));
     }
 }

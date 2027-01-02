@@ -158,7 +158,8 @@ Settings can leave the numbers out, and the next event on Home's. They are all i
 behind the icon only, and all in it while they are open. Home is above
 the others and as wide as two of them, and says what comes up next in the calendar, and when. Right-click
 one to give it another colour. The plain rows can show the same numbers and the next event at their end, if
-Settings says so.
+Settings says so. Count in the menu of a favourite database has its number go by one of its views, and so by
+the filters of that.
 
 Tasks also shows the to-do lists of pages and what `TASK` queries on them find, once Add there has added
 them. What is on them has no date.

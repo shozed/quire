@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::store::PAGE;
+use crate::store::{PAGE, types_file};
 
 /// More pages than this at once were hardly written from here.
 const MOST: usize = 20;
@@ -26,6 +26,13 @@ impl Sight {
     pub fn of(root: &Path) -> Self {
         let mut sight = Self::default();
         sight.walk(root, Path::new(""));
+        // Obsidian keeps the types of properties in a folder that is hidden.
+        if let Some(types) = types_file(root)
+            && let Ok(about) = fs::metadata(&types)
+        {
+            let about = (about.len(), about.modified().ok());
+            sight.0.insert(types, Some(about));
+        }
         sight
     }
 
@@ -41,7 +48,14 @@ impl Sight {
             }
             let path = folder.join(name);
             // This does not follow links, which could lead round in circles.
-            let about = entry.metadata().ok();
+            let mut about = entry.metadata().ok();
+            if about.as_ref().is_some_and(fs::Metadata::is_symlink) {
+                // What a link to a file leads to is read, though.
+                about = fs::metadata(root.join(&path))
+                    .ok()
+                    .filter(|about| !about.is_dir())
+                    .or(about);
+            }
             if about.as_ref().is_some_and(fs::Metadata::is_dir) {
                 self.walk(root, &path);
             }
@@ -75,5 +89,28 @@ impl Sight {
         };
         let pages: Option<Vec<_>> = changed.into_iter().map(read).collect();
         Some(pages.map_or(Change::More, Change::Pages))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_link_leads_to_is_looked_at_but_no_folder_twice() {
+        let folder = std::env::temp_dir().join(format!("quire-sight-{}", std::process::id()));
+        let (inner, other) = (folder.join("Notes"), folder.join("Other.md"));
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(&other, "one").unwrap();
+        std::os::unix::fs::symlink(&other, inner.join("Linked.md")).unwrap();
+        std::os::unix::fs::symlink(&folder, inner.join("Round")).unwrap();
+        let before = Sight::of(&inner);
+        assert_eq!(before.0.len(), 2);
+        assert_eq!(Sight::of(&inner).since(&before, &inner), None);
+        fs::write(&other, "one and two").unwrap();
+        let change = Sight::of(&inner).since(&before, &inner);
+        fs::remove_dir_all(&folder).unwrap();
+        let linked = (PathBuf::from("Linked.md"), "one and two".to_owned());
+        assert_eq!(change, Some(Change::Pages(vec![linked])));
     }
 }

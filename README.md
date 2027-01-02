@@ -37,8 +37,10 @@ build each app before it is next released.
 
 `apps/shared` is no crate, as its files need the GPUI of the app they are in. Each app takes them in as modules of
 its own, by a `#[path]` in its `main.rs`, and those in `apps/shared/windows-linux` are only for these two. What a
-system has its own of, such as `theme.rs`, `controls.rs` and `menu.rs`, stays in the app under the same name, and
-the shared files ask that. So a change there has to compile, and its tests to pass, in every app that has the file.
+system has its own of, such as `menu.rs`, stays in the app under the same name, and the shared files ask that. Where
+only a part of a file is the same, as in `shell.rs`, `theme.rs` and `controls.rs`, that part is in the shared file of
+the same name, which the app's own takes in by a `#[path]` at its top. So a change there has to compile, and its
+tests to pass, in every app that has the file.
 
 ## Versions
 
