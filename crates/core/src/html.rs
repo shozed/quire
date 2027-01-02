@@ -189,12 +189,7 @@ fn inline(text: &RichText, equations: Equations) -> String {
             piece = format!("<span style=\"{style}\">{piece}</span>");
         }
         // Links to other pages lead nowhere outside the app.
-        let outside = |link: &&String| {
-            ["https://", "http://", "mailto:"]
-                .iter()
-                .any(|scheme| link.starts_with(scheme))
-        };
-        if let Some(link) = link.as_ref().filter(outside) {
+        if let Some(link) = link.as_ref().filter(|link| crate::links::is_outside(link)) {
             piece = format!("<a href=\"{}\">{piece}</a>", escape(link));
         }
         out.push_str(&piece);

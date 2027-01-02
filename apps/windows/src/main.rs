@@ -57,6 +57,8 @@ mod pdf;
 mod permissions;
 #[path = "../../shared/windows-linux/pick_list.rs"]
 mod pick_list;
+#[path = "../../shared/pictures.rs"]
+mod pictures;
 #[path = "../../shared/pinned.rs"]
 mod pinned;
 #[path = "../../shared/prefs.rs"]

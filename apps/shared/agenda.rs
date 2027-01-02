@@ -24,6 +24,7 @@ use crate::library::{Library, Reloaded};
 use crate::menu::{colors, menu_on, ContextMenu, Menu, MenuEntry};
 use crate::month;
 use crate::page::small_icon;
+use crate::pictures;
 use crate::prefs;
 use crate::records::{tag, title_of, DraggedRow};
 use crate::theme::{self, SystemColor};
@@ -95,6 +96,8 @@ pub struct Agenda {
     /// Room for the toolbar.
     pub top: Pixels,
     _changes: gpui::Subscription,
+    /// Lets go of the pictures on it.
+    _leaving: gpui::Subscription,
     /// Has Home drawn again now and then, as what it says depends on the time.
     _clock: Option<gpui::Task<()>>,
 }
@@ -455,7 +458,8 @@ fn moved_by(workspace: &Workspace, database: &str) -> Option<String> {
 }
 
 impl Agenda {
-    pub fn new(library: Entity<Library>, place: &Place, cx: &mut Context<Self>) -> Self {
+    pub fn new(library: Entity<Library>, place: &Place, window: &Window, cx: &mut Context<Self>) -> Self {
+        let shown_in = window.window_handle().window_id();
         let clock = (*place == Place::Home).then(|| {
             cx.spawn(async move |agenda, cx| {
                 loop {
@@ -468,6 +472,7 @@ impl Agenda {
         });
         Self {
             _changes: cx.observe(&library, |_, _, cx| cx.notify()),
+            _leaving: cx.on_release(move |_, cx| pictures::leave(shown_in, cx)),
             library,
             overview: match place {
                 Place::Calendar => Some(Overview::Calendar),

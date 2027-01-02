@@ -1617,9 +1617,7 @@ impl Document {
             return self.insert_plain(&source);
         }
         let is_link = !source.trim().contains(char::is_whitespace)
-            && ["https://", "http://", "mailto:"]
-                .iter()
-                .any(|scheme| source.trim().starts_with(scheme));
+            && crate::links::is_outside(source.trim());
         if is_link {
             let link = source.trim().to_owned();
             if self.styled().is_empty() {

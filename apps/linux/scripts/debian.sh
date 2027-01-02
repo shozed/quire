@@ -38,7 +38,8 @@ Recommends: fonts-noto-color-emoji, hunspell-en-us, mesa-vulkan-drivers, pkexec,
  xdg-user-dirs
 Suggests: chromium | weasyprint, texlive-latex-recommended
 Description: Pages and databases in a folder of your own
- Pages and databases in the manner of Notion, kept as Markdown in a folder of your own.
+ Quire keeps notes, tasks and databases as Markdown files in a folder of your own.
+ They stay yours, and other apps, such as Obsidian, can open them too.
 CONTROL
 # Files are of root in it, whoever makes it.
 dpkg-deb --root-owner-group --build "$work" "$folder/quire_${version}_$cpu.deb" > /dev/null

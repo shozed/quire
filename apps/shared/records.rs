@@ -42,6 +42,7 @@ use crate::menu::{ContextMenu, Menu, MenuEntry, colors, menu_on};
 use crate::month;
 use crate::option_list::{self, Mark, Offer, OptionEvent, OptionList};
 use crate::page::{below, icon};
+use crate::pictures;
 use crate::pinned::Column;
 use crate::system;
 use crate::theme::{self, SystemColor};
@@ -4355,7 +4356,7 @@ impl Records {
             let shown = if path.contains("://") {
                 img(SharedString::from(path.to_owned()))
             } else {
-                img(root.join(path))
+                pictures::picture(root.join(path))
             };
             shown.size_full().rounded_t(round).object_fit(ObjectFit::Cover)
         };

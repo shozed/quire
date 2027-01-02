@@ -50,7 +50,8 @@ Suggests:       texlive-collection-latexrecommended
 Suggests:       chromium
 
 %description
-Pages and databases in the manner of Notion, kept as Markdown in a folder of your own.
+Quire keeps notes, tasks and databases as Markdown files in a folder of your own. They stay yours, and other
+apps, such as Obsidian, can open them too.
 
 %build
 %if 0%{!?quire_program:1}
@@ -72,3 +73,4 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/co.shoze.quire.deskto
 %{_bindir}/quire
 %{_datadir}/applications/co.shoze.quire.desktop
 %{_datadir}/icons/hicolor/256x256/apps/co.shoze.quire.png
+%{_datadir}/metainfo/co.shoze.quire.metainfo.xml

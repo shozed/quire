@@ -62,7 +62,7 @@ impl Shell {
         let tab = self.tabs.here();
         let gathers = matches!(tab.place, Place::Home | Place::Calendar | Place::Tasks);
         if let Some(library) = self.library.as_ref().filter(|_| gathers) {
-            let agenda = cx.new(|cx| Agenda::new(library.clone(), &tab.place, cx));
+            let agenda = cx.new(|cx| Agenda::new(library.clone(), &tab.place, window, cx));
             agenda.read(cx).scroll.set_offset(at(tab.scroll));
             let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| match event {
                 AgendaEvent::Open(id) => shell.follow_page(id, window, cx),

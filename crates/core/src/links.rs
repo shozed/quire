@@ -28,6 +28,14 @@ pub fn wanted(link: &str) -> Option<&str> {
     (!name.is_empty()).then(|| name.strip_suffix(".md").unwrap_or(name))
 }
 
+/// Whether a link leads out of the app, to the web or to a new mail. Only these are ever opened: a link in a file
+/// from elsewhere must not start other things.
+pub fn is_outside(link: &str) -> bool {
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| link.starts_with(scheme))
+}
+
 pub(crate) fn is_picture(path: &str) -> bool {
     let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
     [
@@ -830,6 +838,16 @@ mod tests {
             Some("Tasks 2")
         );
         assert_eq!(places.name("A/y/Tasks.md", "A/y").as_deref(), Some("Tasks"));
+    }
+
+    #[test]
+    fn only_the_web_and_mail_are_outside() {
+        for link in ["https://a.b", "http://a.b/c", "mailto:a@b.c"] {
+            assert!(is_outside(link), "{link}");
+        }
+        for link in ["page:1", "wiki:Plans", "file:///etc", "javascript:x", "quire://a", "a.b", ""] {
+            assert!(!is_outside(link), "{link}");
+        }
     }
 
     #[test]

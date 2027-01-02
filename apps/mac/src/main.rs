@@ -30,6 +30,7 @@ mod library;
 #[path = "../../shared/line.rs"]
 mod line;
 mod menu;
+mod memory;
 mod menus;
 #[path = "../../shared/month.rs"]
 mod month;
@@ -42,6 +43,8 @@ mod page;
 mod pdf;
 mod permissions;
 mod pick_list;
+#[path = "../../shared/pictures.rs"]
+mod pictures;
 #[path = "../../shared/pinned.rs"]
 mod pinned;
 mod pinned_row;
@@ -88,6 +91,9 @@ use quire_core::session::Session;
 use quire_core::settings::Page;
 
 use crate::shell::Shell;
+
+#[global_allocator]
+static MEMORY: memory::Memory = memory::Memory;
 
 fn open_window(cx: &mut App) {
     let mut settings = Session::load();

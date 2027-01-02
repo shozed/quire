@@ -6,11 +6,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    canvas, img, point, prelude::*, px, size, Bounds, Corners, Div, ImgResourceLoader, IntoElement,
-    ObjectFit, Pixels, Resource, SharedString, Size,
+    canvas, img, point, prelude::*, px, size, Bounds, Corners, Div, IntoElement, ObjectFit, Pixels,
+    SharedString, Size,
 };
 use quire_core::Color;
 
+use crate::pictures;
 use crate::theme;
 
 /// What is seen when nobody has moved it, in percent of the way along what does not fit: the top of a
@@ -43,11 +44,11 @@ pub fn filling(
     corners: Corners<Pixels>,
     rest: Rc<Cell<Size<Pixels>>>,
 ) -> impl IntoElement {
-    let source = Resource::Path(Arc::from(path));
+    let path: Arc<Path> = path.into();
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
-            let Some(Ok(picture)) = window.use_asset::<ImgResourceLoader>(&source, cx) else {
+            let Some(Ok(picture)) = pictures::load(&path, window, cx) else {
                 return;
             };
             let own = picture.size(0).map(|side| i32::from(side) as f32);

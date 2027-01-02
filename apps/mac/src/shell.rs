@@ -522,7 +522,7 @@ impl Shell {
         let tab = self.tabs.here();
         let gathers = matches!(tab.place, Place::Home | Place::Calendar | Place::Tasks);
         if let Some(library) = self.library.as_ref().filter(|_| gathers) {
-            let agenda = cx.new(|cx| Agenda::new(library.clone(), &tab.place, cx));
+            let agenda = cx.new(|cx| Agenda::new(library.clone(), &tab.place, window, cx));
             agenda.read(cx).scroll.set_offset(at(tab.scroll));
             let events = cx.subscribe_in(&agenda, window, |shell, _, event, window, cx| match event {
                 AgendaEvent::Open(id) => shell.follow_page(id, window, cx),
@@ -1219,13 +1219,14 @@ impl Shell {
             page_menu(None, database, favorite, false, false, false, count_menu(counting))
         };
         let shown = menu.clone();
-        let entity = cx.entity();
+        // Not held for good: as the shell holds the sidebar, neither would go when the window is closed.
+        let shell = cx.weak_entity();
         sidebar.on_menu(
             move |id| shown(id).entries,
             move |id, index, window, cx| {
                 if let Some(Some(act)) = menu(id).picks.get(index).cloned() {
                     let id = id.strip_prefix(FAVORITE).unwrap_or(id).to_owned();
-                    entity.update(cx, |shell, cx| shell.act(act, &id, window, cx));
+                    shell.update(cx, |shell, cx| shell.act(act, &id, window, cx)).ok();
                 }
             },
         );
@@ -1645,17 +1646,21 @@ impl Shell {
     }
 
     fn fill_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shell = cx.entity();
+        // Not held for good, as with the menus of the sidebar: the toolbar belongs to the window.
+        let shell = cx.weak_entity();
         let run = |act: fn(&mut Shell, &mut Window, &mut Context<Shell>)| {
             let shell = shell.clone();
             move |window: &mut Window, cx: &mut App| {
-                shell.update(cx, |shell, cx| act(shell, window, cx));
+                shell.update(cx, |shell, cx| act(shell, window, cx)).ok();
             }
         };
         let stepper = shell.clone();
         let menus = shell.clone();
         let picks = shell.clone();
-        let build = move |cx: &App| menus.read(cx).menu_here(cx);
+        let build = move |cx: &App| {
+            let shell = menus.upgrade();
+            shell.map_or_else(Menu::new, |shell| shell.read(cx).menu_here(cx))
+        };
         let shown = build.clone();
         let has_page = self.active_id().is_some();
         let tab = self.tabs.here();
@@ -1683,7 +1688,7 @@ impl Shell {
                 .selection(ToolbarSelection::Momentary)
                 .on_select(move |index, window, cx| {
                     let by = if index == 0 { -1 } else { 1 };
-                    stepper.update(cx, |shell, cx| shell.step(by, window, cx));
+                    stepper.update(cx, |shell, cx| shell.step(by, window, cx)).ok();
                 }),
             ToolbarItem::view(TABS, "Tabs", Default::default(), move |main| {
                 bar.clone()
@@ -1714,7 +1719,7 @@ impl Shell {
             .entries_on_open(move |_, cx| shown(cx).entries)
             .on_select(move |index, window, cx| {
                 if let Some(Some(act)) = build(cx).picks.get(index).cloned() {
-                    picks.update(cx, |shell, cx| shell.act_here(act, window, cx));
+                    picks.update(cx, |shell, cx| shell.act_here(act, window, cx)).ok();
                 }
             }),
         ];
